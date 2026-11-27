@@ -77,6 +77,7 @@ defmodule HWeb.BackendInVMTest do
   } do
     assert [%{id: "host"} | _] = InVM.list_environments()
     assert [%{id: "fake:chat"} | _] = InVM.list_models()
+    assert {:ok, []} = InVM.list_all_stock_models()
 
     assert {:ok, %{path: resolved_path}} = InVM.browse_workspace(%{"path" => projects_dir})
     assert resolved_path == Path.expand(projects_dir)

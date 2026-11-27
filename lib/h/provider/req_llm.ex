@@ -135,6 +135,10 @@ defmodule H.Provider.ReqLLM do
   @impl H.Provider
   def list_models(config) when is_map(config), do: Catalog.list_models(config)
 
+  @impl H.Provider
+  def list_all_stock_models(config) when is_map(config),
+    do: {:ok, Catalog.list_all_stock_models(config)}
+
   @doc """
   Returns the recommended default model ID (`"provider:model_id"`) for the
   currently configured credentials.

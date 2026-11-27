@@ -45,5 +45,6 @@ defmodule H.Provider do
               | {:error, error_reason()}
 
   @callback list_models(config :: map()) :: [map()]
-  @optional_callbacks list_models: 1
+  @callback list_all_stock_models(config :: map()) :: {:ok, [map()]} | {:error, term()}
+  @optional_callbacks list_models: 1, list_all_stock_models: 1
 end

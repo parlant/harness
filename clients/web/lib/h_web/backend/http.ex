@@ -278,6 +278,26 @@ defmodule HWeb.Backend.HTTP do
     end
   end
 
+  @impl HWeb.Backend
+  def list_all_stock_models(opts \\ []) do
+    case request(:get, "/api/v1/stock-models", opts) do
+      {:ok, %{"models" => models}} when is_list(models) ->
+        if Enum.all?(models, fn model ->
+             is_map(model) and is_binary(model["id"]) and is_binary(model["provider"]) and
+               is_binary(model["name"]) and is_boolean(model["supports_tools"]) and
+               is_boolean(model["supports_reasoning"])
+           end),
+           do: {:ok, Enum.map(models, &normalize_model/1)},
+           else: {:error, :invalid_response}
+
+      {:ok, _} ->
+        {:error, :invalid_response}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   # --- Sessions & reviews ---
 
   @impl HWeb.Backend

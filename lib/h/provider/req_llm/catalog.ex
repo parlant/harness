@@ -8,6 +8,7 @@ defmodule H.Provider.ReqLLM.Catalog do
   alias H.Provider.{CodexModels, Compatible, GeminiModels, Settings}
 
   @default_providers [:openai, :openai_codex, :anthropic, :google_vertex, :google, :deepseek]
+  @stock_providers @default_providers ++ [:openrouter, :ollama]
 
   @curated_model_ids %{
     openai: [
@@ -48,6 +49,22 @@ defmodule H.Provider.ReqLLM.Catalog do
 
   def list_models(config) when is_map(config) do
     stock_models(config) ++ compatible_models(config)
+  end
+
+  @doc """
+  Lists the bounded stock catalog, independent of provider selection and model
+  overrides. Codex entries may include a sanitized availability annotation.
+  """
+  def list_all_stock_models(config) when is_map(config) do
+    models = Enum.flat_map(@stock_providers, &curated_models_for_provider/1)
+
+    models =
+      case codex_unavailable_reason(config, Settings.read(config)) do
+        nil -> models
+        reason -> Enum.map(models, &mark_codex_unavailable(&1, reason))
+      end
+
+    Enum.sort_by(models, & &1.id)
   end
 
   defp stock_models(config) do

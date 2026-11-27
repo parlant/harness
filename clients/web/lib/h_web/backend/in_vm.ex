@@ -92,6 +92,11 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def list_all_stock_models(opts \\ []) do
+    H.Daemon.list_all_stock_models(daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
   def execute_command(session_id, envelope, opts \\ []) do
     H.Daemon.execute_command(session_id, envelope, daemon_opts(opts))
   end

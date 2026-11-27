@@ -58,7 +58,11 @@ alone stores and resolves the active API-key profile. Both generation and
 compaction commit a one-dispatch, no-auto-resume policy for these routes.
 The owner web editor stages catalog writes through the account service under
 that same lock. An edit does not mutate the booted registry or change which
-endpoint can receive an existing provider's key.
+endpoint can receive an existing provider's key. The separate read-only
+stock model catalog enumerates curated entries across explicit stock providers,
+independently of the session picker and named provider registry. It can annotate
+Codex availability without making a provider request; clients must distinguish
+an empty catalog from an unavailable backend.
 
 ## Planned shutdown
 

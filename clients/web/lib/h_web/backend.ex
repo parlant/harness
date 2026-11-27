@@ -24,6 +24,7 @@ defmodule HWeb.Backend do
   @callback scan_entries(String.t(), term(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback get_extension_status(String.t(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback list_models(keyword()) :: [map()]
+  @callback list_all_stock_models(keyword()) :: {:ok, [map()]} | {:error, term()}
   @callback execute_command(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback deliver_signal(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback triage_session(String.t(), map(), keyword()) ::
@@ -110,6 +111,8 @@ defmodule HWeb.Backend do
     do: impl().get_extension_status(session_id, conversation_id, opts)
 
   def list_models(opts \\ []), do: impl().list_models(opts)
+
+  def list_all_stock_models(opts \\ []), do: impl().list_all_stock_models(opts)
 
   def execute_command(session_id, envelope, opts \\ []),
     do: impl().execute_command(session_id, envelope, opts)

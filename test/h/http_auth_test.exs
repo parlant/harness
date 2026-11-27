@@ -7,6 +7,9 @@ defmodule H.HTTP.AuthTest do
   defmodule StubDaemon do
     def list_models(_opts), do: [%{"id" => "fake-model", "provider" => "fake"}]
 
+    def list_all_stock_models(opts),
+      do: Keyword.get(opts, :stock_result, {:ok, [%{id: "stock:model", provider: "stock"}]})
+
     def list_sessions(_opts), do: [%{"session_id" => "demo", "cwd" => "/tmp/demo"}]
 
     def create_session(%{"session_id" => "conflict"}, _opts),
@@ -259,6 +262,37 @@ defmodule H.HTTP.AuthTest do
         )
 
       assert replayed.status == 401
+    end
+  end
+
+  test "stock models require authentication and distinguish empty from failure", %{
+    req: req,
+    token: token,
+    router_opts: router_opts
+  } do
+    assert Req.get!(req, url: "/api/v1/stock-models").status == 401
+    auth = [{"authorization", "Bearer #{token}"}]
+    response = Req.get!(req, url: "/api/v1/stock-models", headers: auth)
+    assert response.status == 200
+    assert response.body == %{"models" => [%{"id" => "stock:model", "provider" => "stock"}]}
+
+    for {result, status, body} <- [
+          {{:ok, []}, 200, %{"models" => []}},
+          {{:error, "secret"}, 503, %{"error" => "stock model catalog unavailable"}}
+        ] do
+      opts = Keyword.put(router_opts, :daemon_opts, stock_result: result)
+
+      request =
+        Req.new(
+          base_url: "http://127.0.0.1:4000",
+          plug: {Router, opts},
+          headers: [{"host", "127.0.0.1:4000"}],
+          retry: false
+        )
+
+      response = Req.get!(request, url: "/api/v1/stock-models", headers: auth)
+      assert response.status == status
+      assert response.body == body
     end
   end
 

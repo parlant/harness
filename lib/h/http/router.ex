@@ -133,6 +133,15 @@ defmodule H.HTTP.Router do
     send_json(conn, 200, %{"models" => models})
   end
 
+  get "/api/v1/stock-models" do
+    {daemon, daemon_opts} = daemon_config(conn)
+
+    case apply(daemon, :list_all_stock_models, [daemon_opts]) do
+      {:ok, models} -> send_json(conn, 200, %{"models" => models})
+      {:error, _} -> send_json(conn, 503, %{"error" => "stock model catalog unavailable"})
+    end
+  end
+
   get "/api/v1/provider-keys" do
     {_daemon, opts} = daemon_config(conn)
     send_login(conn, H.Accounts.api_keys(opts[:accounts]))

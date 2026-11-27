@@ -290,6 +290,19 @@ defmodule H.Daemon do
     provider_mod.list_models(provider_config(opts))
   end
 
+  @doc "Lists the configured provider's full stock model catalog, if supported."
+  @spec list_all_stock_models(keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_all_stock_models(opts \\ []) when is_list(opts) do
+    provider_mod = Keyword.get(opts, :provider, H.Provider.ReqLLM)
+
+    if Code.ensure_loaded?(provider_mod) and
+         function_exported?(provider_mod, :list_all_stock_models, 1) do
+      provider_mod.list_all_stock_models(provider_config(opts))
+    else
+      {:ok, []}
+    end
+  end
+
   @doc "Lists sessions directly from `H.Catalog` ETS without waking unloaded sessions."
   @spec list_sessions(keyword()) :: [map()]
   def list_sessions(opts \\ [])

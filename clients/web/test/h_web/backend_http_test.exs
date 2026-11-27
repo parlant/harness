@@ -6,6 +6,22 @@ defmodule HWeb.BackendHTTPTest do
   alias H.Provider.Fake
   alias HWeb.Backend.{HTTP, InVM}
 
+  defmodule StockProvider do
+    def list_all_stock_models(config), do: config.result
+  end
+
+  defmodule MalformedStockResponse do
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, _opts) do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, ~s({"models":[{"id":"incomplete"}]}))
+    end
+  end
+
   setup_all do
     {:ok, _} = Application.ensure_all_started(:bandit)
     {:ok, _} = Application.ensure_all_started(:req)
@@ -168,6 +184,84 @@ defmodule HWeb.BackendHTTPTest do
   defp restore_env(key, nil), do: Application.delete_env(:harness_web, key)
   defp restore_env(key, val), do: Application.put_env(:harness_web, key, val)
 
+  test "stock catalog normalizes HTTP to InVM and preserves failures", ctx do
+    model = %{
+      id: "openrouter:fixture/model",
+      provider: "openrouter",
+      name: "Fixture",
+      context_window: 100,
+      max_output_tokens: 20,
+      supports_tools: true,
+      supports_reasoning: false,
+      unavailable_reason: "not available"
+    }
+
+    opts =
+      Keyword.merge(ctx.daemon_opts,
+        provider: StockProvider,
+        provider_config: %{result: {:ok, [model]}}
+      )
+
+    router_opts = [
+      auth_table: opts[:auth_table],
+      auth_server: opts[:auth_server],
+      daemon: Daemon,
+      daemon_opts: opts,
+      port: 4000
+    ]
+
+    http_opts = [
+      daemon_url: "http://127.0.0.1:4000",
+      token: ctx.token,
+      req_opts: [plug: {Router, router_opts}]
+    ]
+
+    assert {:ok, [^model]} = InVM.list_all_stock_models(opts)
+    assert {:ok, [^model]} = HTTP.list_all_stock_models(http_opts)
+
+    failed_opts = Keyword.put(opts, :provider_config, %{result: {:error, :offline}})
+    failed_router = Keyword.put(router_opts, :daemon_opts, failed_opts)
+    assert {:error, :offline} = InVM.list_all_stock_models(failed_opts)
+
+    assert {:error, :daemon_unavailable} =
+             HTTP.list_all_stock_models(
+               Keyword.put(http_opts, :req_opts, plug: {Router, failed_router})
+             )
+
+    assert {:error, _} = HTTP.list_all_stock_models(Keyword.put(ctx.http_opts, :token, "wrong"))
+
+    malformed_opts = Keyword.put(http_opts, :req_opts, plug: MalformedStockResponse)
+    assert {:error, :invalid_response} = HTTP.list_all_stock_models(malformed_opts)
+  end
+
+  test "stock ReqLLM catalog matches across in-VM and HTTP", ctx do
+    opts =
+      Keyword.merge(ctx.daemon_opts,
+        provider: H.Provider.ReqLLM,
+        provider_config: %{provider: :openai, credentials_opts: [env: %{}]}
+      )
+
+    router_opts = [
+      auth_table: opts[:auth_table],
+      auth_server: opts[:auth_server],
+      daemon: Daemon,
+      daemon_opts: opts,
+      port: 4000
+    ]
+
+    http_opts = [
+      daemon_url: "http://127.0.0.1:4000",
+      token: ctx.token,
+      req_opts: [plug: {Router, router_opts}]
+    ]
+
+    assert {:ok, models} = InVM.list_all_stock_models(opts)
+    assert {:ok, ^models} = HTTP.list_all_stock_models(http_opts)
+    assert Enum.any?(models, &(&1.provider == "openrouter"))
+    assert Enum.any?(models, &(&1.provider == "openai_codex"))
+    assert Enum.all?(InVM.list_models(opts), &(&1.provider == "openai"))
+  end
+
   test "redacts owner token in HTTP config and matches InVM shapes across HTTP & api.sock",
        ctx do
     {:ok, cfg} = HTTP.config(ctx.uds_opts)
@@ -177,6 +271,9 @@ defmodule HWeb.BackendHTTPTest do
     assert HTTP.list_environments(ctx.http_opts) == InVM.list_environments()
     assert HTTP.list_harnesses(ctx.http_opts) == InVM.list_harnesses()
     assert HTTP.list_models(ctx.http_opts) == InVM.list_models()
+    assert {:ok, []} = InVM.list_all_stock_models()
+    assert {:ok, []} = HTTP.list_all_stock_models(ctx.http_opts)
+    assert {:ok, []} = HTTP.list_all_stock_models(ctx.uds_opts)
 
     # Compare browse_workspace, session creation, detail, tree, files, entries, extension status
     assert {:ok, invm_browse} = InVM.browse_workspace(%{"path" => ctx.projects_dir})
