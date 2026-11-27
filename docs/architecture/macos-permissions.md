@@ -41,7 +41,12 @@ primitives. This internal OTP dependency is deliberately confined to
 `H.ExecutionEnv.Host.FileSystem` and covered by a no-file-server regression test.
 Persistence is unchanged. No generic platform plugin framework is introduced.
 
-Bundled directory enumeration runs in a separate `hi-exec fs` worker. Its native
+The progressive local Workspace picker enumerates in-process via Scandir on
+bounded dirty I/O workers, not via `hi-exec`. An unanswered prompt does not send
+any contents for the directory being opened; users can navigate elsewhere and
+late results are discarded. That operation may be attributed differently by
+macOS and needs signed-app verification. Legacy bundled snapshot/recursive
+directory enumeration still runs in a separate `hi-exec fs` worker. Its native
 parent enforces a two-second deadline and reaps its own worker; the BEAM port has
 an additional three-second response deadline and an 8 MiB output cap. Errors
 cross as a finite string vocabulary, never input-derived atoms or process

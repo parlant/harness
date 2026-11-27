@@ -220,7 +220,10 @@ fi
 
 # 6. Headless smoke check of the embedded launcher (zero touch on ~/.local/share/h)
 env -i PATH=/usr/bin:/bin HOME="$work" "$macos_dir/hi-exec" daemon --help >/dev/null
-# Exercise the signed native filesystem worker without a real account/store.
+# Exercise both signed filesystem paths without a real account/store.
+env -i PATH=/usr/bin:/bin HOME="$work" "$resources_dir/harness/bin/harness" eval \
+  '{:ok, cursor} = Scandir.open(System.user_home!()); {:ok, _, _} = Scandir.next(cursor, 64); :ok = Scandir.close(cursor)'
+# Compatibility worker for the existing snapshot/recursive calls.
 env -i PATH=/usr/bin:/bin HOME="$work" "$macos_dir/hi-exec" fs ls "$work" \
   | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["ok"], list)'
 

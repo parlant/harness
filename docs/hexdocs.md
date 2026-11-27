@@ -17,7 +17,7 @@ For binary installation (`hi`, `h-daemon`, `hiweb`, `H.app`), interactive walkth
 
 ## Embed `:harness` in an Elixir/OTP application
 
-Use Elixir 1.20 and Erlang/OTP 29. Add this dependency to `mix.exs` and run `mix deps.get`. The dependency key is the OTP application (`:harness`); `hex: :hiness` selects the package on Hex.
+Use Elixir 1.20, Erlang/OTP 29, and Rust/Cargo 1.91+ with a native linker to build the Scandir NIF. Add this dependency to `mix.exs` and run `mix deps.get`. The dependency key is the OTP application (`:harness`); `hex: :hiness` selects the package on Hex.
 
 ```elixir
 def deps do

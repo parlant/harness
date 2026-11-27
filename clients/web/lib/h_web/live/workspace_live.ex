@@ -39,7 +39,9 @@ defmodule HWeb.WorkspaceLive do
         workspace_pane: "folders",
         filter: "",
         new_session: nil,
-        browse_error: nil
+        browse_error: nil,
+        browse_ref: nil,
+        browse_status: nil
       )
       |> load_sessions()
       |> browse(initial_env, initial_path)
@@ -67,6 +69,31 @@ defmodule HWeb.WorkspaceLive do
 
       {:error, _reason} ->
         {:noreply, load_sessions(socket)}
+    end
+  end
+
+  def handle_info({:workspace_frame, ref, task, frame}, socket) do
+    send(task, {ref, :received})
+
+    if socket.assigns.browse_ref == ref do
+      {:noreply, apply_browse_frame(socket, frame)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_async({:workspace, ref}, result, socket) do
+    if socket.assigns.browse_ref == ref do
+      socket = assign(socket, :browse_ref, nil)
+
+      case result do
+        {:ok, :ok} -> {:noreply, socket}
+        {:ok, {:error, reason}} -> {:noreply, browse_failed(socket, reason)}
+        _ -> {:noreply, browse_failed(socket, :workspace_unavailable)}
+      end
+    else
+      {:noreply, socket}
     end
   end
 
@@ -265,38 +292,78 @@ defmodule HWeb.WorkspaceLive do
   defp browse(socket, env_id, path) do
     query = %{"env_id" => env_id} |> maybe_put("path", non_empty(path))
 
-    case Backend.browse_workspace(query) do
-      {:ok, view} ->
-        same_folder? = view.env_id == socket.assigns.env_id and view.path == socket.assigns.path
+    socket =
+      if ref = socket.assigns.browse_ref do
+        cancel_async(socket, {:workspace, ref})
+      else
+        socket
+      end
 
-        selected_dir =
-          if same_folder? and
-               Enum.any?(view.directories, &(&1.path == socket.assigns.selected_dir)),
-             do: socket.assigns.selected_dir
+    if connected?(socket) do
+      view = self()
+      ref = make_ref()
 
-        assign(socket,
-          env_id: view.env_id,
-          path: view.path,
-          parent_path: view.parent_path,
-          directories: view.directories,
-          selected_dir: selected_dir,
-          workspace_pane: if(same_folder?, do: socket.assigns.workspace_pane, else: "folders"),
-          filter: if(same_folder?, do: socket.assigns.filter, else: ""),
-          browse_error: nil
-        )
+      socket
+      |> assign(browse_ref: ref, browse_status: :opening, browse_error: nil)
+      |> start_async({:workspace, ref}, fn ->
+        Backend.stream_workspace(query, fn frame ->
+          send(view, {:workspace_frame, ref, self(), frame})
 
-      {:error, reason} ->
-        assign(socket,
-          env_id: env_id,
-          path: path,
-          parent_path: nil,
-          directories: [],
-          selected_dir: nil,
-          workspace_pane: "folders",
-          filter: "",
-          browse_error: format_error(reason)
-        )
+          receive do
+            {^ref, :received} -> :ok
+          after
+            5_000 -> :halt
+          end
+        end)
+      end)
+    else
+      assign(socket, browse_status: :opening)
     end
+  end
+
+  defp apply_browse_frame(socket, %{type: "opened"} = frame) do
+    same_folder? = frame.env_id == socket.assigns.env_id and frame.path == socket.assigns.path
+
+    assign(socket,
+      env_id: frame.env_id,
+      path: frame.path,
+      parent_path: frame.parent_path,
+      directories: [],
+      selected_dir: if(same_folder?, do: socket.assigns.selected_dir),
+      workspace_pane: if(same_folder?, do: socket.assigns.workspace_pane, else: "folders"),
+      filter: if(same_folder?, do: socket.assigns.filter, else: ""),
+      browse_status: :loading
+    )
+  end
+
+  defp apply_browse_frame(socket, %{type: "directories", directories: rows}) do
+    existing = Map.new(socket.assigns.directories, &{&1.path, &1})
+    directories = Enum.reduce(rows, existing, &Map.put(&2, &1.path, &1))
+
+    assign(socket,
+      directories: Enum.sort_by(Map.values(directories), & &1.name),
+      browse_status: :loading
+    )
+  end
+
+  defp apply_browse_frame(socket, %{type: "waiting"}),
+    do: assign(socket, :browse_status, :waiting)
+
+  defp apply_browse_frame(socket, %{type: "done", partial: partial?}) do
+    selected = socket.assigns.selected_dir
+
+    if (not partial? and selected) &&
+         not Enum.any?(socket.assigns.directories, &(&1.path == selected)) do
+      assign(socket, selected_dir: nil, browse_status: nil)
+    else
+      assign(socket, :browse_status, if(partial?, do: :partial))
+    end
+  end
+
+  defp apply_browse_frame(socket, %{type: "error", code: code}), do: browse_failed(socket, code)
+
+  defp browse_failed(socket, reason) do
+    assign(socket, browse_status: :failed, browse_error: format_error(reason))
   end
 
   defp filter_directories(dirs, filter) when filter in [nil, ""], do: dirs
@@ -340,7 +407,20 @@ defmodule HWeb.WorkspaceLive do
 
   defp format_error({:bad_request, msg}), do: msg
   defp format_error({:conflict, msg}), do: msg
-  defp format_error(:not_found), do: "Directory not found"
   defp format_error(:unknown_environment), do: "Unknown execution environment"
+  defp format_error(code) when code in ["not_found", :not_found], do: "Directory not found"
+  defp format_error("not_directory"), do: "This path is not a directory."
+  defp format_error("invalid_path"), do: "Invalid directory path."
+  defp format_error("unknown_environment"), do: "Unknown execution environment."
+  defp format_error(code) when code in ["eacces", "eperm"], do: "Folder access denied."
+
+  defp format_error("timeout"),
+    do: "Folder access timed out. Check for a permission prompt or unavailable drive, then retry."
+
+  defp format_error("busy"), do: "Folder scans are busy. Please retry shortly."
+
+  defp format_error(code) when code in ["workspace_unavailable", :workspace_unavailable],
+    do: "Workspace listing unavailable."
+
   defp format_error(other), do: inspect(other)
 end

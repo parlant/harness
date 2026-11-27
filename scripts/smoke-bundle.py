@@ -61,6 +61,8 @@ def smoke(source):
         assert "Usage:" in run(launcher, "--help").stdout
         assert run(launcher, "--invalid", check=False).returncode == 2
         assert "not running" in run(hi, "daemon", "status", check=False).stderr
+        # The Scandir NIF must load after relocation without the build toolchain.
+        run(bundle / "bin/harness", "eval", '{:ok, cursor} = Scandir.open(System.user_home!()); {:ok, [], :eof} = Scandir.next(cursor, 64); :ok = Scandir.close(cursor)')
         # Crypto and the native trust store must actually load off the bundled runtime.
         run(bundle / "bin/harness", "eval", 'false = Node.alive?(); <<_::256>> = :crypto.hash(:sha256, "bundle"); [_ | _] = :public_key.cacerts_get()')
 

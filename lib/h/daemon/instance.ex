@@ -153,6 +153,7 @@ defmodule H.Daemon.Runtime do
           {Registry, keys: :unique, name: opts[:registry]},
           Supervisor.child_spec({Registry, keys: :duplicate, name: opts[:pubsub]}, id: :pubsub),
           {H.WorkspaceLease, name: opts[:workspace_lease]},
+          {H.Daemon.WorkspaceScan, []},
           {DynamicSupervisor, strategy: :one_for_one, name: opts[:runtime_sup]},
           {H.Daemon.Boot, %{opts: opts, ext_state: ext_state}}
         ] ++

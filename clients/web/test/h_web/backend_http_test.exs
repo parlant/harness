@@ -58,6 +58,8 @@ defmodule HWeb.BackendHTTPTest do
        data_dir: data_dir, name: catalog, table: catalog_table, pubsub: pubsub, registry: registry}
     )
 
+    scanner = start_supervised!({H.Daemon.WorkspaceScan, []})
+    start_supervised!({Scandir.Reaper, []})
     start_supervised!({WorkspaceLease, name: lease})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
 
@@ -107,6 +109,7 @@ defmodule HWeb.BackendHTTPTest do
       auth_server: auth,
       auth_table: auth_table,
       workspace_lease: lease,
+      workspace_scan: scanner,
       runtime_sup: runtime_sup,
       accounts: accounts,
       provider: Fake,
@@ -260,6 +263,38 @@ defmodule HWeb.BackendHTTPTest do
     assert Enum.any?(models, &(&1.provider == "openrouter"))
     assert Enum.any?(models, &(&1.provider == "openai_codex"))
     assert Enum.all?(InVM.list_models(opts), &(&1.provider == "openai"))
+  end
+
+  test "streams authenticated workspace batches over TCP and Unix sockets", ctx do
+    subdir = Path.join(ctx.projects_dir, "project")
+    File.mkdir!(subdir)
+    File.write!(Path.join(subdir, "mix.exs"), "marker")
+
+    for opts <- [ctx.http_opts, ctx.uds_opts] do
+      ref = make_ref()
+      path = ctx.projects_dir
+
+      assert :ok =
+               HTTP.stream_workspace(
+                 %{},
+                 fn frame ->
+                   send(self(), {ref, frame})
+                   :ok
+                 end,
+                 opts
+               )
+
+      assert_receive {^ref, %{type: "opened", path: ^path}}
+      assert_receive {^ref, %{type: "directories", directories: [%{path: ^subdir, markers: []}]}}
+
+      assert_receive {^ref,
+                      %{
+                        type: "directories",
+                        directories: [%{path: ^subdir, markers: ["mix.exs"]}]
+                      }}
+
+      assert_receive {^ref, %{type: "done", partial: false}}
+    end
   end
 
   test "redacts owner token in HTTP config and matches InVM shapes across HTTP & api.sock",

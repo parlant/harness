@@ -88,11 +88,33 @@ Mutating tools and user-shell commands queue at `H.WorkspaceLease` when another 
 
 `H.ExecutionEnv.Remote` delegates to `H.RemoteAgent` in-VM, across connected Erlang nodes (`connect_node/3`, `env_spec_for_node/3`), or over authenticated HTTP/Unix-socket RPC (`H.RemoteAgent.HTTP`, `H.RemoteAgent.Client`, `connect_http/3`, `env_spec_for_http/3`, and standalone `h-daemon remote-agent`), allowing a local daemon ("brains": model + session) to coordinate sandboxed tool execution on separate hosts or containers ("hands") with constant-time bearer authentication, `{session_id, incarnation, task_id, attempt_id}` stale-attempt fencing, streaming output, lease heartbeats, expiry/disconnect OS process-group reaping, and zero `:unsafe` replay across restarts. It is not an internet-facing mTLS/SSH transport across untrusted public networks.
 
+### Progressive Workspace picker
+
+The local Workspace picker consumes ephemeral, demand-driven directory batches from
+`H.Daemon.WorkspaceScan`. Scandir is a source-built Rust NIF with just a bounded
+libc directory cursor (`opendir`, `readdir`, `closedir`) on dirty I/O schedulers;
+Elixir owns filtering, catalog counts, fallback metadata and deadlines. Known
+folders appear before project-marker and symlink probes. No directory cursor or
+request identity is durable. Navigation retains the previous picker until the
+new directory opens and drops late results. The in-VM and authenticated NDJSON
+adapters use the same scan. Non-host environments retain snapshot behavior.
+
+The daemon admits at most four scan workers and always leaves at least one
+dirty I/O scheduler outside Workspace's capacity. A disconnected request stops
+demand but cannot cancel a syscall: the worker keeps its slot until the call
+returns and cleanup completes. A timeout is not a permission denial. This is an
+admission bound, not a hard guarantee against a stuck filesystem, saturation
+from other I/O, or a native crash. On one dirty I/O scheduler we return busy
+rather than schedule potentially blocking Workspace scans. The snapshot,
+recursive discovery, review and coding tools do not use this scan protocol.
+
 ## macOS permission boundary
 
 The app ships our native Rust `hi-exec` at a stable app-relative path, with an
-explicit signing identifier. It parents the bundled daemon and isolates directory
-enumeration from OTP's shared file server. Raw host filesystem operations keep
+explicit signing identifier. It parents the bundled daemon; its filesystem
+subcommand remains available for compatibility snapshot/recursive listings.
+The progressive Workspace picker calls the filesystem in the VM via Scandir,
+independent of the branded launcher. Raw host filesystem operations keep
 blocked folder access from monopolizing that server. The app's setup guide
 explains user-managed folder grants and external-daemon migration; it does not
 claim that renaming a launcher controls macOS TCC attribution. Accessibility and

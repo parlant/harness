@@ -35,11 +35,19 @@ workflow:
 # Stage 1: Test
 # ---------------------------------------------------------------------------
 
+.source_nif_tools:
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends build-essential ca-certificates curl
+    - curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}"
+    - export PATH="$HOME/.cargo/bin:$PATH"
+
 test:elixir:
   stage: test
   tags: [saas-linux-medium-amd64]
   image: ${ELIXIR_TEST_IMAGE}
   before_script:
+    - !reference [.source_nif_tools, before_script]
     - mix local.hex --force
     - mix local.rebar --force
   script:
@@ -70,6 +78,7 @@ test:hex:
   tags: [saas-linux-medium-amd64]
   image: ${ELIXIR_TEST_IMAGE}
   before_script:
+    - !reference [.source_nif_tools, before_script]
     - mix local.hex --force
     - mix local.rebar --force
   script:
@@ -305,6 +314,9 @@ release:hex:
   needs: ["test:elixir", "test:hex"]
   variables:
     MIX_ENV: "dev"
+  before_script:
+    - !reference [.source_nif_tools, before_script]
+    - !reference [.hex_publish_template, before_script]
   script:
     - mix deps.get --check-locked
     - mix hex.publish --yes

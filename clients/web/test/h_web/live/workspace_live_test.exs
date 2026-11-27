@@ -1,3 +1,5 @@
+Code.require_file("../../../../../fixtures/workspace_scan_gate.exs", __DIR__)
+
 defmodule HWeb.WorkspaceLiveTest do
   use HWeb.ConnCase, async: false
 
@@ -34,7 +36,8 @@ defmodule HWeb.WorkspaceLiveTest do
     {:ok, %{session: nested}} = Daemon.create_session(%{"cwd" => nested_dir}, daemon_opts)
 
     conn = log_in_owner(conn, owner_token)
-    {:ok, view, html} = live(conn, "/")
+    {:ok, view, _html} = live(conn, "/")
+    html = render_async(view, 2_000)
 
     assert has_element?(view, "#workspace-sessions #all-sessions-list")
     assert has_element?(view, ".workspace-browser #directories-list")
@@ -75,6 +78,7 @@ defmodule HWeb.WorkspaceLiveTest do
     |> element(~s(button[phx-click="browse_dir"][phx-value-path="#{repo_dir}"]))
     |> render_click()
 
+    render_async(view, 2_000)
     assert has_element?(view, ~s(#workspace-path-input[value="#{repo_dir}"]))
     assert has_element?(view, ~s(.workspace-columns[data-pane="folders"]))
     assert has_element?(view, "#folder-sessions-list .session-id", existing.session_id)
@@ -87,6 +91,7 @@ defmodule HWeb.WorkspaceLiveTest do
 
     conn = log_in_owner(conn, token)
     {:ok, view, _html} = live(conn, "/workspaces")
+    render_async(view, 2_000)
 
     view
     |> element(~s(button[phx-click="select_dir"][phx-value-path="#{repo_dir}"]))
@@ -123,6 +128,39 @@ defmodule HWeb.WorkspaceLiveTest do
     assert has_element?(session_view, "#reply[open]")
   end
 
+  test "keeps the previous listing usable while an open waits and ignores late results", ctx do
+    gated = Path.join(ctx.projects_dir, "gated")
+    other = Path.join(ctx.projects_dir, "other")
+    File.mkdir_p!(Path.join(gated, "pending-child"))
+    File.mkdir_p!(Path.join(other, "available-child"))
+
+    opts =
+      Keyword.put(
+        ctx.daemon_opts,
+        :workspace_scanner,
+        H.Test.WorkspaceScanGate.scanner(self(), gated, :open)
+      )
+
+    Application.put_env(:harness_web, :daemon_opts, opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, "/workspaces")
+    assert render_async(view, 2_000) =~ "other/"
+
+    render_click(view, "browse_dir", %{"path" => gated})
+    assert_receive {:scan_gate, :open, worker}
+    assert has_element?(view, "#workspace-scan-status")
+    assert render(view) =~ "other/"
+    refute render(view) =~ "pending-child/"
+
+    render_click(view, "browse_dir", %{"path" => other})
+    assert render_async(view, 2_000) =~ "available-child/"
+    send(worker, :release_scan)
+    assert_receive {:scan_closed, ^worker}
+    refute render(view) =~ "pending-child/"
+    assert has_element?(view, ~s(#workspace-path-input[value="#{other}"]))
+  end
+
   test "keeps archived status separate from the Open action for long session IDs", ctx do
     sid = "archive-" <> String.duplicate("a", 60)
     catalog = Keyword.fetch!(ctx.daemon_opts, :catalog)
@@ -136,6 +174,7 @@ defmodule HWeb.WorkspaceLiveTest do
              })
 
     {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/workspaces")
+    render_async(view, 2_000)
     assert has_element?(view, ".session-card .session-id", sid)
     assert has_element?(view, ".session-card-badges > .badge", "Archived")
     assert has_element?(view, ~s(.session-card > a[href="/sessions/#{sid}"]), "Open")

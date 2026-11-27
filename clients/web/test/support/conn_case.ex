@@ -56,6 +56,8 @@ defmodule HWeb.ConnCase do
        data_dir: data_dir, name: catalog, table: catalog_table, pubsub: pubsub, registry: registry}
     )
 
+    scanner = start_supervised!({H.Daemon.WorkspaceScan, []})
+    start_supervised!({Scandir.Reaper, []})
     start_supervised!({WorkspaceLease, name: lease})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
 
@@ -73,6 +75,7 @@ defmodule HWeb.ConnCase do
       auth_server: auth,
       auth_table: auth_table,
       workspace_lease: lease,
+      workspace_scan: scanner,
       runtime_sup: runtime_sup,
       provider: Fake,
       provider_config: %{server: fake},

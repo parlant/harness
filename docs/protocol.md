@@ -29,6 +29,7 @@
 | `GET /harnesses` | Registered `H.Harness.descriptor/0` profiles (`coding` first, followed by custom startup-loaded profiles). |
 | `GET /environments` | Configured `environments` and their default directories. |
 | `GET /fs` | Browse `env_id` and `path`; returns the resolved path, parent, annotated directories and sessions rooted there. Excludes subsessions (`parent != null`) by default unless `include_subsessions=true`. |
+| `GET /fs/stream` | Progressive Workspace directory scan (`application/x-ndjson`) for `env_id`, `path` and optional `include_hidden`. No session list, replay or resume token; use the catalog separately. |
 | `GET /fs/files` | Bounded read-only workspace file discovery. Required `env_id` and absolute `cwd` (never falls back to daemon cwd); optional `query`, `include_hidden` (default `false`), `include_dirs` (default `true`), `exclude`, `limit` 1–500 (default 200), `max_depth` 1–32 (default 32). Skips `.git` and does not traverse symlinks. |
 | `GET /fs/file` | Bounded read-only UTF-8 file reader. Required `env_id`, absolute `cwd`, and `path`; optional `offset` (default 1), `limit` 1–2000 (default 200), `max_bytes` 1–65536 (default 51200). Confined within workspace (`403` on traversal, `~`, or symlinks; `422` on dirs, non-regular files, or binary/non-UTF-8). |
 | `GET /archives` | Source identity, revision (file modification time in nanoseconds), size, generation, and H session ID of each imported archive. |
@@ -51,6 +52,30 @@
 | `POST /sessions/:sid/signals` | Owner-authenticated external wake signal delivery (`request_id`, `topic`, bounded `payload <= 16 KiB`). Persists idempotent receipt in `{:session, "signals"}` and wakes any matching parked `wait_signal` task across loaded or unloaded sessions. |
 | `POST /workspaces/review`; `GET /sessions/:sid/review`; `GET /sessions/:sid/review/file`; `POST /sessions/:sid/review/file` | Session-backed workspace Git/file review and revision-checked working-tree save endpoints consumed by `HWeb.Backend.HTTP`. |
 | `POST /sessions/:sid/commands` | Command envelope → receipt. |
+
+## Progressive Workspace listing
+
+`GET /api/v1/fs/stream` uses the normal owner authentication. The body is one
+JSON object per line. An authenticated request can return these frames:
+
+- `{"type":"waiting"}`: no reply from the scan yet; keep the existing picker
+  usable. This does not mean that a permission prompt is present.
+- `{"type":"opened","env_id":"host","path":"/absolute/path","parent_path":"/absolute"}`:
+  the directory opened successfully. The parent is `null` at the root. Do not
+  replace the current view before this frame.
+- `{"type":"directories","directories":[...]}`: upsert rows by `path`. Rows
+  include `name`, `type`, project `markers`, and root-session counts. Filesystem
+  order is unspecified; later rows for the same path may add metadata.
+- `{"type":"done","partial":false}` or `{"type":"error","code":"eacces"}` ends the
+  scan. A partial result reached a work limit or skipped an unrepresentable
+  name. Fixed error codes include `busy`, `timeout`, `eacces`, `eperm`,
+  `not_found`, `not_directory`, `invalid_path`, `unknown_environment` and
+  `workspace_unavailable`. A terminal error can follow partial rows.
+
+Closing the response detaches the consumer. It cannot interrupt a syscall;
+late work is discarded when the syscall returns. Listing order and membership
+are not a filesystem snapshot. Remote/custom environments currently emit one
+snapshot batch. Existing `GET /api/v1/fs` behavior is unchanged.
 
 ## Commands
 

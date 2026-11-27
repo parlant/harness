@@ -135,12 +135,13 @@ defmodule H.ExecutionEnv.Host.Fs do
 
           {page_entries, has_more} =
             if only_dirs do
-              dirs =
+              window =
                 candidates
-                |> Enum.map(&inspect_entry(resolved, &1))
-                |> Enum.filter(&dir_entry?/1)
+                |> Stream.map(&inspect_entry(resolved, &1))
+                |> Stream.filter(&dir_entry?/1)
+                |> Stream.drop(cursor)
+                |> Enum.take(limit + 1)
 
-              window = dirs |> Enum.drop(cursor) |> Enum.take(limit + 1)
               {Enum.take(window, limit), length(window) > limit}
             else
               window = candidates |> Enum.drop(cursor) |> Enum.take(limit + 1)

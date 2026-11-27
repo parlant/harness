@@ -168,7 +168,7 @@
             class="btn"
             phx-click="review_workspace"
             phx-value-cwd={@path}
-            disabled={@browse_error != nil}
+            disabled={@path == ""}
           >Review files</button>
           <button
             id="new-current-session-btn"
@@ -178,10 +178,24 @@
             phx-value-cwd={@path}
             aria-haspopup="dialog"
             aria-controls="workspace-new-session"
-            disabled={@browse_error != nil}
+            disabled={@path == ""}
           >New session</button>
         </div>
       </div>
+
+      <p
+        :if={@browse_status in [:opening, :loading, :waiting, :partial]}
+        id="workspace-scan-status"
+        role="status"
+        class="muted"
+      >
+        {case @browse_status do
+          :opening -> "Opening folder…"
+          :loading -> "Loading folders…"
+          :waiting -> "Waiting for folder access…"
+          :partial -> "Partial listing. Open a narrower folder or refresh to try again."
+        end}
+      </p>
 
       <div :if={@browse_error} class="flash-banner flash-error" role="alert">
         <span>{@browse_error}</span>
@@ -218,7 +232,7 @@
           </form>
 
           <% directories = filter_directories(@directories, @filter) %>
-          <p :if={directories == []} class="workspace-empty muted">
+          <p :if={is_nil(@browse_status) and directories == []} class="workspace-empty muted">
             {if @filter == "", do: "No subfolders.", else: "No folders match the filter."}
           </p>
 
@@ -299,7 +313,7 @@
 
         <% session_path = @selected_dir || @path %>
         <% folder_sessions =
-          if @browse_error, do: [], else: Map.get(@sessions_by_dir, {@env_id, session_path}, []) %>
+          Map.get(@sessions_by_dir, {@env_id, session_path}, []) %>
         <section
           id="workspace-pane-sessions"
           class="workspace-pane"

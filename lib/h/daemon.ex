@@ -80,6 +80,32 @@ defmodule H.Daemon do
   end
 
   @doc """
+  Streams an ephemeral Workspace listing to a callback (`GET /api/v1/fs/stream`).
+  The callback returns `:ok` to request more or any other value to stop.
+  """
+  def stream_workspace(query, emit, opts \\ []) do
+    {_, result} =
+      stream_workspace(
+        query,
+        :ok,
+        fn frame, _ ->
+          case emit.(frame) do
+            :ok -> {:cont, :ok}
+            other -> {:halt, other}
+          end
+        end,
+        opts
+      )
+
+    result
+  end
+
+  @doc false
+  def stream_workspace(query, acc, emit, opts) do
+    H.Daemon.WorkspaceScan.stream(query, acc, emit, opts)
+  end
+
+  @doc """
   Environment-scoped bounded recursive file discovery (`GET /api/v1/fs/files`).
 
   Requires explicit `env_id` and absolute `cwd` and never falls back to the

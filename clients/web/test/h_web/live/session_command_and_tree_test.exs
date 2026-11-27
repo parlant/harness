@@ -389,6 +389,7 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     # WorkspaceLive directory completion
     {:ok, ws_view, _html} = live(conn, "/")
+    render_async(ws_view, 2_000)
 
     render_hook(ws_view, "complete_directory", %{
       "lookup_id" => 10,

@@ -237,6 +237,105 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def stream_workspace(params, emit, opts) do
+    with {:ok, cfg} <- config(opts) do
+      query = compact_query(params, ~w(env_id path include_hidden))
+
+      into = fn {:data, data}, {req, resp} ->
+        if resp.status == 200 do
+          case workspace_chunk(resp.body <> data, emit) do
+            {:more, rest} -> {:cont, {req, %{resp | body: rest}}}
+            {:stop, result} -> {:halt, {req, %{resp | body: result}}}
+          end
+        else
+          {:halt, {req, resp}}
+        end
+      end
+
+      req_opts =
+        build_req_opts(cfg, "/api/v1/fs/stream",
+          params: query,
+          into: into,
+          headers: [{"accept-encoding", "identity"}],
+          redirect: false
+        )
+
+      case Req.get(req_opts) do
+        {:ok, %{status: 200, body: {:finished, result}}} ->
+          result
+
+        {:ok, %{status: 200}} ->
+          {:error, :workspace_unavailable}
+
+        {:ok, %{status: 404}} ->
+          # A split web client may be upgraded before its daemon.
+          with {:ok, view} <- browse_workspace(params, opts),
+               :ok <-
+                 emit.(Map.put(Map.take(view, [:env_id, :path, :parent_path]), :type, "opened")),
+               :ok <- emit.(%{type: "directories", directories: view.directories}) do
+            emit.(%{type: "done", partial: false})
+          end
+
+        {:ok, %{status: status}} ->
+          {:error, decode_error(status, %{})}
+
+        {:error, _reason} ->
+          {:error, :workspace_unavailable}
+      end
+    end
+  end
+
+  # Req may deliver partial lines or several frames in one chunk. Keep at most
+  # one unfinished frame and validate a finite shape before passing it to UI.
+  defp workspace_chunk(data, emit) do
+    case :binary.split(data, "\n") do
+      [rest] when byte_size(rest) <= 2_097_152 ->
+        {:more, rest}
+
+      [line, rest] when byte_size(line) <= 2_097_152 ->
+        with {:ok, body} <- JSON.decode(line),
+             {:ok, frame} <- workspace_frame(body) do
+          case emit.(frame) do
+            :halt -> {:stop, {:finished, :halt}}
+            :ok when frame.type in ["done", "error"] -> {:stop, {:finished, :ok}}
+            :ok -> workspace_chunk(rest, emit)
+          end
+        else
+          _ -> {:stop, {:finished, {:error, :workspace_unavailable}}}
+        end
+
+      _ ->
+        {:stop, {:finished, {:error, :workspace_unavailable}}}
+    end
+  end
+
+  defp workspace_frame(%{"type" => "opened", "env_id" => env_id, "path" => path} = frame)
+       when is_binary(env_id) and is_binary(path) do
+    {:ok, %{type: "opened", env_id: env_id, path: path, parent_path: frame["parent_path"]}}
+  end
+
+  defp workspace_frame(%{"type" => "directories", "directories" => dirs}) when is_list(dirs) do
+    if Enum.all?(
+         dirs,
+         &match?(%{"path" => p, "name" => n} when is_binary(p) and is_binary(n), &1)
+       ) do
+      {:ok, %{type: "directories", directories: Enum.map(dirs, &normalize_directory/1)}}
+    else
+      :error
+    end
+  end
+
+  defp workspace_frame(%{"type" => "waiting"}), do: {:ok, %{type: "waiting"}}
+
+  defp workspace_frame(%{"type" => "done", "partial" => partial}) when is_boolean(partial),
+    do: {:ok, %{type: "done", partial: partial}}
+
+  defp workspace_frame(%{"type" => "error", "code" => code}) when is_binary(code),
+    do: {:ok, %{type: "error", code: code}}
+
+  defp workspace_frame(_), do: :error
+
+  @impl HWeb.Backend
   def list_files(params \\ %{}, opts \\ []) do
     query =
       compact_query(

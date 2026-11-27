@@ -23,6 +23,7 @@ defmodule HWeb.ReviewLiveTest do
       refute sid == ordinary.session_id
       conn = log_in_owner(conn, token)
       {:ok, workspace, _} = live(conn, "/workspaces")
+      render_async(workspace, 2_000)
 
       assert {:error, {:live_redirect, %{to: "/sessions/" <> ^sid <> "/review"}}} =
                workspace |> element("#review-current-workspace-btn") |> render_click()

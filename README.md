@@ -97,6 +97,10 @@ hi import --harness pi     # import pi transcripts as read-only sessions
 
 ### Run from a checkout
 
+Building from source (including the `hiness` Hex package) requires Rust/Cargo
+1.91+ and a native linker for the Scandir NIF. Signed bundles already contain it.
+Use `RUSTFLAGS="-C target-feature=-crt-static"` for a native musl build.
+
 ```sh
 # Web UI (optional Monaco assets) + Phoenix + embedded daemon
 (cd clients/web/assets && npm ci && npm run build)

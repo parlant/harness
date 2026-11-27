@@ -236,6 +236,34 @@ defmodule H.Catalog do
     |> Enum.sort_by(&{&1.updated_at || 0, &1.session_id}, :desc)
   end
 
+  @doc false
+  def workspace_child_counts(env_id, parent, table) do
+    prefix = if parent == "/", do: "/", else: parent <> "/"
+    prefix_size = byte_size(prefix)
+
+    :ets.foldl(
+      fn {_id, entry}, acc ->
+        cwd = entry.cwd
+
+        if normalize_env_id(Map.get(entry, :env_id)) == env_id and root_session?(entry) and
+             byte_size(cwd) > prefix_size and String.starts_with?(cwd, prefix) do
+          relative = binary_part(cwd, prefix_size, byte_size(cwd) - prefix_size)
+          [child | tail] = :binary.split(relative, "/")
+          direct = if tail == [], do: 1, else: 0
+          active = if entry.active, do: 1, else: 0
+
+          Map.update(acc, prefix <> child, {direct, 1, active}, fn {d, t, a} ->
+            {d + direct, t + 1, a + active}
+          end)
+        else
+          acc
+        end
+      end,
+      %{},
+      table
+    )
+  end
+
   @doc """
   Annotates a list of directory entry maps in a single pass over ETS for `env_id`.
 

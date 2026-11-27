@@ -38,7 +38,7 @@ defmodule H.Daemon.Workspace do
            :ok <- ensure_string_path(target_path),
            {:ok, bound_env} <- bind_browse_cwd(base_env, target_path),
            canonical_path = ExecutionEnv.cwd(bound_env),
-           {:ok, %{entries: raw_dirs}} <-
+           {:ok, %{entries: raw_dirs} = page} <-
              ExecutionEnv.list_dir(bound_env, canonical_path,
                only_dirs: true,
                include_hidden: include_hidden,
@@ -87,12 +87,19 @@ defmodule H.Daemon.Workspace do
            parent_path: parent_path,
            directories: directories,
            sessions: sessions
-         }}
+         }
+         |> maybe_pagination(page, opts)}
       else
         {:error, {:agent_down, _}} -> {:error, :workspace_unavailable}
         {:error, _} = err -> err
       end
     end
+  end
+
+  defp maybe_pagination(view, page, opts) do
+    if opts[:browse_include_cursor],
+      do: Map.put(view, :next_cursor, page[:next_cursor]),
+      else: view
   end
 
   def list_files(query_params, opts) when is_map(query_params) and is_list(opts) do

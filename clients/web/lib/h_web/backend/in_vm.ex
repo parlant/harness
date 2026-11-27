@@ -31,6 +31,11 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def stream_workspace(params, emit, opts) do
+    H.Daemon.stream_workspace(params, emit, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
   def list_files(params \\ %{}, opts \\ []) do
     H.Daemon.list_files(params, daemon_opts(opts))
   end

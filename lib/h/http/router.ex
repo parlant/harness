@@ -107,6 +107,33 @@ defmodule H.HTTP.Router do
     end
   end
 
+  get "/api/v1/fs/stream" do
+    conn = fetch_query_params(conn)
+    {daemon, daemon_opts} = daemon_config(conn)
+
+    conn =
+      conn
+      |> put_resp_content_type("application/x-ndjson")
+      |> put_resp_header("cache-control", "no-store, no-transform")
+      |> put_resp_header("x-accel-buffering", "no")
+      |> send_chunked(200)
+
+    {_, conn} =
+      apply(daemon, :stream_workspace, [
+        conn.query_params,
+        conn,
+        fn frame, conn ->
+          case chunk(conn, [JSON.encode_to_iodata!(frame), "\n"]) do
+            {:ok, conn} -> {:cont, conn}
+            {:error, _reason} -> {:halt, conn}
+          end
+        end,
+        daemon_opts
+      ])
+
+    conn
+  end
+
   get "/api/v1/fs/files" do
     conn = fetch_query_params(conn)
     {daemon, daemon_opts} = daemon_config(conn)

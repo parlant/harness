@@ -7,6 +7,8 @@ defmodule HWeb.Backend do
   @callback list_environments(keyword()) :: [map()]
   @callback list_harnesses(keyword()) :: [map()]
   @callback browse_workspace(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback stream_workspace(map(), (map() -> :ok | :halt), keyword()) ::
+              :ok | :halt | {:error, term()}
   @callback list_files(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback list_session_files(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback list_sessions(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
@@ -66,7 +68,8 @@ defmodule HWeb.Backend do
   @optional_callbacks [
     create_browser_session: 2,
     redeem_sign_in_code: 2,
-    verify_browser_session: 2
+    verify_browser_session: 2,
+    stream_workspace: 3
   ]
 
   @doc "Returns the configured backend adapter module."
@@ -80,6 +83,21 @@ defmodule HWeb.Backend do
   def list_harnesses(opts \\ []), do: impl().list_harnesses(opts)
 
   def browse_workspace(params \\ %{}, opts \\ []), do: impl().browse_workspace(params, opts)
+
+  def stream_workspace(params, emit, opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :stream_workspace, 3) do
+      backend.stream_workspace(params, emit, opts)
+    else
+      with {:ok, view} <- backend.browse_workspace(params, opts),
+           :ok <-
+             emit.(Map.merge(Map.take(view, [:env_id, :path, :parent_path]), %{type: "opened"})),
+           :ok <- emit.(%{type: "directories", directories: view.directories}) do
+        emit.(%{type: "done", partial: false})
+      end
+    end
+  end
 
   def list_files(params \\ %{}, opts \\ []), do: impl().list_files(params, opts)
 
