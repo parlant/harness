@@ -12,7 +12,7 @@ defmodule H.Provider.ReqLLM do
 
   alias H.{Context, Credentials}
   alias H.Provider.{Compatible, ReqLLM.Catalog, ReqLLM.CodexPool, ReqLLM.CompatibleChat}
-  alias H.Provider.{Settings, VertexExpress}
+  alias H.Provider.{ReqLLM.OpenRouter, Settings, VertexExpress}
   alias ReqLLM.{StreamEvent, StreamResponse}
   alias ReqLLM.StreamResponse.MetadataHandle
 
@@ -385,6 +385,9 @@ defmodule H.Provider.ReqLLM do
     end
   end
 
+  defp provider_stream(%LLMDB.Model{provider: :openrouter} = model, context, opts),
+    do: OpenRouter.stream(model, context, opts)
+
   defp provider_stream(model, context, opts), do: ReqLLM.stream_text(model, context, opts)
 
   # Stream consumption & cleanup
@@ -567,8 +570,19 @@ defmodule H.Provider.ReqLLM do
 
   defp handle_event(%StreamEvent{type: :usage, data: usage}, acc, emit) when is_map(usage) do
     normalized = usage |> Credentials.sanitize() |> compact_usage()
+    normalized = openrouter_usage(normalized, acc)
     emit.(%{type: :usage, usage: normalized})
     {:cont, %{acc | usage: normalized}}
+  end
+
+  defp handle_event(
+         %StreamEvent{type: :provider_event, data: data},
+         %{model: %{provider: :openrouter}} = acc,
+         _emit
+       )
+       when is_map(data) do
+    facts = Map.take(data, [:openrouter_returned_model, :openrouter_reported_cost])
+    {:cont, %{acc | provider_meta: Map.merge(acc.provider_meta, facts)}}
   end
 
   defp handle_event(%StreamEvent{type: :provider_event, data: data}, acc, _emit) do
@@ -811,6 +825,16 @@ defmodule H.Provider.ReqLLM do
   end
 
   # Error & value normalization
+
+  defp normalize_error(%ReqLLM.Error.API.Stream{cause: {:openrouter_http_status, status}}) do
+    http_error(
+      status,
+      "http_#{status}",
+      "Model router returned HTTP #{status}",
+      retryable_status?(status),
+      []
+    )
+  end
 
   defp normalize_error(%ReqLLM.Error.API.Stream{cause: {:compatible_http_status, status}}) do
     %{code: "http_#{status}", message: "Model router returned HTTP #{status}", retryable: false}
@@ -1146,6 +1170,36 @@ defmodule H.Provider.ReqLLM do
   end
 
   defp compact_provider_meta(other), do: other
+
+  # Catalog pricing is an estimate for the requested model, not a charge for
+  # a routed OpenRouter response. Do not present it as the provider's cost.
+  defp openrouter_usage(usage, %{model: %{provider: :openrouter}, provider_meta: meta}) do
+    usage =
+      Map.drop(usage, [
+        :cost,
+        "cost",
+        :total_cost,
+        "total_cost",
+        :input_cost,
+        :output_cost,
+        :reasoning_cost,
+        :pricing
+      ])
+
+    case meta[:openrouter_reported_cost] do
+      cost when is_number(cost) ->
+        Map.merge(usage, %{
+          cost: cost,
+          total_cost: cost,
+          pricing: %{status: :reported, currency: "USD", total: cost}
+        })
+
+      _ ->
+        Map.put(usage, :pricing, %{status: :unknown})
+    end
+  end
+
+  defp openrouter_usage(usage, _acc), do: usage
 
   defp compact_usage(usage) when is_map(usage) do
     case Map.get(usage, :cost) || Map.get(usage, "cost") do

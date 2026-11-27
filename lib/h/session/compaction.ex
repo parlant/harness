@@ -50,6 +50,7 @@ defmodule H.Session.Compaction do
         }
 
   @type compaction_result :: %{
+          optional(:provider_meta) => map(),
           summary: String.t(),
           kept_from_id: pos_integer(),
           instructions: String.t() | nil,
@@ -248,7 +249,8 @@ defmodule H.Session.Compaction do
                kept_from_id: preparation.kept_from_id,
                instructions: normalize_instructions(opts),
                usage: usage
-             }}
+             }
+             |> maybe_put_openrouter_model(resp)}
           end
 
         {:cancelled, _partial} ->
@@ -297,6 +299,20 @@ defmodule H.Session.Compaction do
       usage = stringify_json(result[:usage] || %{})
       if map_size(usage) > 0, do: Map.put(map, "usage", usage), else: map
     end)
+    |> then(fn map ->
+      meta = stringify_json(result[:provider_meta] || %{})
+      if map_size(meta) > 0, do: Map.put(map, "provider_meta", meta), else: map
+    end)
+  end
+
+  defp maybe_put_openrouter_model(result, resp) do
+    case get_in(resp, [:provider_meta, :openrouter_returned_model]) do
+      model when is_binary(model) ->
+        Map.put(result, :provider_meta, %{openrouter_returned_model: model})
+
+      _ ->
+        result
+    end
   end
 
   @doc """

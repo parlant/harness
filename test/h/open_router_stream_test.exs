@@ -1,0 +1,385 @@
+defmodule H.Provider.OpenRouterStreamTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+  import Plug.Conn
+
+  alias H.Provider.ReqLLM, as: Adapter
+
+  @key "fixture-router-secret"
+  @model "openrouter:openai/gpt-4o"
+  @request %{
+    model: @model,
+    messages: [%{role: "user", content: [%{type: "text", text: "hi"}]}]
+  }
+
+  setup do
+    {:ok, _} = Application.ensure_all_started(:bandit)
+    {:ok, _} = Application.ensure_all_started(:finch)
+    ReqLLM.Providers.initialize()
+    start_supervised!({Finch, ReqLLM.Application.get_finch_config()})
+    start_supervised!({Task.Supervisor, name: ReqLLM.TaskSupervisor})
+    :ok
+  end
+
+  describe "stream_turn/3 over local OpenRouter SSE" do
+    test "preserves the routed model and provider charge, not catalog pricing" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              model: "anthropic/claude-sonnet-4",
+              choices: [%{index: 0, delta: %{content: "Hello"}}]
+            },
+            %{choices: [%{index: 0, delta: %{}, finish_reason: "stop"}]},
+            %{
+              choices: [],
+              usage: %{
+                prompt_tokens: 100,
+                completion_tokens: 25,
+                total_tokens: 125,
+                cost: 0.01234
+              }
+            },
+            "[DONE]"
+          ])
+        end)
+
+      owner = self()
+      assert {:ok, response} = Adapter.stream_turn(config, @request, &send(owner, {:event, &1}))
+      assert response.content == [%{type: "text", text: "Hello"}]
+      assert response.provider_meta.openrouter_returned_model == "anthropic/claude-sonnet-4"
+      assert response.provider_meta.openrouter_reported_cost == 0.01234
+
+      assert %{
+               input_tokens: 100,
+               output_tokens: 25,
+               total_cost: 0.01234,
+               cost: 0.01234,
+               pricing: %{status: :reported, currency: "USD", total: 0.01234}
+             } = response.usage
+
+      assert_receive {:event, %{type: :start, provider: "openrouter", model: "openai/gpt-4o"}}
+      assert_receive {:event, %{type: :usage, usage: %{total_cost: 0.01234}}}
+      assert_receive {:request, "/v1/chat/completions", ["Bearer " <> @key], body}
+      assert body["model"] == "openai/gpt-4o"
+      assert body["stream_options"] == %{"include_usage" => true}
+      assert body["stream"] == true
+      assert body["usage"] == %{"include" => true}
+      assert {doc, _} = H.Document.accumulate_usage(H.Document.initial("usage"), response.usage)
+      assert doc["cost"] == 0.01234
+      refute inspect(response) =~ @key
+    end
+
+    test "keeps OpenRouter routing options and streaming tool calls" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              model: "openai/gpt-4o",
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: %{name: "read", arguments: "{\"path\":"}
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{tool_calls: [%{index: 0, function: %{arguments: "\"x\"}"}}]},
+                  finish_reason: "tool_calls"
+                }
+              ]
+            },
+            %{choices: [], usage: %{prompt_tokens: 3, completion_tokens: 2, cost: 0.001}}
+          ])
+        end)
+
+      config =
+        Map.put(config, :provider_options,
+          openrouter_provider: %{order: ["Vendor"]},
+          openrouter_usage: %{include: false}
+        )
+
+      request =
+        Map.put(@request, :tools, [
+          %{name: "read", description: "Read", parameters_schema: %{"type" => "object"}}
+        ])
+
+      assert {:ok, response} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+      assert [%{id: "call_1", name: "read", arguments: %{"path" => "x"}}] = response.tool_calls
+      assert response.finish_reason == "tool_calls"
+      assert_receive {:request, _, _, body}
+      assert body["provider"] == %{"order" => ["Vendor"]}
+      assert body["usage"] == %{"include" => true}
+      assert [%{"function" => %{"name" => "read"}}] = body["tools"]
+    end
+
+    @tag :tmp_dir
+    test "commits the routed identity and reported cost to the session", %{tmp_dir: dir} do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              model: "anthropic/claude-sonnet-4",
+              choices: [%{index: 0, delta: %{content: "Saved"}, finish_reason: "stop"}]
+            },
+            %{choices: [], usage: %{prompt_tokens: 100, completion_tokens: 25, cost: 0.01234}}
+          ])
+        end)
+
+      id = System.unique_integer([:positive])
+      registry = :"H.OR.Registry.#{id}"
+      pubsub = :"H.OR.PubSub.#{id}"
+      catalog = :"H.OR.Catalog.#{id}"
+      table = :"h_or_catalog_#{id}"
+      lease = :"H.OR.Lease.#{id}"
+      runtime = :"H.OR.Runtime.#{id}"
+      data_dir = Path.join(dir, "data")
+      cwd = Path.join(dir, "work")
+      File.mkdir_p!(data_dir)
+      File.mkdir_p!(cwd)
+      start_supervised!({Registry, keys: :unique, name: registry})
+      start_supervised!({Registry, keys: :duplicate, name: pubsub})
+      start_supervised!({H.Catalog, data_dir: data_dir, name: catalog, table: table})
+      start_supervised!({H.WorkspaceLease, name: lease})
+      start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+
+      opts = [
+        registry: registry,
+        pubsub: pubsub,
+        catalog: catalog,
+        catalog_table: table,
+        workspace_lease: lease,
+        runtime_sup: runtime,
+        data_dir: data_dir,
+        provider: Adapter,
+        provider_config: config,
+        storage_mod: H.Storage.File,
+        storage_opts: [sync: :none],
+        default_model: @model
+      ]
+
+      assert Adapter.dispatch_limit(config, @model) == nil
+      assert {:ok, _} = H.Daemon.create_session(%{"session_id" => "or-test", "cwd" => cwd}, opts)
+
+      cmd = %{
+        "version" => 1,
+        "request_id" => "submit-1",
+        "command" => "submit",
+        "conversation_id" => "1",
+        "args" => %{"type" => "input", "content" => "Hello"}
+      }
+
+      assert {:ok, _} = H.Daemon.execute_command("or-test", cmd, opts)
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      entries = await_assistant(opts, deadline)
+      assistant = Enum.find(entries, &(&1.kind == "assistant"))
+
+      assert assistant.data["provider_meta"]["openrouter_returned_model"] ==
+               "anthropic/claude-sonnet-4"
+
+      assert assistant.data["usage"]["cost"] == 0.01234
+
+      assert {:ok, {:snapshot, _, bin}} =
+               H.Daemon.subscribe_conversation("or-test", "1", self(), nil, opts)
+
+      assert JSON.decode!(bin)["docs"]["usage"]["cost"] == 0.01234
+      refute inspect(assistant.data) =~ @key
+    end
+
+    test "retains the routed model and reported usage for compaction" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              model: "anthropic/claude-sonnet-4",
+              choices: [%{index: 0, delta: %{content: "Summary"}, finish_reason: "stop"}]
+            },
+            %{choices: [], usage: %{prompt_tokens: 20, completion_tokens: 5, cost: 0.005}}
+          ])
+        end)
+
+      prep = %{kept_from_id: 2, previous_summary: nil, projected_messages: [], max_tokens: 100}
+
+      assert {:ok, result} =
+               H.Session.Compaction.summarize(prep, %{"model" => @model}, Adapter, config)
+
+      data = H.Session.Compaction.entry_data(result)
+      assert data["provider_meta"]["openrouter_returned_model"] == "anthropic/claude-sonnet-4"
+      assert data["usage"]["cost"] == 0.005
+    end
+
+    test "does not invent a charge when missing or invalid; accepts zero" do
+      for {cost, expected} <- [{:missing, nil}, {nil, nil}, {-0.01, nil}, {"0.3", nil}, {0, 0.0}] do
+        usage = %{prompt_tokens: 10, completion_tokens: 3}
+        usage = if cost == :missing, do: usage, else: Map.put(usage, :cost, cost)
+
+        config =
+          local(fn conn ->
+            sse(conn, [
+              %{choices: [%{index: 0, delta: %{content: "OK"}, finish_reason: "stop"}]},
+              %{choices: [], usage: usage}
+            ])
+          end)
+
+        assert {:ok, response} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+        assert Map.get(response.usage, :cost) == expected
+        assert Map.get(response.usage, :total_cost) == expected
+      end
+    end
+
+    test "rejects untrusted model and cost fields and never echoes errors or keys" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              model: "vendor/" <> @key,
+              choices: [%{index: 0, delta: %{content: "OK"}, finish_reason: "stop"}]
+            },
+            %{
+              choices: [],
+              usage: %{prompt_tokens: 10, completion_tokens: 3, cost: %{api_key: @key}}
+            }
+          ])
+        end)
+
+      assert {:ok, response} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+      refute Map.has_key?(response.provider_meta, :openrouter_returned_model)
+      refute Map.has_key?(response.usage, :cost)
+      refute inspect(response) =~ @key
+
+      config = local(fn conn -> send_resp(conn, 429, "provider echoed " <> @key) end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{code: "http_429", retryable: true} = error} =
+                   Adapter.stream_turn(config, @request, fn _ -> :ok end)
+
+          refute inspect(error) =~ @key
+        end)
+
+      refute log =~ @key
+    end
+
+    test "does not follow redirects or retry HTTP failures inside transport" do
+      for status <- [302, 429, 500] do
+        config =
+          local(fn conn ->
+            conn
+            |> put_resp_header("location", "http://127.0.0.1:1/never")
+            |> send_resp(status, @key)
+          end)
+
+        log =
+          capture_log(fn ->
+            assert {:error, %{code: code}} =
+                     Adapter.stream_turn(config, @request, fn _ -> :ok end)
+
+            assert code == "http_#{status}"
+            assert_receive {:request, _, _, _}
+            refute_receive {:request, _, _, _}, 100
+          end)
+
+        refute log =~ @key
+      end
+    end
+
+    test "fails on in-band errors and truncated streams without leaking provider text" do
+      for frames <- [
+            [%{error: %{message: @key}}],
+            [%{choices: [%{index: 0, delta: %{content: "partial"}}]}]
+          ] do
+        config = local(fn conn -> sse(conn, frames) end)
+
+        log =
+          capture_log(fn ->
+            assert {:error, error} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+            refute inspect(error) =~ @key
+          end)
+
+        refute log =~ @key
+      end
+    end
+  end
+
+  defp await_assistant(opts, deadline) do
+    {:ok, %{items: entries}} = H.Daemon.scan_entries("or-test", "1", %{"order" => "asc"}, opts)
+
+    cond do
+      Enum.any?(entries, &(&1.kind == "assistant")) ->
+        entries
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("assistant was not committed")
+
+      true ->
+        Process.sleep(10)
+        await_assistant(opts, deadline)
+    end
+  end
+
+  defp local(respond) do
+    owner = self()
+
+    server =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Bandit,
+           ip: {127, 0, 0, 1},
+           port: 0,
+           plug: {__MODULE__, {owner, respond}},
+           thousand_island_options: [num_acceptors: 1, shutdown_timeout: 100]},
+          id: make_ref()
+        )
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+
+    previous = Application.fetch_env(:req_llm, :openrouter)
+    Application.put_env(:req_llm, :openrouter, base_url: "http://127.0.0.1:#{port}/v1")
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:req_llm, :openrouter, value)
+        :error -> Application.delete_env(:req_llm, :openrouter)
+      end
+    end)
+
+    %{credentials: %{api_key: @key}, receive_timeout: 2_000}
+  end
+
+  def init(opts), do: opts
+
+  def call(conn, {owner, respond}) do
+    {:ok, body, conn} = read_body(conn)
+
+    send(
+      owner,
+      {:request, conn.request_path, get_req_header(conn, "authorization"), JSON.decode!(body)}
+    )
+
+    respond.(conn)
+  end
+
+  defp sse(conn, frames) do
+    body =
+      Enum.map_join(frames, fn
+        "[DONE]" -> "data: [DONE]\n\n"
+        frame -> "data: #{JSON.encode!(frame)}\n\n"
+      end)
+
+    conn |> put_resp_content_type("text/event-stream") |> send_resp(200, body)
+  end
+end
