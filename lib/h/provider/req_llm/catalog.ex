@@ -71,7 +71,10 @@ defmodule H.Provider.ReqLLM.Catalog do
         model
 
       _ ->
-        case Enum.find(stock_models(config), &(not Map.has_key?(&1, :unavailable_reason))) do
+        case Enum.find(stock_models(config), fn model ->
+               (is_list(config[:models]) or model.id != "openrouter:openrouter/auto") and
+                 not Map.has_key?(model, :unavailable_reason)
+             end) do
           %{id: id} -> id
           nil -> "openai:gpt-5.4"
         end
@@ -95,6 +98,8 @@ defmodule H.Provider.ReqLLM.Catalog do
   end
 
   def resolve_model(nil), do: {:error, {:invalid_model, "model is required"}}
+
+  def resolve_model("openrouter:openrouter/auto"), do: ReqLLM.model(openrouter_auto())
 
   def resolve_model("google:" <> id) do
     case google_model(id) do
@@ -324,6 +329,46 @@ defmodule H.Provider.ReqLLM.Catalog do
     Enum.find(@default_providers, &(Atom.to_string(&1) == other))
   end
 
+  # The upstream entry's negative price is a sentinel, not a rate, and its
+  # advertised maximum context is not a guarantee for the selected model.
+  # Construct a chat model without pricing or fixed limits rather than using
+  # the LLMDB entry's image-only execution metadata.
+  defp openrouter_auto do
+    %LLMDB.Model{
+      id: "openrouter/auto",
+      provider: :openrouter,
+      name: "OpenRouter Auto",
+      execution: %{
+        text: %{
+          supported: true,
+          family: "openai_chat_compatible",
+          wire_protocol: "openai_chat",
+          path: "/chat/completions"
+        }
+      },
+      modalities: %{input: [:text, :image], output: [:text]},
+      capabilities: %{
+        chat: true,
+        streaming: %{text: true, tool_calls: true},
+        tools: %{enabled: true},
+        reasoning: %{enabled: true}
+      }
+    }
+  end
+
+  defp curated_models_for_provider(:openrouter) do
+    models =
+      :openrouter
+      |> LLMDB.models()
+      |> Enum.reject(&(&1.id == "openrouter/auto"))
+      |> Enum.filter(&active_tool_chat_model?/1)
+      |> Enum.sort_by(&{&1.release_date || "", &1.id}, :desc)
+      |> Enum.take(10)
+      |> Enum.map(&project_model/1)
+
+    models ++ [project_model(openrouter_auto())]
+  end
+
   defp curated_models_for_provider(:openai_codex) do
     Enum.map(CodexModels.list(), &project_model/1)
   end
@@ -375,7 +420,7 @@ defmodule H.Provider.ReqLLM.Catalog do
   end
 
   defp project_model(%LLMDB.Model{} = model) do
-    %{
+    entry = %{
       id: "#{model.provider}:#{model.id}",
       provider: Atom.to_string(model.provider),
       name: model.name || model.id,
@@ -384,5 +429,14 @@ defmodule H.Provider.ReqLLM.Catalog do
       supports_tools: get_nested(model.capabilities, [:tools, :enabled]) == true,
       supports_reasoning: get_nested(model.capabilities, [:reasoning, :enabled]) == true
     }
+
+    # LLMDB prices are USD per million tokens; negative values are sentinels.
+    prices =
+      (model.cost || %{})
+      |> Map.take([:input, :output, :cache_read, :cache_write, :reasoning])
+      |> Enum.filter(fn {_, value} -> is_number(value) and value >= 0 end)
+      |> Map.new()
+
+    if map_size(prices) == 0, do: entry, else: Map.put(entry, :price_per_million_tokens, prices)
   end
 end

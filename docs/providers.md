@@ -33,6 +33,41 @@ LaunchAgent plist, or `accounts.json`. This is OS-user protection, not a
 keychain or a sandbox for tools running as the same user. Revoke old keys in
 the provider dashboard when rotating them.
 
+## OpenRouter Auto
+
+Save an OpenRouter key with `/key set openrouter <alias>` (or use
+`OPENROUTER_API_KEY` in the daemon environment), then explicitly select
+`openrouter:openrouter/auto` in `/model` or the web model picker. The ID after
+`openrouter:` is OpenRouter's exact `openrouter/auto` ID. Adding a key or
+listing Auto does not select it as a new default; set `default_model` explicitly
+if desired. The catalog also lists other OpenRouter models and, where known,
+stock model prices in USD per million tokens. These are catalog estimates, not
+billing records.
+
+Auto delegates the choice of model, reasoning, and underlying provider to
+OpenRouter; those choices can change between requests. It is a general-purpose
+router, not a coding-specialized model. H sends the model slug without an
+Auto plugin configuration. Configure guardrails, zero-data-retention (ZDR),
+allowed/excluded models, and cost tier on OpenRouter's site; H has no dedicated
+UI or API for configuring the Auto plugin. See the
+[OpenRouter Auto Router guide](https://openrouter.ai/docs/guides/routing/routers/auto-router.md).
+Conversation context, tool definitions, tool results, and any attachments sent
+in the request may reach OpenRouter and its selected providers. Review their
+privacy, retention and routing policies before using it with sensitive data. H
+does not pin or verify the selected provider, or guarantee any particular model,
+capabilities, or account access.
+
+The current streaming adapter reports the requested Auto ID, not the model
+actually selected, and does not expose Auto's routing response information.
+OpenRouter's published Auto price is a variable-pricing
+sentinel, so H leaves its price and per-turn cost unknown; it is not free.
+Token counts may be reported, but H's cumulative usage cost can omit Auto
+charges and `max_cost_usd` cannot reliably limit them. Check OpenRouter's
+billing for actual spend and use provider-side spending limits. The public
+catalog advertises a 2M context, but routed models can have smaller limits;
+H does not use that number as a guaranteed context or output limit. Automatic
+compaction falls back to H's generic threshold unless configured separately.
+
 ## Named OpenAI-compatible providers
 
 The daemon reads **`<data_dir>/openai-compatible.json` at startup**. This is an

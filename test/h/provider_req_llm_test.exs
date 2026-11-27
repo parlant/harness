@@ -934,6 +934,7 @@ defmodule H.Provider.ReqLLMTest do
                :id,
                :max_output_tokens,
                :name,
+               :price_per_million_tokens,
                :provider,
                :supports_reasoning,
                :supports_tools
@@ -943,7 +944,23 @@ defmodule H.Provider.ReqLLMTest do
       assert first.provider == "anthropic"
       assert first.supports_tools == true
       assert first.supports_reasoning == true
+      assert %{input: input, output: output} = first.price_per_million_tokens
+      assert input >= 0 and output >= 0
       assert is_binary(JSON.encode!(models))
+    end
+
+    test "projects known stock token prices including free rates, but excludes sentinel values" do
+      models = [
+        %LLMDB.Model{id: "free", provider: :openrouter, cost: %{input: 0, output: 0}},
+        %LLMDB.Model{id: "unknown", provider: :openrouter, cost: %{input: -1, output: -1}},
+        %LLMDB.Model{id: "unpriced", provider: :openrouter}
+      ]
+
+      assert [free, unknown, unpriced] = Adapter.list_models(%{models: models})
+      assert free.price_per_million_tokens == %{input: 0, output: 0}
+      refute Map.has_key?(unknown, :price_per_million_tokens)
+      refute Map.has_key?(unpriced, :price_per_million_tokens)
+      assert JSON.decode!(JSON.encode!([free, unknown, unpriced])) |> length() == 3
     end
 
     test "lists bundled GPT-6.2 Codex models with Codex limits and capabilities" do
@@ -987,6 +1004,41 @@ defmodule H.Provider.ReqLLMTest do
       end
 
       assert Adapter.context_window("google:gemini-4-neon") == 1_048_576
+    end
+
+    test "lists Auto once alongside other OpenRouter models without changing the default" do
+      opts = [env: %{"OPENROUTER_API_KEY" => "fixture-key"}]
+      models = Adapter.list_models(%{credentials_opts: opts})
+      auto = Enum.filter(models, &(&1.id == "openrouter:openrouter/auto"))
+
+      assert [model] = auto
+      assert model.provider == "openrouter"
+      assert model.name == "OpenRouter Auto"
+      assert model.supports_tools
+      assert model.context_window == nil
+      assert model.max_output_tokens == nil
+      refute Map.has_key?(model, :price_per_million_tokens)
+      assert Enum.any?(models, &(&1.provider == "openrouter" and &1.id != model.id))
+      assert hd(models).id == Adapter.default_model(%{credentials_opts: opts})
+      refute Adapter.default_model(%{credentials_opts: opts}) == model.id
+      assert Adapter.default_model(%{default_model: model.id, credentials_opts: opts}) == model.id
+
+      assert Adapter.default_model(%{
+               models: [%LLMDB.Model{id: "openrouter/auto", provider: :openrouter}]
+             }) == model.id
+
+      assert Adapter.context_window(model.id) == nil
+      assert {:ok, resolved} = H.Provider.ReqLLM.Catalog.resolve_model(model.id)
+      assert resolved.id == "openrouter/auto"
+      assert resolved.provider_model_id == "openrouter/auto"
+      assert resolved.cost == nil
+      assert resolved.pricing == nil
+      assert resolved.limits == nil
+      assert resolved.execution.text.wire_protocol == "openai_chat"
+
+      assert [^model] =
+               Adapter.list_models(%{provider: "openrouter"})
+               |> Enum.filter(&(&1.id == model.id))
     end
 
     test "filters model list to configured providers and selects default_model/1" do
