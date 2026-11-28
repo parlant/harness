@@ -57,16 +57,24 @@ privacy, retention and routing policies before using it with sensitive data. H
 does not pin or verify the selected provider, or guarantee any particular model,
 capabilities, or account access.
 
-The current streaming adapter reports the requested Auto ID, not the model
-actually selected, and does not expose Auto's routing response information.
-OpenRouter's published Auto price is a variable-pricing
-sentinel, so H leaves its price and per-turn cost unknown; it is not free.
-Token counts may be reported, but H's cumulative usage cost can omit Auto
-charges and `max_cost_usd` cannot reliably limit them. Check OpenRouter's
-billing for actual spend and use provider-side spending limits. The public
-catalog advertises a 2M context, but routed models can have smaller limits;
-H does not use that number as a guaranteed context or output limit. Automatic
-compaction falls back to H's generic threshold unless configured separately.
+The stream starts with the requested Auto ID. When OpenRouter returns a valid
+model ID, H records it as `openrouter_returned_model` in provider metadata;
+this is the model reported by OpenRouter, not independent verification of the
+model or underlying provider. H requests usage in the stream and records token
+counts when available and, when a valid charge is reported, the cost in USD as
+reported usage rather than a catalog estimate. The reported cost is included in
+cumulative usage. H does not expose other Auto routing response information.
+
+Auto's catalog price is unknown (not free). If OpenRouter omits a charge or
+returns an invalid one, H leaves the turn cost unknown rather than estimating
+it from the requested or returned model. Cumulative usage treats missing costs
+as zero and can therefore omit charges; `max_cost_usd` checks at turn boundaries
+and cannot reliably limit unknown charges or spend within a turn. Check
+OpenRouter's billing for actual spend and use provider-side spending limits. The
+public catalog advertises a 2M context, but routed models can have smaller
+limits; H does not use that number as a guaranteed context or output limit.
+Automatic compaction falls back to H's generic threshold unless configured
+separately.
 
 ## Named OpenAI-compatible providers
 

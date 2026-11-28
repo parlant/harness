@@ -6,38 +6,9 @@ defmodule H.Provider.OpenRouterAutoTest do
   alias H.Provider.ReqLLM, as: Adapter
 
   describe "stream_turn/3" do
-    test "sends Auto, tools and credentials to OpenRouter's chat endpoint without estimating cost" do
-      {:ok, _} = Application.ensure_all_started(:bandit)
-      {:ok, _} = Application.ensure_all_started(:finch)
-      start_supervised!({Finch, ReqLLM.Application.get_finch_config()})
-      start_supervised!({Task.Supervisor, name: ReqLLM.TaskSupervisor})
+    test "sends Auto, tools and credentials and preserves the reported model and cost" do
+      local_server(%{"cost" => 0.42})
       owner = self()
-
-      server =
-        start_supervised!(
-          {Bandit,
-           ip: {127, 0, 0, 1},
-           port: 0,
-           plug: {__MODULE__, owner},
-           thousand_island_options: [num_acceptors: 1, shutdown_timeout: 200]}
-        )
-
-      {:ok, {_, port}} = ThousandIsland.listener_info(server)
-
-      for {app, key, value} <- [
-            {:harness, __MODULE__, port},
-            {:req_llm, :finch_request_adapter, __MODULE__}
-          ] do
-        previous = Application.fetch_env(app, key)
-        Application.put_env(app, key, value)
-
-        on_exit(fn ->
-          case previous do
-            {:ok, value} -> Application.put_env(app, key, value)
-            :error -> Application.delete_env(app, key)
-          end
-        end)
-      end
 
       request = %{
         model: "openrouter:openrouter/auto",
@@ -54,22 +25,59 @@ defmodule H.Provider.OpenRouterAutoTest do
              ]
 
       assert response.finish_reason == "tool_calls"
-      assert response.usage.input_tokens == 12
-      assert response.usage.output_tokens == 4
-      refute Map.has_key?(response.usage, :total_cost)
-      refute Map.has_key?(response.usage, :cost)
-      assert response.usage.pricing.status == :unknown
+      assert response.provider_meta.openrouter_returned_model == "vendor/routed-model"
+      assert response.provider_meta.openrouter_reported_cost == 0.42
 
-      assert_receive {:request, "POST", "/api/v1/chat/completions",
-                      ["Bearer fixture-openrouter-key"], body}
+      assert %{
+               input_tokens: 12,
+               output_tokens: 4,
+               total_cost: 0.42,
+               cost: 0.42,
+               pricing: %{status: :reported, currency: "USD", total: 0.42}
+             } = response.usage
+
+      assert_receive {:event, %{type: :usage, usage: %{cost: 0.42}}}
+
+      assert {usage_doc, _} =
+               H.Document.accumulate_usage(H.Document.initial("usage"), response.usage)
+
+      assert usage_doc["cost"] == 0.42
+
+      assert_receive {:request, "POST", "/v1/chat/completions", ["Bearer fixture-openrouter-key"],
+                      body}
 
       assert body["model"] == "openrouter/auto"
       assert body["stream"] == true
+      assert body["stream_options"] == %{"include_usage" => true}
+      assert body["usage"] == %{"include" => true}
       refute Map.has_key?(body, "plugins")
       refute Map.has_key?(body, "models")
       assert [%{"role" => "user", "content" => "Read the file"}] = body["messages"]
       assert [%{"function" => %{"name" => "read"}}] = body["tools"]
       assert_receive {:event, %{type: :start, provider: "openrouter", model: "openrouter/auto"}}
+    end
+
+    test "keeps Auto cost unknown when OpenRouter does not report it" do
+      local_server(%{})
+
+      config = %{credentials_opts: [env: %{"OPENROUTER_API_KEY" => "fixture-openrouter-key"}]}
+
+      assert {:ok, response} =
+               Adapter.stream_turn(config, %{model: "openrouter:openrouter/auto"}, fn _ -> :ok end)
+
+      assert response.provider_meta.openrouter_returned_model == "vendor/routed-model"
+      refute Map.has_key?(response.provider_meta, :openrouter_reported_cost)
+      assert response.usage.input_tokens == 12
+      assert response.usage.output_tokens == 4
+      refute Map.has_key?(response.usage, :total_cost)
+      refute Map.has_key?(response.usage, :cost)
+      assert response.usage.pricing == %{status: :unknown}
+
+      assert {usage_doc, _} =
+               H.Document.accumulate_usage(H.Document.initial("usage"), response.usage)
+
+      assert usage_doc["cost"] == 0.0
+      assert_receive {:request, "POST", "/v1/chat/completions", _, _}
     end
 
     @tag :tmp_dir
@@ -119,13 +127,37 @@ defmodule H.Provider.OpenRouterAutoTest do
     end
   end
 
-  def call(%Finch.Request{} = wire) do
-    %{wire | scheme: :http, host: "127.0.0.1", port: Application.fetch_env!(:harness, __MODULE__)}
+  defp local_server(extra_usage) do
+    {:ok, _} = Application.ensure_all_started(:bandit)
+    {:ok, _} = Application.ensure_all_started(:finch)
+    ReqLLM.Providers.initialize()
+    start_supervised!({Finch, ReqLLM.Application.get_finch_config()})
+    start_supervised!({Task.Supervisor, name: ReqLLM.TaskSupervisor})
+
+    server =
+      start_supervised!(
+        {Bandit,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         plug: {__MODULE__, {self(), extra_usage}},
+         thousand_island_options: [num_acceptors: 1, shutdown_timeout: 200]}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    previous = Application.fetch_env(:req_llm, :openrouter)
+    Application.put_env(:req_llm, :openrouter, base_url: "http://127.0.0.1:#{port}/v1")
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:req_llm, :openrouter, value)
+        :error -> Application.delete_env(:req_llm, :openrouter)
+      end
+    end)
   end
 
-  def init(owner), do: owner
+  def init(opts), do: opts
 
-  def call(conn, owner) do
+  def call(conn, {owner, extra_usage}) do
     {:ok, body, conn} = read_body(conn)
 
     send(
@@ -166,12 +198,11 @@ defmodule H.Provider.OpenRouterAutoTest do
         "id" => "gen-1",
         "model" => "vendor/routed-model",
         "choices" => [],
-        "usage" => %{
-          "prompt_tokens" => 12,
-          "completion_tokens" => 4,
-          "total_tokens" => 16,
-          "cost" => 0.42
-        }
+        "usage" =>
+          Map.merge(
+            %{"prompt_tokens" => 12, "completion_tokens" => 4, "total_tokens" => 16},
+            extra_usage
+          )
       }
     ]
 
