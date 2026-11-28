@@ -995,9 +995,18 @@ defmodule HWeb.Backend.HTTP do
         else: base
 
     base =
-      if is_map(m["price_per_million_tokens"]),
-        do: Map.put(base, :price_per_million_tokens, m["price_per_million_tokens"]),
-        else: base
+      if is_map(m["price_per_million_tokens"]) do
+        prices =
+          for key <- [:input, :output, :cache_read, :cache_write, :reasoning],
+              value = m["price_per_million_tokens"][Atom.to_string(key)],
+              not is_nil(value),
+              into: %{},
+              do: {key, value}
+
+        Map.put(base, :price_per_million_tokens, prices)
+      else
+        base
+      end
 
     if is_binary(m["unavailable_reason"]),
       do: Map.put(base, :unavailable_reason, m["unavailable_reason"]),

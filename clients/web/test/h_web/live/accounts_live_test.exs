@@ -184,13 +184,17 @@ defmodule HWeb.AccountsLiveTest do
     assert has_element?(view, "#catalog-openrouter")
     assert has_element?(view, ~s([id="model-#{router_model.id}"]), "Not in the current picker")
 
-    unless Enum.any?(stock, &(&1.id == "openrouter:openrouter/auto")) do
-      refute has_element?(view, ~s([id="model-openrouter:openrouter/auto"]))
-    end
+    assert has_element?(view, ~s([id="model-openrouter:openrouter/auto"]), "Variable")
+
+    assert has_element?(
+             view,
+             ~s([id="model-openrouter:openrouter/auto"]),
+             "Not in the current picker"
+           )
   end
 
   @tag :stock_catalog_integration
-  test "HTTP stock catalogue shows unknown prices when the daemon omits them", ctx do
+  test "HTTP stock catalogue shows the daemon's published catalog prices", ctx do
     accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: []})
 
     opts =
@@ -229,7 +233,7 @@ defmodule HWeb.AccountsLiveTest do
     assert has_element?(
              view,
              ~s([id="model-anthropic:claude-sonnet-4-6"]),
-             "Input unknown · output unknown"
+             "Input $3.0 · output $15.0"
            )
 
     refute has_element?(view, "#catalogue-note")
