@@ -47,9 +47,9 @@ billing records.
 Auto delegates the choice of model, reasoning, and underlying provider to
 OpenRouter; those choices can change between requests. It is a general-purpose
 router, not a coding-specialized model. H sends the model slug without an
-Auto plugin configuration. Configure guardrails, zero-data-retention (ZDR),
-allowed/excluded models, and cost tier on OpenRouter's site; H has no dedicated
-UI or API for configuring the Auto plugin. See the
+Auto plugin configuration. Review guardrails, zero-data-retention (ZDR), and
+provider restrictions on OpenRouter. H has no dedicated UI or API for the
+per-request Auto plugin's allowed/excluded models or cost tier. See the
 [OpenRouter Auto Router guide](https://openrouter.ai/docs/guides/routing/routers/auto-router.md).
 Conversation context, tool definitions, tool results, and any attachments sent
 in the request may reach OpenRouter and its selected providers. Review their
