@@ -574,6 +574,331 @@ defmodule H.Provider.OpenRouterStreamTest do
       end
     end
 
+    test "usage and DONE never complete a partial tool call without a valid choice finish" do
+      tool = %{
+        choices: [
+          %{
+            index: 0,
+            delta: %{
+              tool_calls: [
+                %{
+                  index: 0,
+                  id: "call_1",
+                  type: "function",
+                  function: %{
+                    name: "write",
+                    arguments: "{\"path\":\"marker\",\"content\":\"oops\"}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      for tail <- [
+            [%{choices: [], usage: %{prompt_tokens: 3, completion_tokens: 2}}],
+            [%{choices: [], usage: %{prompt_tokens: 3}}, "[DONE]"],
+            ["[DONE]"],
+            [%{choices: [%{index: 1, delta: %{}, finish_reason: "tool_calls"}]}, "[DONE]"],
+            [%{choices: [%{index: 0, delta: %{}, finish_reason: ""}]}, "[DONE]"],
+            [%{choices: %{index: 0, delta: %{}, finish_reason: "tool_calls"}}, "[DONE]"]
+          ] do
+        config = local(fn conn -> sse(conn, [tool | tail]) end)
+
+        assert {:error, error} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+        assert error.code in ["provider_stream_interrupted", "provider_stream_error"]
+        refute inspect(error) =~ @key
+      end
+    end
+
+    test "rejects a truncated tool argument even when DONE is flushed at EOF" do
+      frame = %{
+        choices: [
+          %{
+            index: 0,
+            delta: %{
+              tool_calls: [
+                %{
+                  index: 0,
+                  id: "call_1",
+                  type: "function",
+                  function: %{name: "write", arguments: "{\"path\":\"marker\""}
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      config =
+        local(fn conn ->
+          body = "data: #{JSON.encode!(frame)}\n\ndata: [DONE]"
+          conn |> put_resp_content_type("text/event-stream") |> send_resp(200, body)
+        end)
+
+      assert {:error, %{code: "provider_stream_interrupted", retryable: true}} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+    end
+
+    test "accepts a valid finish followed by a usage frame flushed at EOF" do
+      finish = %{choices: [%{index: 0, delta: %{content: "ok"}, finish_reason: "stop"}]}
+      usage = %{choices: [], usage: %{prompt_tokens: 3, completion_tokens: 2}}
+
+      config =
+        local(fn conn ->
+          body = "data: #{JSON.encode!(finish)}\n\ndata: #{JSON.encode!(usage)}"
+          conn |> put_resp_content_type("text/event-stream") |> send_resp(200, body)
+        end)
+
+      assert {:ok, %{content: [%{type: "text", text: "ok"}], finish_reason: "stop"}} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+    end
+
+    test "does not accept tool calls with a non-tool finish reason" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: %{name: "write", arguments: "{}"}
+                      }
+                    ]
+                  },
+                  finish_reason: "stop"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      assert {:error, %{code: "provider_stream_error", retryable: false}} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+    end
+
+    test "usage before a valid finish does not hide later errors or finish" do
+      usage = %{choices: [], usage: %{prompt_tokens: 3, completion_tokens: 2}}
+      content = %{choices: [%{index: 0, delta: %{content: "partial"}}]}
+
+      config = local(fn conn -> sse(conn, [content, usage, %{error: %{message: @key}}]) end)
+      assert {:error, error} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+      refute inspect(error) =~ @key
+
+      config =
+        local(fn conn ->
+          sse(conn, [
+            content,
+            usage,
+            %{choices: [%{index: 0, delta: %{}, finish_reason: "stop"}]},
+            "[DONE]"
+          ])
+        end)
+
+      assert {:ok, %{content: [%{type: "text", text: "partial"}], finish_reason: "stop"}} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+    end
+
+    test "classifies in-band status without exposing router error text" do
+      for {code, expected, retryable} <- [
+            {429, "http_429", true},
+            {"503", "http_503", true},
+            {403, "http_403", false},
+            {@key, "provider_stream_error", false}
+          ] do
+        config =
+          local(fn conn ->
+            sse(conn, [%{error: %{code: code, message: @key, metadata: %{secret: @key}}}])
+          end)
+
+        log =
+          capture_log(fn ->
+            assert {:error, error} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+            assert error.code == expected
+            assert error.retryable == retryable
+            refute inspect(error) =~ @key
+            assert_receive {:request, _, _, _}
+            refute_receive {:request, _, _, _}, 50
+          end)
+
+        refute log =~ @key
+      end
+    end
+
+    test "only choice zero contributes output and completed tool calls" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  index: 1,
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "other",
+                        type: "function",
+                        function: %{name: "write", arguments: "{}"}
+                      }
+                    ]
+                  },
+                  finish_reason: "tool_calls"
+                },
+                %{index: 0, delta: %{content: "ok"}, finish_reason: "stop"}
+              ]
+            },
+            %{choices: [], usage: %{prompt_tokens: 2}}
+          ])
+        end)
+
+      assert {:ok,
+              %{content: [%{type: "text", text: "ok"}], tool_calls: [], finish_reason: "stop"}} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+    end
+
+    test "retains only a bounded Retry-After delay and classifies HTTP statuses" do
+      date =
+        Calendar.strftime(
+          DateTime.add(DateTime.utc_now(), 120, :second),
+          "%a, %d %b %Y %H:%M:%S GMT"
+        )
+
+      for {status, header, expected, retryable} <- [
+            {429, "15", 15_000, true},
+            {503, date, :date, true},
+            {500, "999999", 86_400_000, true},
+            {408, "0", 0, true},
+            {429, "9" |> String.duplicate(129), nil, true},
+            {400, "invalid " <> @key, nil, false},
+            {401, "-1", nil, false},
+            {302, "1", 1_000, false}
+          ] do
+        config =
+          local(fn conn ->
+            conn
+            |> put_resp_header("retry-after", header)
+            |> put_resp_header("x-secret", @key)
+            |> send_resp(status, "body " <> @key)
+          end)
+
+        log =
+          capture_log(fn ->
+            assert {:error, error} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+            assert error.code == "http_#{status}"
+            assert error.retryable == retryable
+
+            if expected == :date,
+              do: assert(error.retry_after_ms in 118_000..120_000),
+              else: assert(error[:retry_after_ms] == expected)
+
+            refute inspect(error) =~ @key
+            assert_receive {:request, _, _, _}
+            refute_receive {:request, _, _, _}, 50
+          end)
+
+        refute log =~ @key
+      end
+    end
+
+    test "ignores ambiguous Retry-After headers" do
+      config =
+        local(fn conn ->
+          conn = %{
+            conn
+            | resp_headers: [{"retry-after", "5"}, {"retry-after", "30"} | conn.resp_headers]
+          }
+
+          send_resp(conn, 429, "secret " <> @key)
+        end)
+
+      assert {:error, %{code: "http_429", retryable: true} = error} =
+               Adapter.stream_turn(config, @request, fn _ -> :ok end)
+
+      refute Map.has_key?(error, :retry_after_ms)
+      refute inspect(error) =~ @key
+    end
+
+    @tag :tmp_dir
+    test "persists the router Retry-After for the coordinator to retry", %{tmp_dir: dir} do
+      config =
+        local(fn conn ->
+          conn |> put_resp_header("retry-after", "30") |> send_resp(429, "secret " <> @key)
+        end)
+
+      {opts, _cwd} = session_env(dir, config, retry_backoff_ms: 10)
+      assert_receive {:request, _, _, _}
+      retry = await_retry(opts, System.monotonic_time(:millisecond) + 5_000)
+      assert retry["delay_ms"] == 30_000
+      assert retry["code"] == "http_429"
+      refute inspect(retry) =~ @key
+
+      assert {:ok, %{session: session, tasks: tasks}} =
+               H.Daemon.get_session_detail("or-test", opts)
+
+      assert session.attention == "retrying"
+      assert session.next_wake_at == retry["until"]
+      assert Enum.any?(tasks, &(&1.status == "sleeping"))
+      refute_receive {:request, _, _, _}, 100
+      [sup] = DynamicSupervisor.which_children(opts[:runtime_sup]) |> Enum.map(&elem(&1, 1))
+      :ok = DynamicSupervisor.terminate_child(opts[:runtime_sup], sup)
+      assert await_retry(opts, System.monotonic_time(:millisecond) + 5_000) == retry
+      refute_receive {:request, _, _, _}, 100
+    end
+
+    @tag :tmp_dir
+    test "does not execute a partial write tool call after usage-only termination", %{
+      tmp_dir: dir
+    } do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: %{
+                          name: "write",
+                          arguments: "{\"path\":\"marker\",\"content\":\"bad\""
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            %{choices: [], usage: %{prompt_tokens: 10, completion_tokens: 5}},
+            "[DONE]"
+          ])
+        end)
+
+      {opts, cwd} = session_env(dir, config, retry_backoff_ms: 30_000)
+      retry = await_retry(opts, System.monotonic_time(:millisecond) + 5_000)
+      assert retry["code"] == "provider_stream_interrupted"
+      refute File.exists?(Path.join(cwd, "marker"))
+
+      assert {:ok, %{items: entries}} =
+               H.Daemon.scan_entries("or-test", "1", %{"order" => "asc"}, opts)
+
+      refute Enum.any?(entries, &(&1.kind in ["assistant", "tool_result"]))
+      assert {:ok, %{tasks: tasks}} = H.Daemon.get_session_detail("or-test", opts)
+      refute Enum.any?(tasks, &(&1.kind == "tool"))
+    end
+
     test "fails on in-band errors and truncated streams without leaking provider text" do
       for frames <- [
             [%{error: %{message: @key}}],
@@ -650,6 +975,73 @@ defmodule H.Provider.OpenRouterStreamTest do
       true ->
         Process.sleep(10)
         await_final_assistant(opts, deadline)
+    end
+  end
+
+  defp session_env(dir, config, extra_opts) do
+    id = System.unique_integer([:positive])
+    registry = :"H.OR.Registry.#{id}"
+    pubsub = :"H.OR.PubSub.#{id}"
+    catalog = :"H.OR.Catalog.#{id}"
+    table = :"h_or_catalog_#{id}"
+    lease = :"H.OR.Lease.#{id}"
+    runtime = :"H.OR.Runtime.#{id}"
+    data_dir = Path.join(dir, "data")
+    cwd = Path.join(dir, "work")
+    File.mkdir_p!(data_dir)
+    File.mkdir_p!(cwd)
+    start_supervised!({Registry, keys: :unique, name: registry})
+    start_supervised!({Registry, keys: :duplicate, name: pubsub})
+    start_supervised!({H.Catalog, data_dir: data_dir, name: catalog, table: table})
+    start_supervised!({H.WorkspaceLease, name: lease})
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+
+    opts =
+      [
+        registry: registry,
+        pubsub: pubsub,
+        catalog: catalog,
+        catalog_table: table,
+        workspace_lease: lease,
+        runtime_sup: runtime,
+        data_dir: data_dir,
+        provider: Adapter,
+        provider_config: config,
+        storage_mod: H.Storage.File,
+        storage_opts: [sync: :none],
+        default_model: @model
+      ] ++ extra_opts
+
+    assert {:ok, _} = H.Daemon.create_session(%{"session_id" => "or-test", "cwd" => cwd}, opts)
+
+    cmd = %{
+      "version" => 1,
+      "request_id" => "submit-1",
+      "command" => "submit",
+      "conversation_id" => "1",
+      "args" => %{"type" => "input", "content" => "Hello"}
+    }
+
+    assert {:ok, _} = H.Daemon.execute_command("or-test", cmd, opts)
+    {opts, cwd}
+  end
+
+  defp await_retry(opts, deadline) do
+    {:ok, {:snapshot, _, bin}} =
+      H.Daemon.subscribe_conversation("or-test", "1", self(), nil, opts)
+
+    retry = get_in(JSON.decode!(bin), ["docs", "live", "generation", "retry"])
+
+    cond do
+      retry ->
+        retry
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("retry was not scheduled")
+
+      true ->
+        Process.sleep(10)
+        await_retry(opts, deadline)
     end
   end
 

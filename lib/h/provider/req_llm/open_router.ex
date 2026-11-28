@@ -59,10 +59,10 @@ defmodule H.Provider.ReqLLM.OpenRouter do
            Process.put({__MODULE__, :api_key}, key)
            Process.put({__MODULE__, :reasoning}, {[], 0, 0})
            ref = Finch.async_request(request, finch, receive_timeout: timeout)
-           {ref, Decoder.new(provider_mod: __MODULE__, model: model)}
+           {ref, Decoder.new(provider_mod: __MODULE__, model: model), nil}
          end,
          &receive_chunks(&1, timeout),
-         fn {ref, _} ->
+         fn {ref, _, _} ->
            Process.delete({__MODULE__, :api_key})
            Process.delete({__MODULE__, :reasoning})
            Finch.cancel_async_request(ref)
@@ -75,14 +75,85 @@ defmodule H.Provider.ReqLLM.OpenRouter do
     _ -> {:error, :openrouter_invalid_request}
   end
 
-  def decode_stream_event(%{data: %{"error" => _}}, _model) do
-    [
-      ReqLLM.StreamChunk.meta(%{
-        finish_reason: :error,
-        error: :openrouter_stream_failed,
-        terminal?: true
-      })
-    ]
+  # A usage-only frame and [DONE] are not evidence of a completed choice.
+  # ReqLLM otherwise treats either as terminal and can finalize partial tool calls.
+  def init_stream_state(_model), do: false
+
+  def decode_stream_event(%{data: "[DONE]"} = event, model, finished?) do
+    if finished? do
+      {decode_stream_event(event, model), true}
+    else
+      {[ReqLLM.StreamChunk.meta(%{error: :openrouter_stream_interrupted, terminal?: true})],
+       false}
+    end
+  end
+
+  def decode_stream_event(%{data: data} = event, model, finished?) when is_map(data) do
+    # Only choice zero can authorize and supply the resulting assistant turn.
+    # Do not let a different choice overwrite its finish reason or tool calls.
+    choices =
+      case data["choices"] do
+        choices when is_list(choices) -> Enum.filter(choices, &match?(%{"index" => 0}, &1))
+        _ -> []
+      end
+
+    finished? =
+      finished? or
+        Enum.any?(choices, fn
+          %{"finish_reason" => reason}
+          when reason in [
+                 "stop",
+                 "tool_calls",
+                 "length",
+                 "max_tokens",
+                 "max_output_tokens",
+                 "content_filter"
+               ] ->
+            true
+
+          _ ->
+            false
+        end)
+
+    event = %{event | data: Map.put(data, "choices", choices)}
+    chunks = decode_stream_event(event, model)
+
+    chunks =
+      if finished? or Map.has_key?(data, "error") do
+        chunks
+      else
+        Enum.map(chunks, fn
+          %ReqLLM.StreamChunk{type: :meta, metadata: meta} = chunk ->
+            %{chunk | metadata: Map.delete(meta, :terminal?)}
+
+          chunk ->
+            chunk
+        end)
+      end
+
+    {chunks, finished?}
+  end
+
+  def decode_stream_event(event, model, finished?),
+    do: {decode_stream_event(event, model), finished?}
+
+  def decode_stream_event(%{data: %{"error" => error}}, _model) do
+    status =
+      case error do
+        %{"code" => code} when is_integer(code) and code in 400..599 ->
+          code
+
+        %{"code" => <<a, b, c>>} when a in ?4..?5 and b in ?0..?9 and c in ?0..?9 ->
+          (a - ?0) * 100 + (b - ?0) * 10 + c - ?0
+
+        _ ->
+          nil
+      end
+
+    reason =
+      if status, do: {:openrouter_http_status, status, nil}, else: :openrouter_stream_failed
+
+    [ReqLLM.StreamChunk.meta(%{finish_reason: :error, error: reason, terminal?: true})]
   end
 
   def decode_stream_event(%{data: data} = event, model) when is_map(data) do
@@ -246,35 +317,67 @@ defmodule H.Provider.ReqLLM.OpenRouter do
 
   # No ReqLLM FinchClient: it logs non-2xx bodies, which can echo credentials.
   # This transport does not retry or follow redirects and emits no response body.
-  defp receive_chunks({ref, decoder} = state, timeout) do
+  defp receive_chunks({ref, decoder, status} = state, timeout) do
     receive do
-      {^ref, {:status, status}} when status in 200..299 ->
+      {^ref, {:status, code}} when code in 200..299 ->
         {[], state}
 
-      {^ref, {:status, status}} ->
-        {[{:error, {:openrouter_http_status, status}}], state}
+      {^ref, {:status, code}} ->
+        {[], {ref, decoder, code}}
+
+      {^ref, {:headers, headers}} when is_integer(status) ->
+        {[{:error, {:openrouter_http_status, status, retry_after_ms(headers)}}], state}
 
       {^ref, {:headers, _}} ->
         {[], state}
 
+      {^ref, {:data, _}} when is_integer(status) ->
+        {[{:error, {:openrouter_http_status, status, nil}}], state}
+
       {^ref, {:data, bytes}} ->
         case Decoder.decode(bytes, decoder) do
-          {:ok, chunks, _, decoder} -> {chunks, {ref, decoder}}
+          {:ok, chunks, _, decoder} -> {chunks, {ref, decoder, status}}
           {:error, _, _} -> {[{:error, :openrouter_stream_failed}], state}
         end
 
-      {^ref, :done} ->
-        {chunks, terminal?, decoder} = Decoder.flush_protocol(decoder)
+      {^ref, :done} when is_integer(status) ->
+        {[{:error, {:openrouter_http_status, status, nil}}], state}
 
+      {^ref, :done} ->
+        {chunks, _, decoder} = Decoder.flush_protocol(decoder)
+        # ReqLLM's protocol terminal flag recognizes [DONE] independently of our
+        # finish check and misses a terminal usage chunk produced by the flush.
+        terminal? = Enum.any?(chunks, &Decoder.terminal_chunk?/1)
         tail = if terminal?, do: [], else: [{:error, :openrouter_stream_interrupted}]
-        {chunks ++ tail, {ref, decoder}}
+        {chunks ++ tail, {ref, decoder, status}}
+
+      {^ref, {:error, _}} when is_integer(status) ->
+        {[{:error, {:openrouter_http_status, status, nil}}], state}
 
       {^ref, {:error, _}} ->
         {[{:error, :openrouter_transport_failed}], state}
     after
-      timeout -> {[{:error, :timeout}], state}
+      timeout ->
+        reason = if is_integer(status), do: {:openrouter_http_status, status, nil}, else: :timeout
+        {[{:error, reason}], state}
     end
   rescue
     _ -> {[{:error, :openrouter_stream_failed}], state}
+  end
+
+  # Only a bounded numeric delay crosses the transport boundary, never headers.
+  defp retry_after_ms(headers) do
+    case for({name, value} <- headers, String.downcase(name) == "retry-after", do: value) do
+      [value] when is_binary(value) and byte_size(value) <= 128 ->
+        case Req.Response.get_retry_after(Req.Response.new(headers: [{"retry-after", value}])) do
+          ms when is_integer(ms) and ms >= 0 -> min(ms, 86_400_000)
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    _ -> nil
   end
 end

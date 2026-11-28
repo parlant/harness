@@ -681,6 +681,16 @@ defmodule H.Provider.ReqLLM do
       :cancelled ->
         {:cancelled, %{partial_content: content, usage: acc.usage}}
 
+      _
+      when acc.model.provider == :openrouter and tool_calls != [] and
+             acc.finish_reason != "tool_calls" ->
+        {:error,
+         %{
+           code: "provider_stream_error",
+           message: "Model router did not complete its tool calls",
+           retryable: false
+         }}
+
       _ ->
         case empty_response_error(content, tool_calls, acc.finish_reason, acc.provider_meta) do
           {:error, _} = err ->
@@ -859,14 +869,50 @@ defmodule H.Provider.ReqLLM do
 
   # Error & value normalization
 
-  defp normalize_error(%ReqLLM.Error.API.Stream{cause: {:openrouter_http_status, status}}) do
-    http_error(
-      status,
-      "http_#{status}",
-      "Model router returned HTTP #{status}",
-      retryable_status?(status),
-      []
-    )
+  defp normalize_error(%ReqLLM.Error.API.Stream{
+         cause: {:openrouter_http_status, _, _} = reason
+       }),
+       do: normalize_error(reason)
+
+  defp normalize_error({:openrouter_http_status, status, delay})
+       when is_integer(status) and status in 100..599 do
+    error =
+      http_error(
+        status,
+        "http_#{status}",
+        "Model router returned HTTP #{status}",
+        retryable_status?(status),
+        []
+      )
+
+    if is_integer(delay) and delay in 0..86_400_000,
+      do: Map.put(error, :retry_after_ms, delay),
+      else: error
+  end
+
+  defp normalize_error({:openrouter_http_status, _, _}),
+    do: normalize_error(:openrouter_stream_failed)
+
+  defp normalize_error(%ReqLLM.Error.API.Stream{cause: cause})
+       when cause in [:openrouter_stream_interrupted, :openrouter_transport_failed],
+       do: normalize_error(:openrouter_stream_interrupted)
+
+  defp normalize_error(:openrouter_transport_failed),
+    do: normalize_error(:openrouter_stream_interrupted)
+
+  defp normalize_error(:openrouter_stream_interrupted) do
+    %{
+      code: "provider_stream_interrupted",
+      message: "Model router stream was interrupted",
+      retryable: true
+    }
+  end
+
+  defp normalize_error(%ReqLLM.Error.API.Stream{cause: :openrouter_stream_failed}),
+    do: normalize_error(:openrouter_stream_failed)
+
+  defp normalize_error(:openrouter_stream_failed) do
+    %{code: "provider_stream_error", message: "Model router stream failed", retryable: false}
   end
 
   defp normalize_error(%ReqLLM.Error.API.Stream{cause: {:compatible_http_status, status}}) do
