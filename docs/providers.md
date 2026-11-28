@@ -74,7 +74,10 @@ OpenRouter's billing for actual spend and use provider-side spending limits. The
 public catalog advertises a 2M context, but routed models can have smaller
 limits; H does not use that number as a guaranteed context or output limit.
 Automatic compaction falls back to H's generic threshold unless configured
-separately.
+separately. The current OpenRouter transport uses Finch's asynchronous stream;
+it does not provide backpressure on the receiving worker's mailbox. A fast or
+oversized provider response can consume substantial memory. Use provider-side
+limits and treat the endpoint as trusted; this is not a bounded-stream guarantee.
 
 ## Named OpenAI-compatible providers
 
