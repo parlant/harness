@@ -119,7 +119,8 @@ defmodule H.Provider.ReqLLM.OpenRouter do
     chunks = decode_stream_event(event, model)
 
     chunks =
-      if finished? or Map.has_key?(data, "error") do
+      if finished? or Map.has_key?(data, "error") or
+           Enum.any?(chunks, &match?(%ReqLLM.StreamChunk{type: :meta, metadata: %{error: _}}, &1)) do
         chunks
       else
         Enum.map(chunks, fn
@@ -157,6 +158,17 @@ defmodule H.Provider.ReqLLM.OpenRouter do
   end
 
   def decode_stream_event(%{data: data} = event, model) when is_map(data) do
+    if safe_tool_controls?(data["choices"]) do
+      decode_safe_stream_event(event, model)
+    else
+      # Do not pass unsafe identifiers to ReqLLM: it publishes them in stream
+      # events and includes them in tool-argument warnings and telemetry. Fail
+      # the whole turn rather than execute a partially decoded tool call.
+      decode_stream_event(%{data: %{"error" => true}}, model)
+    end
+  end
+
+  defp decode_safe_stream_event(%{data: data} = event, model) do
     facts = %{}
 
     facts =
@@ -298,6 +310,47 @@ defmodule H.Provider.ReqLLM.OpenRouter do
   end
 
   defp safe_reasoning?(_), do: false
+  # Control fields may occur on the initial call or a later argument delta.
+  # Validate every occurrence before the stock decoder sees any of the frame.
+  defp safe_tool_controls?(choices) when is_list(choices) do
+    Enum.all?(choices, fn
+      %{"delta" => %{"tool_calls" => calls}} when is_list(calls) ->
+        Enum.all?(calls, fn
+          call when is_map(call) ->
+            function = Map.get(call, "function", %{})
+
+            is_map(function) and safe_tool_identifier?(call["id"], 256) and
+              safe_tool_identifier?(function["name"], 128) and
+              (is_nil(call["index"]) or
+                 (is_integer(call["index"]) and call["index"] >= 0 and call["index"] < 1024)) and
+              call["type"] in [nil, "function"]
+
+          _ ->
+            false
+        end)
+
+      %{"delta" => %{"tool_calls" => nil}} ->
+        true
+
+      %{"delta" => %{"tool_calls" => _}} ->
+        false
+
+      _ ->
+        true
+    end)
+  end
+
+  defp safe_tool_controls?(_), do: true
+
+  defp safe_tool_identifier?(nil, _max), do: true
+
+  defp safe_tool_identifier?(value, max)
+       when is_binary(value) and byte_size(value) > 0 and byte_size(value) <= max do
+    Regex.match?(~r/\A[A-Za-z0-9_.:\/+\-=]+\z/, value) and
+      H.Credentials.sanitize(value) == value and not contains_key?(value)
+  end
+
+  defp safe_tool_identifier?(_, _), do: false
 
   defp safe_details(details, keys) when is_map(details) do
     details

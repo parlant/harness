@@ -126,6 +126,308 @@ defmodule H.Provider.OpenRouterStreamTest do
       assert [%{"function" => %{"name" => "read"}}] = body["tools"]
     end
 
+    test "rejects credential echoes in tool ids and names before decoding or logging" do
+      owner = self()
+      handler = "openrouter-tool-control-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:req_llm, :tool_call_args_lost],
+          &__MODULE__.capture_args_lost/4,
+          owner
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      for {id, name} <- [
+            {@key, "read"},
+            {"call_" <> @key, "read"},
+            {"call_1", @key},
+            {"call_1", "prefix_" <> @key},
+            {"sk-or-v1-123456789abcdef", "read"},
+            {"call_1", "sk-or-v1-123456789abcdef"},
+            {String.duplicate("x", 257), "read"},
+            {"call_1", String.duplicate("x", 129)},
+            {"call_1", "invalid name"},
+            {%{value: @key}, "read"},
+            {"call_1", [@key]}
+          ] do
+        config =
+          local(fn conn ->
+            sse(conn, [
+              %{
+                choices: [
+                  %{
+                    delta: %{
+                      tool_calls: [
+                        %{
+                          index: 0,
+                          id: id,
+                          type: "function",
+                          function: %{name: name, arguments: "{"}
+                        }
+                      ]
+                    },
+                    finish_reason: "tool_calls"
+                  }
+                ]
+              },
+              "[DONE]"
+            ])
+          end)
+
+        owner = self()
+
+        log =
+          capture_log(fn ->
+            assert {:error, error} =
+                     Adapter.stream_turn(config, @request, &send(owner, {:event, &1}))
+
+            refute inspect(error) =~ @key
+            refute inspect(error) =~ "sk-or-v1-123456789abcdef"
+          end)
+
+        refute log =~ @key
+        refute log =~ "sk-or-v1-123456789abcdef"
+        events = collect_events([])
+        refute inspect(events) =~ @key
+        refute inspect(events) =~ "sk-or-v1-123456789abcdef"
+        refute Enum.any?(events, &match?(%{type: :tool_call_delta}, &1))
+        refute_received {:args_lost, _}
+      end
+    end
+
+    test "malformed safe arguments trigger ReqLLM warnings with validated controls" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "call_safe",
+                        type: "function",
+                        function: %{name: "read", arguments: "{"}
+                      }
+                    ]
+                  },
+                  finish_reason: "tool_calls"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+        end)
+
+      assert log =~ "args_lost"
+      assert log =~ "call_safe"
+      refute log =~ @key
+    end
+
+    test "unsafe controls on later or parallel calls fail the turn without exposing the key" do
+      for unsafe <- [
+            %{index: 0, id: @key, function: %{arguments: "}"}},
+            %{index: 0, function: %{name: @key, arguments: "}"}},
+            %{index: @key, function: %{arguments: "}"}},
+            %{index: 0, type: @key, function: %{arguments: "}"}}
+          ] do
+        config =
+          local(fn conn ->
+            sse(conn, [
+              %{
+                choices: [
+                  %{
+                    delta: %{
+                      tool_calls: [
+                        %{
+                          index: 0,
+                          id: "call_safe",
+                          type: "function",
+                          function: %{name: "read", arguments: "{"}
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              %{
+                choices: [
+                  %{
+                    delta: %{
+                      tool_calls: [
+                        %{
+                          index: 1,
+                          id: "call_other",
+                          type: "function",
+                          function: %{name: "read"}
+                        },
+                        unsafe
+                      ]
+                    },
+                    finish_reason: "tool_calls"
+                  }
+                ]
+              },
+              "[DONE]"
+            ])
+          end)
+
+        owner = self()
+
+        log =
+          capture_log(fn ->
+            assert {:error, error} =
+                     Adapter.stream_turn(config, @request, &send(owner, {:event, &1}))
+
+            refute inspect(error) =~ @key
+          end)
+
+        refute log =~ @key
+        events = collect_events([])
+        refute inspect(events) =~ @key
+        refute Enum.any?(events, &match?(%{type: :tool_call_delta, id: "call_other"}, &1))
+      end
+    end
+
+    test "tool arguments remain content, even when they contain the credential" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: %{name: "read", arguments: JSON.encode!(%{path: @key})}
+                      }
+                    ]
+                  },
+                  finish_reason: "tool_calls"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      assert {:ok, response} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+      assert [%{id: "call_1", name: "read", arguments: %{"path" => @key}}] = response.tool_calls
+    end
+
+    @tag :tmp_dir
+    test "unsafe tool controls do not enter session storage or snapshots", %{tmp_dir: dir} do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  delta: %{
+                    tool_calls: [
+                      %{
+                        index: 0,
+                        id: @key,
+                        type: "function",
+                        function: %{name: "read", arguments: "{"}
+                      }
+                    ]
+                  },
+                  finish_reason: "tool_calls"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      id = System.unique_integer([:positive])
+      registry = :"H.OR.Security.Registry.#{id}"
+      pubsub = :"H.OR.Security.PubSub.#{id}"
+      catalog = :"H.OR.Security.Catalog.#{id}"
+      table = :"h_or_security_catalog_#{id}"
+      lease = :"H.OR.Security.Lease.#{id}"
+      runtime = :"H.OR.Security.Runtime.#{id}"
+      data_dir = Path.join(dir, "data")
+      cwd = Path.join(dir, "work")
+      File.mkdir_p!(data_dir)
+      File.mkdir_p!(cwd)
+      start_supervised!({Registry, keys: :unique, name: registry})
+      start_supervised!({Registry, keys: :duplicate, name: pubsub})
+      start_supervised!({H.Catalog, data_dir: data_dir, name: catalog, table: table})
+      start_supervised!({H.WorkspaceLease, name: lease})
+      start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+
+      opts = [
+        registry: registry,
+        pubsub: pubsub,
+        catalog: catalog,
+        catalog_table: table,
+        workspace_lease: lease,
+        runtime_sup: runtime,
+        data_dir: data_dir,
+        provider: Adapter,
+        provider_config: config,
+        storage_mod: H.Storage.File,
+        storage_opts: [sync: :none],
+        default_model: @model
+      ]
+
+      assert {:ok, _} = H.Daemon.create_session(%{"session_id" => "or-test", "cwd" => cwd}, opts)
+
+      cmd = %{
+        "version" => 1,
+        "request_id" => "submit-1",
+        "command" => "submit",
+        "conversation_id" => "1",
+        "args" => %{"type" => "input", "content" => "Hello"}
+      }
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _} = H.Daemon.execute_command("or-test", cmd, opts)
+          assert {:ok, result} = H.Daemon.watch_submission("or-test", "submit-1", self(), opts)
+
+          outcome =
+            case result do
+              {:settled, outcome} ->
+                outcome
+
+              {:pending, _} ->
+                assert_receive {:submission_settled, outcome}, 5_000
+                outcome
+            end
+
+          assert outcome.status == "unanswered"
+          refute inspect(outcome) =~ @key
+        end)
+
+      refute log =~ @key
+      assert {:ok, %{items: entries}} = H.Daemon.scan_entries("or-test", "1", %{}, opts)
+      refute Enum.any?(entries, &(&1.kind in ["assistant", "tool_call"]))
+      refute inspect(entries) =~ @key
+
+      assert {:ok, {:snapshot, _, bin}} =
+               H.Daemon.subscribe_conversation("or-test", "1", self(), nil, opts)
+
+      refute bin =~ @key
+      files = Path.wildcard(Path.join(data_dir, "**/*")) |> Enum.filter(&File.regular?/1)
+      assert files != []
+      refute Enum.any?(files, &(File.read!(&1) =~ @key))
+    end
+
     @tag :tmp_dir
     test "commits the routed identity and reported cost to the session", %{tmp_dir: dir} do
       config =
@@ -1042,6 +1344,17 @@ defmodule H.Provider.OpenRouterStreamTest do
       true ->
         Process.sleep(10)
         await_retry(opts, deadline)
+    end
+  end
+
+  def capture_args_lost(_event, _measurements, metadata, pid),
+    do: send(pid, {:args_lost, metadata})
+
+  defp collect_events(events) do
+    receive do
+      {:event, event} -> collect_events([event | events])
+    after
+      0 -> Enum.reverse(events)
     end
   end
 
