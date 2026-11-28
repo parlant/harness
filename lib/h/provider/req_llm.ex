@@ -62,6 +62,7 @@ defmodule H.Provider.ReqLLM do
       {:ok, %LLMDB.Model{} = model} ->
         settings = Settings.read(config)
         {req_context, req_tools} = build_req_llm_inputs(request)
+        req_context = omit_openrouter_details(req_context, model.provider)
 
         with {:ok, stream_opts} <- build_stream_opts(config, request, model, req_tools, settings),
              {:ok, stream} <- start_stream(config, model, req_context, stream_opts) do
@@ -75,10 +76,41 @@ defmodule H.Provider.ReqLLM do
     end
   end
 
+  # OpenRouter opaque data belongs only to its original provider, even if the
+  # operator changes the model after a tool turn. Keep other providers' details
+  # untouched (in particular the existing Codex paths).
+  defp omit_openrouter_details(context, :openrouter), do: context
+
+  defp omit_openrouter_details(%ReqLLM.Context{messages: messages} = context, _provider) do
+    messages =
+      Enum.map(messages, fn
+        %ReqLLM.Message{reasoning_details: details} = message when is_list(details) ->
+          kept =
+            Enum.reject(details, fn
+              detail when is_map(detail) ->
+                (Map.get(detail, :provider) || Map.get(detail, "provider")) in [
+                  :openrouter,
+                  "openrouter"
+                ]
+
+              _ ->
+                false
+            end)
+
+          %{message | reasoning_details: if(kept == [], do: nil, else: kept)}
+
+        message ->
+          message
+      end)
+
+    %{context | messages: messages}
+  end
+
   defp stream_compatible(config, request, id, provider, model_id, emit) do
     with %LLMDB.Model{} = model <- provider.models[model_id] || :unknown_model,
          {:ok, %{api_key: key}} <- H.Accounts.resolve_api_key(config[:accounts], id) do
       {context, tools} = build_req_llm_inputs(request)
+      context = omit_openrouter_details(context, model.provider)
       limit = model.limits.output
 
       opts =
@@ -430,7 +462,8 @@ defmodule H.Provider.ReqLLM do
 
       case result do
         {:ok, response}
-        when model.provider == :openai_codex and not is_map_key(config, :managed_codex) ->
+        when model.provider == :openrouter or
+               (model.provider == :openai_codex and not is_map_key(config, :managed_codex)) ->
           case MetadataHandle.await(stream_resp.metadata_handle) do
             %{reasoning_details: [_ | _] = details} ->
               {:ok, Map.put(response, :reasoning_details, Credentials.sanitize(details))}

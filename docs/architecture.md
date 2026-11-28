@@ -64,6 +64,15 @@ independently of the session picker and named provider registry. It can annotate
 Codex availability without making a provider request; clients must distinguish
 an empty catalog from an unavailable backend.
 
+For OpenRouter streams, recognized `reasoning_details` wire objects are retained
+in order in the assistant entry and replayed to OpenRouter with subsequent tool
+results. They are transcript data, visible to authorized clients and exports, not
+credentials or a private vault. H rejects unknown fields, credential-looking or
+active-key-containing values, and details over the bounded count/size limits;
+rejected details cannot be replayed. Other providers do not receive these
+OpenRouter details. Managed Codex continues to use its separate portable context
+and does not persist account-bound reasoning details.
+
 ## Planned shutdown
 
 The standalone launcher supports both cooperative draining shutdown (the default for `hi daemon stop`, `restart`, `restart-service`, `mix h.install`, and OS `SIGTERM`) and idle-only shutdown (`--idle-only` or `{"mode":"idle"}`).

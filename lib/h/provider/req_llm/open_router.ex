@@ -1,12 +1,17 @@
 defmodule H.Provider.ReqLLM.OpenRouter do
   @moduledoc false
 
+  alias ReqLLM.Message.ReasoningDetails
   alias ReqLLM.Providers.OpenRouter
   alias ReqLLM.Streaming.Decoder
 
-  # ReqLLM 1.30's default decoder drops the returned model, and its usage
-  # normalizer discards OpenRouter's reported cost in favor of catalog pricing.
-  # Keep the stock OpenRouter request and codec, but retain only these two facts.
+  @reasoning_fields ~w(type id format index data text signature signature_encrypted summary)
+  @reasoning_types ~w(reasoning.encrypted reasoning.text reasoning.summary)
+  @max_reasoning_bytes 1_048_576
+  @max_reasoning_details 256
+
+  # Keep the stock OpenRouter request and codec, retaining the routed model,
+  # reported cost, and validated reasoning details across stream chunks.
   def stream(model, context, opts) do
     with {:ok, opts} <-
            ReqLLM.Provider.Options.normalize_namespaced_provider_options(
@@ -52,12 +57,14 @@ defmodule H.Provider.ReqLLM.OpenRouter do
              end)
 
            Process.put({__MODULE__, :api_key}, key)
+           Process.put({__MODULE__, :reasoning}, {[], 0, 0})
            ref = Finch.async_request(request, finch, receive_timeout: timeout)
            {ref, Decoder.new(provider_mod: __MODULE__, model: model)}
          end,
          &receive_chunks(&1, timeout),
          fn {ref, _} ->
            Process.delete({__MODULE__, :api_key})
+           Process.delete({__MODULE__, :reasoning})
            Finch.cancel_async_request(ref)
          end
        )}
@@ -122,11 +129,104 @@ defmodule H.Provider.ReqLLM.OpenRouter do
           nil
       end
 
-    safe_data = data |> Map.delete("id") |> Map.put("usage", usage)
-    prefix ++ OpenRouter.decode_stream_event(%{event | data: safe_data}, model)
+    # The metadata cache replaces earlier lists, so publish the complete list
+    # only at termination. Never pass unvalidated details to the stock decoder.
+    choices =
+      case data["choices"] do
+        choices when is_list(choices) -> Enum.map(choices, &take_reasoning/1)
+        other -> other
+      end
+
+    safe_data = data |> Map.delete("id") |> Map.put("usage", usage) |> Map.put("choices", choices)
+    chunks = prefix ++ OpenRouter.decode_stream_event(%{event | data: safe_data}, model)
+    add_final_reasoning(chunks)
   end
 
-  def decode_stream_event(event, model), do: OpenRouter.decode_stream_event(event, model)
+  def decode_stream_event(event, model) do
+    event |> OpenRouter.decode_stream_event(model) |> add_final_reasoning()
+  end
+
+  defp add_final_reasoning(chunks) do
+    if Enum.any?(chunks, &Decoder.terminal_chunk?/1) do
+      case Process.get({__MODULE__, :reasoning}) do
+        {[_ | _] = items, _, _} ->
+          [ReqLLM.StreamChunk.meta(%{reasoning_details: Enum.reverse(items)}) | chunks]
+
+        _ ->
+          chunks
+      end
+    else
+      chunks
+    end
+  end
+
+  defp take_reasoning(%{"delta" => delta} = choice) when is_map(delta) do
+    case delta["reasoning_details"] do
+      details when is_list(details) -> collect_reasoning(details)
+      _ -> :ok
+    end
+
+    %{choice | "delta" => Map.delete(delta, "reasoning_details")}
+  end
+
+  defp take_reasoning(choice), do: choice
+
+  defp collect_reasoning(details) do
+    case Process.get({__MODULE__, :reasoning}) do
+      {collected, count, bytes} ->
+        result =
+          Enum.reduce_while(details, {collected, count, bytes}, fn detail, {acc, count, size} ->
+            cond do
+              count >= @max_reasoning_details ->
+                {:halt, {acc, count, size}}
+
+              safe_reasoning?(detail) ->
+                detail_size = byte_size(JSON.encode!(detail))
+
+                if size + detail_size <= @max_reasoning_bytes do
+                  normalized = %ReasoningDetails{
+                    provider: :openrouter,
+                    provider_data: detail,
+                    index: nil
+                  }
+
+                  {:cont, {[normalized | acc], count + 1, size + detail_size}}
+                else
+                  {:cont, {acc, count, size}}
+                end
+
+              true ->
+                {:cont, {acc, count, size}}
+            end
+          end)
+
+        Process.put({__MODULE__, :reasoning}, result)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp safe_reasoning?(detail) when is_map(detail) do
+    detail["type"] in @reasoning_types and
+      Enum.all?(detail, fn
+        {"index", value} ->
+          is_integer(value) and value >= 0 and value <= 1_000_000
+
+        {"signature_encrypted", value} ->
+          is_boolean(value)
+
+        {key, value} when key in @reasoning_fields ->
+          is_nil(value) or
+            (is_binary(value) and byte_size(value) <= @max_reasoning_bytes and
+               H.Credentials.sanitize(value) == value and not contains_key?(value))
+
+        _ ->
+          false
+      end)
+  end
+
+  defp safe_reasoning?(_), do: false
 
   defp safe_details(details, keys) when is_map(details) do
     details
@@ -165,6 +265,7 @@ defmodule H.Provider.ReqLLM.OpenRouter do
 
       {^ref, :done} ->
         {chunks, terminal?, decoder} = Decoder.flush_protocol(decoder)
+
         tail = if terminal?, do: [], else: [{:error, :openrouter_stream_interrupted}]
         {chunks ++ tail, {ref, decoder}}
 

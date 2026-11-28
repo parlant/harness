@@ -199,6 +199,284 @@ defmodule H.Provider.OpenRouterStreamTest do
       refute inspect(assistant.data) =~ @key
     end
 
+    @tag :tmp_dir
+    test "round-trips multiple reasoning details through a committed tool continuation", %{
+      tmp_dir: dir
+    } do
+      details = [
+        %{
+          "type" => "reasoning.text",
+          "id" => "reason-1",
+          "format" => "unknown-v1",
+          "index" => 0,
+          "text" => "Planning"
+        },
+        %{
+          "type" => "reasoning.encrypted",
+          "id" => "reason-2",
+          "format" => "unknown-v1",
+          "index" => 1,
+          "data" => "opaque+/=signature"
+        },
+        %{
+          "type" => "reasoning.text",
+          "format" => "gemini-v1",
+          "index" => 2,
+          "signature" => "opaque-signature",
+          "signature_encrypted" => true,
+          "text" => nil
+        }
+      ]
+
+      config =
+        local(fn conn ->
+          if Enum.any?(conn.assigns.body["messages"], &(&1["role"] == "tool")) do
+            sse(conn, [
+              %{choices: [%{index: 0, delta: %{content: "Done"}, finish_reason: "stop"}]},
+              "[DONE]"
+            ])
+          else
+            sse(conn, [
+              %{choices: [%{index: 0, delta: %{reasoning_details: [hd(details)]}}]},
+              %{
+                choices: [
+                  %{
+                    index: 0,
+                    delta: %{
+                      reasoning_details: Enum.drop(details, 1),
+                      tool_calls: [
+                        %{
+                          index: 0,
+                          id: "call_1",
+                          type: "function",
+                          function: %{name: "read", arguments: "{\"path\":\"fixture.txt\"}"}
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              %{choices: [%{index: 0, delta: %{}, finish_reason: "tool_calls"}]},
+              "[DONE]"
+            ])
+          end
+        end)
+
+      opts = session_opts(dir, config)
+      File.write!(Path.join(dir, "work/fixture.txt"), "fixture contents")
+
+      assert {:ok, _} =
+               H.Daemon.create_session(
+                 %{"session_id" => "or-test", "cwd" => Path.join(dir, "work")},
+                 opts
+               )
+
+      assert {:ok, _} =
+               H.Daemon.execute_command(
+                 "or-test",
+                 %{
+                   "version" => 1,
+                   "request_id" => "submit-1",
+                   "command" => "submit",
+                   "conversation_id" => "1",
+                   "args" => %{"type" => "input", "content" => "Read fixture.txt"}
+                 },
+                 opts
+               )
+
+      assert_receive {:request, _, _, first_body}, 5_000
+      refute Enum.any?(first_body["messages"], &(&1["role"] == "assistant"))
+      assert_receive {:request, _, _, body}, 5_000
+      assert [assistant] = Enum.filter(body["messages"], &(&1["role"] == "assistant"))
+      assert assistant["reasoning_details"] == details
+
+      assert [%{"role" => "tool", "tool_call_id" => "call_1", "content" => tool_content}] =
+               Enum.filter(body["messages"], &(&1["role"] == "tool"))
+
+      assert tool_content =~ "fixture contents"
+
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      entries = await_final_assistant(opts, deadline)
+      first = Enum.find(entries, &(&1.kind == "assistant" and &1.data["tool_calls"] != []))
+      assert Enum.map(first.data["reasoning_details"], & &1["provider_data"]) == details
+
+      assert {:ok, {:snapshot, _, snapshot}} =
+               H.Daemon.subscribe_conversation("or-test", "1", self(), nil, opts)
+
+      refute snapshot =~ @key
+      refute inspect(entries) =~ @key
+    end
+
+    test "drops malformed, oversized, and credential-echoing reasoning details" do
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{
+                    content: "OK",
+                    reasoning_details: [
+                      %{type: "reasoning.encrypted", data: "safe", api_key: @key},
+                      %{type: "reasoning.encrypted", data: "prefix-" <> @key},
+                      %{type: "reasoning.encrypted", data: "Bearer other-secret"},
+                      %{type: "reasoning.encrypted", data: String.duplicate("x", 1_048_577)},
+                      %{type: "unknown", data: "opaque"},
+                      %{type: "reasoning.encrypted", data: "good"}
+                    ]
+                  },
+                  finish_reason: "stop"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      owner = self()
+
+      log =
+        capture_log(fn ->
+          assert {:ok, response} =
+                   Adapter.stream_turn(config, @request, &send(owner, {:event, &1}))
+
+          assert [%{provider_data: %{"data" => "good"}}] = response.reasoning_details
+          refute inspect(response) =~ @key
+        end)
+
+      refute log =~ @key
+      refute_received {:event, %{metadata: %{reasoning_details: _}}}
+    end
+
+    test "bounds reasoning details across chunks and publishes them at final usage" do
+      frames =
+        for index <- 0..259 do
+          %{
+            choices: [
+              %{
+                index: 0,
+                delta: %{reasoning_details: [%{type: "reasoning.encrypted", data: "d#{index}"}]}
+              }
+            ]
+          }
+        end
+
+      config =
+        local(fn conn ->
+          sse(
+            conn,
+            frames ++
+              [
+                %{choices: [%{index: 0, delta: %{content: "Done"}, finish_reason: "stop"}]},
+                %{choices: [], usage: %{prompt_tokens: 1, completion_tokens: 1}}
+              ]
+          )
+        end)
+
+      assert {:ok, response} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+      assert length(response.reasoning_details) == 256
+
+      assert Enum.map(response.reasoning_details, & &1.provider_data["data"]) ==
+               Enum.map(0..255, &"d#{&1}")
+    end
+
+    test "bounds the total retained reasoning size across chunks" do
+      large = String.duplicate("x", 600_000)
+
+      config =
+        local(fn conn ->
+          sse(conn, [
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{reasoning_details: [%{type: "reasoning.encrypted", data: large}]}
+                }
+              ]
+            },
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{reasoning_details: [%{type: "reasoning.encrypted", data: large}]}
+                }
+              ]
+            },
+            %{
+              choices: [
+                %{
+                  index: 0,
+                  delta: %{
+                    content: "Done",
+                    reasoning_details: [%{type: "reasoning.summary", summary: "small"}]
+                  },
+                  finish_reason: "stop"
+                }
+              ]
+            },
+            "[DONE]"
+          ])
+        end)
+
+      assert {:ok, response} = Adapter.stream_turn(config, @request, fn _ -> :ok end)
+
+      assert [%{provider_data: %{"data" => ^large}}, %{provider_data: %{"summary" => "small"}}] =
+               response.reasoning_details
+    end
+
+    test "does not send OpenRouter details to another provider" do
+      owner = self()
+
+      config = %{
+        credentials: %{api_key: "fixture-openai-key"},
+        stream_fn: fn _model, context, _opts ->
+          send(owner, {:context, context})
+          {:ok, [ReqLLM.StreamEvent.new(:text_delta, "ok")]}
+        end
+      }
+
+      request = %{
+        model: "openai:gpt-5.4",
+        messages: [
+          %{
+            role: "assistant",
+            content: [%{type: "text", text: "previous"}],
+            reasoning_details: [
+              %{provider: "openrouter", provider_data: %{"data" => "opaque"}},
+              %{provider: "openai_codex", signature: "codex"}
+            ]
+          }
+        ]
+      }
+
+      assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+      assert_receive {:context, %{messages: [assistant]}}
+      assert [%{provider: :openai_codex, signature: "codex"}] = assistant.reasoning_details
+
+      # Prebuilt contexts bypass H.Context's normalization of string-keyed data.
+      context = %ReqLLM.Context{
+        messages: [
+          %ReqLLM.Message{
+            role: :assistant,
+            content: [ReqLLM.Message.ContentPart.text("previous")],
+            reasoning_details: [
+              %{"provider" => "openrouter", "provider_data" => %{"data" => "opaque"}},
+              %{"provider" => "openai_codex", "signature" => "codex"}
+            ]
+          }
+        ]
+      }
+
+      assert {:ok, _} =
+               Adapter.stream_turn(config, %{model: "openai:gpt-5.4", context: context}, fn _ ->
+                 :ok
+               end)
+
+      assert_receive {:context, %{messages: [assistant]}}
+      assert [%{"provider" => "openai_codex"}] = assistant.reasoning_details
+    end
+
     test "retains the routed model and reported usage for compaction" do
       config =
         local(fn conn ->
@@ -299,7 +577,19 @@ defmodule H.Provider.OpenRouterStreamTest do
     test "fails on in-band errors and truncated streams without leaking provider text" do
       for frames <- [
             [%{error: %{message: @key}}],
-            [%{choices: [%{index: 0, delta: %{content: "partial"}}]}]
+            [
+              %{
+                choices: [
+                  %{
+                    index: 0,
+                    delta: %{
+                      content: "partial",
+                      reasoning_details: [%{type: "reasoning.encrypted", data: "opaque"}]
+                    }
+                  }
+                ]
+              }
+            ]
           ] do
         config = local(fn conn -> sse(conn, frames) end)
 
@@ -311,6 +601,55 @@ defmodule H.Provider.OpenRouterStreamTest do
 
         refute log =~ @key
       end
+    end
+  end
+
+  defp session_opts(dir, config) do
+    id = System.unique_integer([:positive])
+    registry = :"H.OR.Registry.#{id}"
+    pubsub = :"H.OR.PubSub.#{id}"
+    catalog = :"H.OR.Catalog.#{id}"
+    table = :"h_or_catalog_#{id}"
+    lease = :"H.OR.Lease.#{id}"
+    runtime = :"H.OR.Runtime.#{id}"
+    data_dir = Path.join(dir, "data")
+    File.mkdir_p!(data_dir)
+    File.mkdir_p!(Path.join(dir, "work"))
+    start_supervised!({Registry, keys: :unique, name: registry})
+    start_supervised!({Registry, keys: :duplicate, name: pubsub})
+    start_supervised!({H.Catalog, data_dir: data_dir, name: catalog, table: table})
+    start_supervised!({H.WorkspaceLease, name: lease})
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+
+    [
+      registry: registry,
+      pubsub: pubsub,
+      catalog: catalog,
+      catalog_table: table,
+      workspace_lease: lease,
+      runtime_sup: runtime,
+      data_dir: data_dir,
+      provider: Adapter,
+      provider_config: config,
+      storage_mod: H.Storage.File,
+      storage_opts: [sync: :none],
+      default_model: @model
+    ]
+  end
+
+  defp await_final_assistant(opts, deadline) do
+    {:ok, %{items: entries}} = H.Daemon.scan_entries("or-test", "1", %{"order" => "asc"}, opts)
+
+    cond do
+      Enum.count(entries, &(&1.kind == "assistant")) >= 2 ->
+        entries
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("continuation was not committed")
+
+      true ->
+        Process.sleep(10)
+        await_final_assistant(opts, deadline)
     end
   end
 
@@ -365,12 +704,10 @@ defmodule H.Provider.OpenRouterStreamTest do
   def call(conn, {owner, respond}) do
     {:ok, body, conn} = read_body(conn)
 
-    send(
-      owner,
-      {:request, conn.request_path, get_req_header(conn, "authorization"), JSON.decode!(body)}
-    )
+    body = JSON.decode!(body)
+    send(owner, {:request, conn.request_path, get_req_header(conn, "authorization"), body})
 
-    respond.(conn)
+    respond.(assign(conn, :body, body))
   end
 
   defp sse(conn, frames) do
