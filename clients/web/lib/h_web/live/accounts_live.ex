@@ -1,17 +1,22 @@
 defmodule HWeb.AccountsLive do
   use HWeb, :live_view
 
-  alias HWeb.{Backend, Layouts}
+  alias HWeb.{Backend, Layouts, ModelCatalog}
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     {:ok,
      socket
      |> assign(
        flow: nil,
+       selected_key_provider: params["provider"],
        sources: [],
        provider_status_note: nil,
-       keys: []
+       login_note: nil,
+       keys: [],
+       providers: [],
+       catalogue_note: nil,
+       keys_note: nil
      )
      |> refresh()}
   end
@@ -64,22 +69,85 @@ defmodule HWeb.AccountsLive do
   defp operation(socket, {:error, reason}), do: result(socket, {:error, reason})
 
   defp refresh(socket) do
-    {sources, provider_status_note} =
+    {sources, provider_status_note, login_note} =
       case Backend.discover_logins() do
-        {:ok, %{providers: [%{sources: sources} = provider]}} ->
-          {sources, provider[:status_note]}
+        {:ok, %{providers: providers}} ->
+          case Enum.find(providers, &(&1.id == "openai_codex")) do
+            nil -> {[], nil, "Codex device login is not available from this daemon."}
+            provider -> {provider.sources, provider[:status_note], nil}
+          end
 
         _ ->
-          {[], nil}
+          {[], nil, "Codex account status is unavailable. Check the daemon before signing in."}
       end
 
-    keys =
+    {keys, keys_note} =
       case Backend.api_keys() do
-        {:ok, %{providers: providers}} -> providers
-        _ -> []
+        {:ok, %{providers: providers}} -> {providers, nil}
+        _ -> {[], "API-key profiles are unavailable. Check the daemon before managing keys."}
       end
 
-    assign(socket, sources: sources, provider_status_note: provider_status_note, keys: keys)
+    current_models = Backend.list_models()
+    current_ids = MapSet.new(current_models, & &1.id)
+
+    {stock_models, catalogue_note} =
+      case Backend.list_all_stock_models() do
+        {:ok, []} ->
+          {[], "The daemon returned no stock models. Showing the current model list instead."}
+
+        {:ok, models} when is_list(models) ->
+          {models, nil}
+
+        _ ->
+          {[], "The full stock catalogue is unavailable. Showing the current model list instead."}
+      end
+
+    stock_by_id = Map.new(stock_models, &{&1.id, &1})
+
+    # Preserve live availability and prefer its rates, but retain stock rates
+    # when the picker projection omits them or supplies no rate map.
+    current_models =
+      Enum.map(current_models, fn model ->
+        stock = Map.get(stock_by_id, model.id, %{})
+        merged = Map.merge(stock, model)
+
+        if is_nil(model[:price_per_million_tokens]) and is_map(stock[:price_per_million_tokens]),
+          do: Map.put(merged, :price_per_million_tokens, stock.price_per_million_tokens),
+          else: merged
+      end)
+
+    groups =
+      (current_models ++ stock_models)
+      |> Enum.uniq_by(& &1.id)
+      |> Enum.group_by(& &1.provider)
+
+    ids =
+      (Map.keys(groups) ++
+         Enum.map(keys, & &1.provider) ++
+         if(is_nil(login_note), do: ["openai_codex"], else: []))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    providers =
+      Enum.map(ids, fn id ->
+        models = Map.get(groups, id, []) |> Enum.sort_by(&(&1.name || &1.id))
+
+        Map.merge(ModelCatalog.provider(id, models), %{
+          models: models,
+          current_ids: current_ids,
+          profile: Enum.find(keys, &(&1.provider == id))
+        })
+      end)
+
+    assign(socket,
+      sources: sources,
+      provider_status_note: provider_status_note,
+      login_note: login_note,
+      keys: keys,
+      providers: providers,
+      catalogue_note: catalogue_note,
+      keys_note: keys_note
+    )
   end
 
   defp error(:credential_unavailable), do: "Sign into that alias before selecting it."
@@ -96,10 +164,104 @@ defmodule HWeb.AccountsLive do
       <Layouts.app_bar title="Keys & accounts" section={:accounts} />
       <main class="screen-scroll" aria-label="Keys and accounts">
         <div id="account-settings" class="settings-page">
+          <header class="account-intro">
+            <h1>Providers, models &amp; credentials</h1>
+            <p class="muted">
+              Explore the running catalogue and manage credentials shared by the daemon's clients.
+            </p>
+          </header>
+          <section class="settings-card" aria-labelledby="catalog-heading">
+            <h2 id="catalog-heading">Provider &amp; model catalogue</h2>
+            <p class="muted">
+              The daemon's bounded stock catalogue and current model list are shown. Being in the picker does not guarantee availability. Metadata is not a benchmark or a price quote. Verify current prices and terms with the provider.
+            </p>
+            <p class="muted">
+              Choose from currently available models when
+              <.link navigate={~p"/workspaces"}>starting a session</.link>
+              or in an existing session's Agent settings. Catalogue entries do not change your selection.
+            </p>
+            <p class="muted">
+              The local icons are illustrative marks, not official logos; initials are used for other providers.
+            </p>
+            <p :if={@catalogue_note} id="catalogue-note" role="status" class="muted">
+              {@catalogue_note}
+            </p>
+            <div class="account-provider-grid">
+              <article
+                :for={provider <- @providers}
+                class="account-provider"
+                id={"catalog-#{provider.id}"}
+              >
+                <div class="account-provider-header">
+                  <span class="provider-mark" aria-hidden="true">
+                    <img :if={provider.icon} src={provider.icon} alt="" />
+                    <span :if={!provider.icon}>{provider.mark}</span>
+                  </span>
+                  <div>
+                    <h3>{provider.name}</h3><code>{provider.id}</code>
+                  </div>
+                </div>
+                <p>{provider.description}</p>
+                <p class="muted"><strong>Consider:</strong> {provider.evaluation}</p>
+                <p :if={provider.profile} class="account-credential-status">
+                  {if provider.profile.active,
+                    do: "Stored key alias: #{provider.profile.active}",
+                    else: "No stored API key"} ·
+                  <.link href={~p"/settings/accounts?#{[provider: provider.id]}" <> "#save-api-key"}>Manage key</.link>
+                </p>
+                <p :if={provider.id == "openai_codex"} class="account-credential-status">
+                  <a href="#codex-accounts">Manage device accounts</a>
+                </p>
+                <details :if={provider.models != []} class="account-models">
+                  <summary>{length(provider.models)} models</summary>
+                  <ul>
+                    <li :for={model <- provider.models} class="account-model" id={"model-#{model.id}"}>
+                      <div class="account-model-title">
+                        <span class="model-mark" aria-hidden="true">
+                          <img
+                            :if={ModelCatalog.model_icon(model)}
+                            src={ModelCatalog.model_icon(model)}
+                            alt=""
+                          />
+                          <span :if={!ModelCatalog.model_icon(model)}>{ModelCatalog.model_mark(model)}</span>
+                        </span>
+                        <strong>{model.name || model.id}</strong>
+                      </div>
+                      <code>{model.id}</code>
+                      <p :if={!MapSet.member?(provider.current_ids, model.id)} class="muted">
+                        Not in the current picker; check provider configuration and model availability.
+                      </p>
+                      <p>{ModelCatalog.description(model)}</p>
+                      <p :if={!ModelCatalog.auto?(model)} class="muted">
+                        Context: {model[:context_window] || "unknown"} tokens · output limit: {model[
+                          :max_output_tokens
+                        ] || "unknown"} tokens
+                        <span :if={model[:supports_tools]}> · tools advertised</span>
+                        <span :if={model[:supports_reasoning]}> · reasoning advertised</span>
+                        <span :if={model[:supports_images]}> · images advertised</span>
+                      </p>
+                      <p class="account-model-price">{ModelCatalog.price(model)}</p>
+                      <p :if={model[:unavailable_reason]} class="badge badge-warn">
+                        {model[:unavailable_reason]}
+                      </p>
+                    </li>
+                  </ul>
+                </details>
+                <p :if={provider.models == []} class="muted">
+                  No models shown for this provider.
+                </p>
+              </article>
+            </div>
+            <p class="muted">
+              Manage custom endpoints in <.link navigate={~p"/settings/providers"}>Providers</.link>. Saved changes may require a restart.
+            </p>
+          </section>
           <section class="settings-card">
             <h2>API-key profiles</h2>
             <p>Keys are write-only. Saving the first alias selects it for this provider.</p>
+            <p :if={@keys_note} role="alert">{@keys_note}</p>
             <form
+              :if={@keys != []}
               id="save-api-key"
               action={~p"/settings/accounts/keys"}
               method="post"
@@ -109,13 +271,20 @@ defmodule HWeb.AccountsLive do
               <label class="field-group">
                 <span class="field-label">Provider</span>
                 <select class="input" name="provider" required>
-                  <option :for={profile <- @keys} value={profile.provider}>{profile.provider}</option>
+                  <option
+                    :for={profile <- @keys}
+                    value={profile.provider}
+                    selected={profile.provider == @selected_key_provider}
+                  >
+                    {profile.provider}
+                  </option>
                 </select>
               </label>
               <label class="field-group"><span class="field-label">Alias</span>
               <input
                 class="input"
                 name="source"
+                value="default"
                 required
                 maxlength="32"
                 pattern="[a-z][a-z0-9_-]{0,31}"
@@ -162,19 +331,21 @@ defmodule HWeb.AccountsLive do
               </li>
             </ul>
           </section>
-          <section class="settings-card">
+          <section class="settings-card" id="codex-accounts">
             <h2>Codex device accounts</h2>
             <p>These settings are shared by this daemon's terminal and web clients.</p>
             <p :if={@provider_status_note} id="provider-status-note" class="muted">
               {@provider_status_note}
             </p>
-            <form id="add-account" phx-submit="add">
+            <p :if={@login_note} role="alert">{@login_note}</p>
+            <form :if={!@login_note} id="add-account" phx-submit="add">
               <label class="field-label" for="account-alias">Account alias</label>
               <input
                 id="account-alias"
                 class="input"
                 name="source"
                 type="text"
+                value="default"
                 maxlength="32"
                 pattern="[a-z][a-z0-9_-]{0,31}"
                 required
@@ -202,7 +373,12 @@ defmodule HWeb.AccountsLive do
                 >Remove</button>
               </li>
             </ul>
-            <button :if={@sources == []} class="btn" phx-click="login" phx-value-source="default">Set up device login</button>
+            <button
+              :if={@sources == [] && !@login_note}
+              class="btn"
+              phx-click="login"
+              phx-value-source="default"
+            >Set up device login</button>
             <section :if={@flow} id="device-flow">
               <p>Login for {@flow.source}: {@flow.state}</p>
               <p :if={Map.has_key?(@flow, :user_code)}>
