@@ -168,6 +168,10 @@ defmodule H.Provider.ReqLLM.OpenRouter do
     end
   end
 
+  def decode_stream_event(event, model) do
+    event |> OpenRouter.decode_stream_event(model) |> add_final_reasoning()
+  end
+
   defp decode_safe_stream_event(%{data: data} = event, model) do
     facts = %{}
 
@@ -223,10 +227,6 @@ defmodule H.Provider.ReqLLM.OpenRouter do
     safe_data = data |> Map.delete("id") |> Map.put("usage", usage) |> Map.put("choices", choices)
     chunks = prefix ++ OpenRouter.decode_stream_event(%{event | data: safe_data}, model)
     add_final_reasoning(chunks)
-  end
-
-  def decode_stream_event(event, model) do
-    event |> OpenRouter.decode_stream_event(model) |> add_final_reasoning()
   end
 
   defp add_final_reasoning(chunks) do

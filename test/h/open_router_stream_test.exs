@@ -159,6 +159,7 @@ defmodule H.Provider.OpenRouterStreamTest do
               %{
                 choices: [
                   %{
+                    index: 0,
                     delta: %{
                       tool_calls: [
                         %{
@@ -205,6 +206,7 @@ defmodule H.Provider.OpenRouterStreamTest do
             %{
               choices: [
                 %{
+                  index: 0,
                   delta: %{
                     tool_calls: [
                       %{
@@ -246,6 +248,7 @@ defmodule H.Provider.OpenRouterStreamTest do
               %{
                 choices: [
                   %{
+                    index: 0,
                     delta: %{
                       tool_calls: [
                         %{
@@ -262,6 +265,7 @@ defmodule H.Provider.OpenRouterStreamTest do
               %{
                 choices: [
                   %{
+                    index: 0,
                     delta: %{
                       tool_calls: [
                         %{
@@ -305,6 +309,7 @@ defmodule H.Provider.OpenRouterStreamTest do
             %{
               choices: [
                 %{
+                  index: 0,
                   delta: %{
                     tool_calls: [
                       %{
@@ -335,6 +340,7 @@ defmodule H.Provider.OpenRouterStreamTest do
             %{
               choices: [
                 %{
+                  index: 0,
                   delta: %{
                     tool_calls: [
                       %{
