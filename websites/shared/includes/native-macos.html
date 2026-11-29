@@ -1,0 +1,23 @@
+{% assign native = site.data.native_macos %}
+<section id="native-macos" class="manual-section native-proof" aria-labelledby="native-macos-heading">
+  <header class="native-intro">
+    <p class="manual-kicker">{{ native.kicker }}</p>
+    <h2 id="native-macos-heading" class="manual-title">{{ native.title }}</h2>
+    <p>{{ native.body }}</p>
+  </header>
+  <div class="native-grid">
+    {% for figure in native.figures %}
+    {% assign image_url = '/assets/screenshots/' | append: figure.file %}
+    <figure class="native-figure native-{{ figure.id }}">
+      <a class="native-image-link" href="{{ image_url | relative_url }}" aria-label="{{ native.full_size }}: {{ figure.title | escape }}">
+        <img src="{{ image_url | relative_url }}" width="{{ figure.width }}" height="{{ figure.height }}" alt="{{ figure.alt | escape }}" loading="lazy" decoding="async">
+      </a>
+      <figcaption>
+        <h3>{{ figure.title }}</h3>
+        <p>{{ figure.caption }}</p>
+        <a class="native-full-size" href="{{ image_url | relative_url }}">{{ native.full_size }}<span class="sr-only">: {{ figure.title }}</span> <span aria-hidden="true">↗</span></a>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+</section>

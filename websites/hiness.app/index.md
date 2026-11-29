@@ -25,6 +25,8 @@ sections:
 
   - layout: hiweb
 
+  - layout: native-macos
+
   - layout: install
     id: download
     kicker: Install H.app

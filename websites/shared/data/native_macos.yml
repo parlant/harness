@@ -1,0 +1,26 @@
+kicker: Native macOS app
+title: Install and control H.app on macOS.
+body: Drag H.app into Applications, manage the local daemon from your menu bar, and open macOS permission settings from the built-in setup window.
+full_size: Open full-size screenshot
+figures:
+  - id: install
+    file: native-install.png
+    width: 920
+    height: 436
+    title: Drag H.app into Applications.
+    caption: The mounted disk image opens in Finder with H.app beside an Applications shortcut for drag-and-drop installation.
+    alt: "Finder window for the mounted H 0.5.1 disk image showing the Applications folder shortcut and H.app icon."
+  - id: menu
+    file: native-menu.png
+    width: 297
+    height: 197
+    title: Control the daemon from the menu bar.
+    caption: The H status menu shows live daemon state and shortcuts to open hiweb, copy the owner sign-in token, link hi onto PATH, open Permissions & Setup, or restart the daemon.
+    alt: "H.app macOS status bar menu showing Status: Running (managed by H.app), Open H Web UI (Command-O), Copy Owner Sign-In Token (Command-C), Install hi Command Line Tool, Permissions & Setup, Drain & Restart Daemon (Command-R), and Stop Daemon & Quit H (Command-Q)."
+  - id: setup
+    file: native-setup.png
+    width: 660
+    height: 678
+    title: Review permissions and native helper location.
+    caption: Permissions & Setup shows the path to hi-exec inside H.app and opens macOS privacy panes for Files & Folders, Full Disk Access, Accessibility, and Screen Recording.
+    alt: "H - Permissions & Setup window listing guidance for installing in /Applications, granting folder access, checking the running daemon, and buttons for Files & Folders, Full Disk Access, Accessibility, Screen Recording, and Reveal hi-exec in Finder."

@@ -23,6 +23,8 @@ sections:
       url: /docs/guides/resume/
   - layout: hiweb
 
+  - layout: native-macos
+
   - layout: install
     id: install
     kicker: Install H
