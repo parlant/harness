@@ -303,6 +303,9 @@ defmodule HWeb.CatalogStateTest do
       assert Enum.map(CatalogState.filter_sessions(sessions, "attention"), & &1.session_id) ==
                ["s-idle-na", "s-error-na"]
 
+      assert Enum.map(CatalogState.filter_sessions(sessions, "running"), & &1.session_id) ==
+               ["s-running"]
+
       assert Enum.map(CatalogState.filter_sessions(sessions, "archived"), & &1.session_id) ==
                ["s-archived"]
 

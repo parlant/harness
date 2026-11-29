@@ -305,7 +305,7 @@ defmodule HWeb.CatalogState do
   end
 
   @doc """
-  Filters sessions by mode (`\"inbox\"` | `\"attention\"` | `\"archived\"` | `\"all\"`),
+  Filters sessions by mode (`\"inbox\"` | `\"attention\"` | `\"running\"` | `\"archived\"` | `\"all\"`),
   optional search query, and `:include_subsessions` (default `false`).
   """
   @spec filter_sessions([session()], String.t(), String.t(), keyword()) :: [session()]
@@ -467,6 +467,7 @@ defmodule HWeb.CatalogState do
         else
           case filter_mode do
             "inbox" -> not s.archived
+            "running" -> not s.archived and processing?(s)
             "archived" -> s.archived
             _ -> true
           end
@@ -498,6 +499,7 @@ defmodule HWeb.CatalogState do
 
   defp mode_matches?(s, "inbox"), do: active_inbox?(s)
   defp mode_matches?(s, "attention"), do: needs_attention?(s)
+  defp mode_matches?(s, "running"), do: not s.archived and processing?(s)
   defp mode_matches?(s, "archived"), do: s.archived
   defp mode_matches?(_s, _), do: true
 

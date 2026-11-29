@@ -149,7 +149,7 @@ defmodule H.Daemon.WorkspaceScan do
           {adapter, _} when adapter in [ExecutionEnv.Host, ExecutionEnv.Local] ->
             scanner =
               Keyword.get(opts, :workspace_scanner, %{
-                open: &Scandir.open/1,
+                open: &Scandir.open(&1, cache: true),
                 next: &Scandir.next/2,
                 close: &Scandir.close/1
               })

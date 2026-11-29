@@ -169,7 +169,7 @@ defmodule H.MixProject do
       {:plug, "~> 1.20.4"},
       {:req, "~> 0.7.5"},
       {:req_llm, "~> 1.30.0"},
-      {:scandir, "~> 0.1.0"},
+      {:scandir, "~> 0.2.0"},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end

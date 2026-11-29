@@ -5,7 +5,7 @@ defmodule HWeb.InboxFilter do
 
   alias HWeb.CatalogState
 
-  @modes ~w(inbox attention archived all)
+  @modes ~w(inbox attention running archived all)
 
   defstruct mode: "inbox", query: "", workspace: nil, tag: nil, subsessions: false
 

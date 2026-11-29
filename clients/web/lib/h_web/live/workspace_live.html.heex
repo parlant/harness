@@ -314,6 +314,8 @@
         <% session_path = @selected_dir || @path %>
         <% folder_sessions =
           Map.get(@sessions_by_dir, {@env_id, session_path}, []) %>
+        <% folder_counts = CatalogState.counts(folder_sessions) %>
+        <% folder_groups = folder_session_groups(folder_sessions, @folder_session_filter) %>
         <section
           id="workspace-pane-sessions"
           class="workspace-pane"
@@ -331,24 +333,22 @@
             >Clear selection</button>
           </header>
           <p id="workspace-sessions-path" class="mono muted">{session_path}</p>
-          <p :if={folder_sessions == []} class="workspace-empty muted">
-            No sessions in this folder.
-          </p>
-          <ul id="folder-sessions-list" class="session-list">
-            <li :for={s <- folder_sessions} :key={s.session_id} class="session-card">
-              <div class="session-card-info">
-                <span :if={s.title} class="session-title" title={s.title}>{s.title}</span>
-                <span class="mono session-id" title={s.session_id}>{s.session_id}</span>
-                <div :if={s.active || s.archived} class="session-card-badges">
-                  <span :if={s.active} class="badge badge-active">active</span>
-                  <span :if={s.archived} class="badge">Archived</span>
-                </div>
-              </div>
-              <.link navigate={~p"/sessions/#{s.session_id}"} class="btn btn-sm">
-                {if s.archived, do: "Open", else: "Resume"}
-              </.link>
-            </li>
-          </ul>
+          <InboxComponents.filter_bar
+            id="workspace-folder-filter"
+            counts={folder_counts}
+            filter_mode={@folder_session_filter}
+            filter_event="set_folder_session_filter"
+            modes={~w(inbox running archived all)}
+            labels={%{"inbox" => "Active"}}
+            compact={true}
+          />
+          <InboxComponents.workspace_tree
+            id="folder-sessions-list"
+            groups={folder_groups}
+            from_inbox={false}
+            show_workspace_header={false}
+            empty_message={folder_sessions_empty_message(folder_sessions, @folder_session_filter)}
+          />
         </section>
       </div>
     </div>

@@ -50,15 +50,31 @@ defmodule HWeb.InboxComponents do
   attr :show_subsessions, :boolean, default: false
   attr :toggle_subsessions_event, :string, default: nil
   attr :compact, :boolean, default: false
+  attr :modes, :list, default: ~w(inbox attention archived all)
+  attr :labels, :map, default: %{}
 
   def filter_bar(assigns) do
     subsessions_count = Map.get(assigns.counts, :subsessions, 0)
-    assigns = assign(assigns, :subsessions_count, subsessions_count)
+
+    labels =
+      Map.merge(
+        %{
+          "inbox" => "Inbox",
+          "attention" => "Needs Attention",
+          "running" => "Running",
+          "archived" => "Archived",
+          "all" => "All"
+        },
+        assigns.labels
+      )
+
+    assigns = assign(assigns, subsessions_count: subsessions_count, labels: labels)
 
     ~H"""
     <div id={@id} class={["inbox-filter-bar", if(@compact, do: "is-compact")]}>
       <div class="inbox-filter-pills" role="tablist" aria-label="Session filter">
         <button
+          :if={"inbox" in @modes}
           id={"#{@id}-inbox"}
           type="button"
           role="tab"
@@ -67,11 +83,12 @@ defmodule HWeb.InboxComponents do
           phx-click={@filter_event}
           phx-value-mode="inbox"
         >
-          <span>Inbox</span>
+          <span>{@labels["inbox"]}</span>
           <span class="inbox-pill-count mono">{@counts.inbox}</span>
         </button>
 
         <button
+          :if={"attention" in @modes}
           id={"#{@id}-attention"}
           type="button"
           role="tab"
@@ -84,13 +101,29 @@ defmodule HWeb.InboxComponents do
           phx-click={@filter_event}
           phx-value-mode="attention"
         >
-          <span>Needs Attention</span>
+          <span>{@labels["attention"]}</span>
           <span class={["inbox-pill-count mono", if(@counts.error > 0, do: "is-error")]}>
             {@counts.attention}
           </span>
         </button>
 
         <button
+          :if={"running" in @modes}
+          id={"#{@id}-running"}
+          type="button"
+          role="tab"
+          aria-selected={to_string(@filter_mode == "running")}
+          class={["inbox-pill", if(@filter_mode == "running", do: "is-active")]}
+          phx-click={@filter_event}
+          phx-value-mode="running"
+        >
+          <span :if={@counts.processing > 0} class="inbox-spinner inbox-spinner-xs" aria-hidden="true"></span>
+          <span>{@labels["running"]}</span>
+          <span class="inbox-pill-count mono">{@counts.processing}</span>
+        </button>
+
+        <button
+          :if={"archived" in @modes}
           id={"#{@id}-archived"}
           type="button"
           role="tab"
@@ -99,11 +132,12 @@ defmodule HWeb.InboxComponents do
           phx-click={@filter_event}
           phx-value-mode="archived"
         >
-          <span>Archived</span>
+          <span>{@labels["archived"]}</span>
           <span class="inbox-pill-count mono">{@counts.archived}</span>
         </button>
 
         <button
+          :if={"all" in @modes}
           id={"#{@id}-all"}
           type="button"
           role="tab"
@@ -112,7 +146,7 @@ defmodule HWeb.InboxComponents do
           phx-click={@filter_event}
           phx-value-mode="all"
         >
-          <span>All</span>
+          <span>{@labels["all"]}</span>
           <span class="inbox-pill-count mono">{@counts.all}</span>
         </button>
 
@@ -128,7 +162,7 @@ defmodule HWeb.InboxComponents do
           <span class="inbox-pill-count mono">{@subsessions_count}</span>
         </button>
 
-        <span :if={@counts.processing > 0} class="inbox-running-pill mono">
+        <span :if={"running" not in @modes and @counts.processing > 0} class="inbox-running-pill mono">
           <span class="inbox-spinner inbox-spinner-xs" aria-hidden="true"></span>
           <span>Running {@counts.processing}</span>
         </span>
@@ -272,6 +306,7 @@ defmodule HWeb.InboxComponents do
               from_inbox={@from_inbox}
               inbox_filter={@inbox_filter}
               compact={@compact}
+              menu_id_prefix={"#{@id}-actions-"}
             />
           </li>
         </ul>
@@ -286,6 +321,7 @@ defmodule HWeb.InboxComponents do
   attr :inbox_filter, InboxFilter, default: %InboxFilter{}
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
+  attr :menu_id_prefix, :string, default: "inbox-row-actions-"
 
   defp session_node(assigns) do
     children = Map.get(assigns.session, :children, [])
@@ -299,6 +335,7 @@ defmodule HWeb.InboxComponents do
       inbox_filter={@inbox_filter}
       compact={@compact}
       parent_cwd={@parent_cwd}
+      menu_id_prefix={@menu_id_prefix}
     />
     <ul :if={@children != []} class="inbox-subsession-list">
       <li :for={child <- @children} class="inbox-subsession-item">
@@ -309,6 +346,7 @@ defmodule HWeb.InboxComponents do
           inbox_filter={@inbox_filter}
           compact={@compact}
           parent_cwd={@session.cwd}
+          menu_id_prefix={@menu_id_prefix}
         />
       </li>
     </ul>
@@ -321,6 +359,7 @@ defmodule HWeb.InboxComponents do
   attr :inbox_filter, InboxFilter, default: %InboxFilter{}
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
+  attr :menu_id_prefix, :string, default: "inbox-row-actions-"
 
   def session_row(assigns) do
     session = assigns.session
@@ -343,7 +382,7 @@ defmodule HWeb.InboxComponents do
       end
 
     href = InboxFilter.session_path(session.session_id, assigns.inbox_filter, assigns.from_inbox)
-    actions_menu_id = "inbox-row-actions-#{session.session_id}"
+    actions_menu_id = "#{assigns.menu_id_prefix}#{session.session_id}"
 
     assigns =
       assigns

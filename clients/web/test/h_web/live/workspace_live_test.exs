@@ -6,7 +6,7 @@ defmodule HWeb.WorkspaceLiveTest do
   alias H.{Catalog, Daemon}
 
   defp wait_for_session(view, session_id, attempts \\ 40) do
-    listed? = has_element?(view, "#folder-sessions-list .session-id", session_id)
+    listed? = has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{session_id}"]))
 
     if not listed? and attempts > 0 do
       Process.sleep(25)
@@ -49,8 +49,16 @@ defmodule HWeb.WorkspaceLiveTest do
     assert html =~ "AGENTS.md"
     assert html =~ "1 direct / 2 total"
     refute has_element?(view, "#start-session-form")
-    assert has_element?(view, "#folder-sessions-list .session-id", current.session_id)
-    refute has_element?(view, "#folder-sessions-list .session-id", existing.session_id)
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{current.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{existing.session_id}"])
+           )
 
     folder = ~s(button[phx-click="select_dir"][phx-value-path="#{repo_dir}"])
     view |> element(folder) |> render_click()
@@ -59,20 +67,37 @@ defmodule HWeb.WorkspaceLiveTest do
     assert has_element?(view, ~s(#workspace-path-input[value="#{projects_dir}"]))
     assert has_element?(view, ~s(.workspace-columns[data-pane="sessions"]))
     assert has_element?(view, "#workspace-sessions-path", repo_dir)
-    assert has_element?(view, "#folder-sessions-list .session-id", existing.session_id)
-    refute has_element?(view, "#folder-sessions-list .session-id", current.session_id)
-    refute has_element?(view, "#folder-sessions-list .session-id", nested.session_id)
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{existing.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{current.session_id}"])
+           )
+
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{nested.session_id}"]))
 
     {:ok, %{session: live_session}} = Daemon.create_session(%{"cwd" => repo_dir}, daemon_opts)
     wait_for_session(view, live_session.session_id)
 
     view |> element(folder) |> render_click()
     assert has_element?(view, folder <> ~s([aria-pressed="false"]))
-    assert has_element?(view, "#folder-sessions-list .session-id", current.session_id)
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{current.session_id}"])
+           )
 
     view |> element(folder) |> render_click()
     view |> element(~s(button[phx-click="clear_dir_selection"])) |> render_click()
-    assert has_element?(view, "#folder-sessions-list .session-id", current.session_id)
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{current.session_id}"])
+           )
 
     view
     |> element(~s(button[phx-click="browse_dir"][phx-value-path="#{repo_dir}"]))
@@ -81,7 +106,11 @@ defmodule HWeb.WorkspaceLiveTest do
     render_async(view, 2_000)
     assert has_element?(view, ~s(#workspace-path-input[value="#{repo_dir}"]))
     assert has_element?(view, ~s(.workspace-columns[data-pane="folders"]))
-    assert has_element?(view, "#folder-sessions-list .session-id", existing.session_id)
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{existing.session_id}"])
+           )
   end
 
   test "opens a new session dialog for the explicit directory before creating anything", ctx do
@@ -161,13 +190,34 @@ defmodule HWeb.WorkspaceLiveTest do
     assert has_element?(view, ~s(#workspace-path-input[value="#{other}"]))
   end
 
-  test "keeps archived status separate from the Open action for long session IDs", ctx do
-    sid = "archive-" <> String.duplicate("a", 60)
+  test "filters folder sessions by active, running, archived, and all and supports row actions",
+       ctx do
     catalog = Keyword.fetch!(ctx.daemon_opts, :catalog)
+    archived_sid = "archive-" <> String.duplicate("a", 60)
 
     assert {:ok, _} =
              Catalog.put_session(catalog, %{
-               session_id: sid,
+               session_id: "ws-idle",
+               cwd: ctx.projects_dir,
+               title: "Idle active session",
+               attention: "idle",
+               needs_attention: true
+             })
+
+    assert {:ok, _} =
+             Catalog.put_session(catalog, %{
+               session_id: "ws-running",
+               cwd: ctx.projects_dir,
+               title: "Running active session",
+               active: true,
+               attention: "running",
+               activity_kind: "tool",
+               activity_label: "bash"
+             })
+
+    assert {:ok, _} =
+             Catalog.put_session(catalog, %{
+               session_id: archived_sid,
                cwd: ctx.projects_dir,
                title: "An archived session with a long ID",
                archived: true
@@ -175,9 +225,93 @@ defmodule HWeb.WorkspaceLiveTest do
 
     {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/workspaces")
     render_async(view, 2_000)
-    assert has_element?(view, ".session-card .session-id", sid)
-    assert has_element?(view, ".session-card-badges > .badge", "Archived")
-    assert has_element?(view, ~s(.session-card > a[href="/sessions/#{sid}"]), "Open")
+
+    # Defaults to active (unarchived) sessions only
+    assert has_element?(view, "#workspace-folder-filter-inbox.is-active", "2")
+    assert has_element?(view, "#workspace-folder-filter-running", "1")
+    assert has_element?(view, "#workspace-folder-filter-archived", "1")
+    assert has_element?(view, "#workspace-folder-filter-all", "3")
+
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-running"]))
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{archived_sid}"]))
+
+    # Three-dot actions menu is present with unique popover ID per session row
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list [data-session-row="ws-idle"] button[popovertarget="folder-sessions-list-actions-ws-idle"])
+           )
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list #folder-sessions-list-actions-ws-idle button[phx-click="archive_session"])
+           )
+
+    # Switch to Running
+    view |> element("#workspace-folder-filter-running") |> render_click()
+    assert has_element?(view, "#workspace-folder-filter-running.is-active")
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-running"]))
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{archived_sid}"]))
+
+    # Switch to Archived
+    view |> element("#workspace-folder-filter-archived") |> render_click()
+    assert has_element?(view, "#workspace-folder-filter-archived.is-active")
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list a[data-session-id="#{archived_sid}"][href="/sessions/#{archived_sid}"])
+           )
+
+    assert has_element?(view, "#folder-sessions-list .inbox-archived-tag", "archived")
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+
+    # Switch to All
+    view |> element("#workspace-folder-filter-all") |> render_click()
+    assert has_element?(view, "#workspace-folder-filter-all.is-active")
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-running"]))
+    assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{archived_sid}"]))
+
+    # Archive from the three-dot menu and verify counts and active filter update
+    view |> element("#workspace-folder-filter-inbox") |> render_click()
+
+    view
+    |> element(
+      ~s(#folder-sessions-list [data-session-row="ws-idle"] button[phx-click="archive_session"])
+    )
+    |> render_click()
+
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+    assert has_element?(view, "#workspace-folder-filter-inbox", "1")
+    assert has_element?(view, "#workspace-folder-filter-archived", "2")
+
+    # Unarchive from Archived view restores it to Active
+    view |> element("#workspace-folder-filter-archived") |> render_click()
+
+    view
+    |> element(
+      ~s(#folder-sessions-list [data-session-row="ws-idle"] button[phx-click="unarchive_session"])
+    )
+    |> render_click()
+
+    refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
+    assert has_element?(view, "#workspace-folder-filter-inbox", "2")
+    assert has_element?(view, "#workspace-folder-filter-archived", "1")
+  end
+
+  test "renders folders on initial HTTP response without blocking when fast", ctx do
+    repo_dir = Path.join(ctx.projects_dir, "fast-repo")
+    File.mkdir_p!(repo_dir)
+
+    conn =
+      ctx.conn
+      |> log_in_owner(ctx.owner_token)
+      |> get("/workspaces")
+
+    body = html_response(conn, 200)
+    assert body =~ "fast-repo/"
+    assert body =~ ctx.projects_dir
   end
 
   test "keeps subsessions out of WorkspaceLive sidebar and attention counts", %{
