@@ -1,6 +1,15 @@
 {
   "name": "harness-web-assets",
   "private": true,
-  "scripts": {"build": "node build.mjs"},
-  "devDependencies": {"esbuild": "0.28.2", "monaco-editor": "0.58.0"}
+  "scripts": {
+    "build": "node build.mjs",
+    "build:css": "node build.mjs --css-only"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.3",
+    "daisyui": "^5.7.50",
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0",
+    "tailwindcss": "^4.3.3"
+  }
 }

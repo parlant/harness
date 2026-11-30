@@ -13,12 +13,12 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--h-border, var(--color-base-300));
   flex-shrink: 0;
 }
 
 .file-pane-view-tabs {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--h-border, var(--color-base-300));
   flex-shrink: 0;
 }
 
@@ -47,14 +47,14 @@
   min-height: 0;
   overflow: auto;
   padding: 14px 16px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--h-border, var(--color-base-300));
   background: var(--surface);
   overflow-wrap: anywhere;
 }
 
 .review-page-controls {
   justify-content: flex-start;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--h-border, var(--color-base-300));
   flex-shrink: 0;
 }
 

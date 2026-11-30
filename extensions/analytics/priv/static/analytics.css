@@ -1,3 +1,4 @@
+/* Analytics layout & domain-specific rules (primitives come from DaisyUI in app.css) */
 .analytics-page {
   display: flex;
   flex-direction: column;
@@ -8,41 +9,15 @@
 }
 
 .analytics-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 10px;
+  border-bottom: 1px solid var(--h-border, var(--color-base-300));
 }
 
 .analytics-tab {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 12px;
-  border-radius: var(--radius);
-  border: 1px solid transparent;
-  color: var(--muted);
-  text-decoration: none;
   font-weight: 550;
   font-size: 13px;
 }
 
-.analytics-tab:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.analytics-tab.is-active {
-  background: var(--surface);
-  border-color: var(--border);
-  color: var(--text);
-}
-
 .analytics-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   padding: 14px;
 }
 
@@ -76,20 +51,7 @@
 }
 
 .analytics-pill {
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-}
-
-.analytics-pill.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg, #fff);
+  padding-inline: 0.75rem;
 }
 
 .analytics-filter-form {
@@ -111,13 +73,7 @@
 
 .analytics-select {
   width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 6px 8px;
   font-size: 12px;
-  font-family: inherit;
 }
 
 .analytics-kpis {
@@ -180,47 +136,15 @@
   font-size: 12px;
 }
 
-.analytics-sort-btn {
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  border-radius: 4px;
-  padding: 3px 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.analytics-sort-btn.is-active {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
 .analytics-table-wrap {
   width: 100%;
   overflow-x: auto;
 }
 
-.analytics-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.analytics-table th,
-.analytics-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: middle;
-}
-
 .analytics-table th {
   font-size: 11px;
-  font-weight: 650;
-  color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  white-space: nowrap;
 }
 
 .analytics-table th.num,
@@ -281,6 +205,7 @@
 .analytics-drill-grid h4 {
   margin: 0 0 8px 0;
   font-size: 13px;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -292,6 +217,7 @@
 
 .analytics-detail-header {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -308,6 +234,7 @@
 .analytics-detail-title h2 {
   margin: 0;
   font-size: 17px;
+  font-weight: 650;
 }
 
 @media (max-width: 900px) {

@@ -16,7 +16,7 @@ function readThemeVars() {
   return {
     text: pick("--text", "#161b22"),
     muted: pick("--muted", "#59636e"),
-    border: pick("--border", "#d9dfe7"),
+    border: pick("--h-border", "#d9dfe7"),
     surface: pick("--surface", "#ffffff"),
     surface2: pick("--surface-2", "#f0f2f5"),
     accent: pick("--accent", "#0969da"),

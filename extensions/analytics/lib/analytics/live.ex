@@ -315,32 +315,32 @@ defmodule Extensions.Analytics.Live do
       </:actions>
 
       <div class="analytics-page">
-        <nav class="analytics-tabs" aria-label="Analytics sections">
+        <nav class="analytics-tabs tabs tabs-border" aria-label="Analytics sections">
           <.link
             id="analytics-tab-overview"
             patch={path_with_filters("/ext/analytics", @filters)}
-            class={["analytics-tab", @tab == :overview && "is-active"]}
+            class={["analytics-tab tab", @tab == :overview && "is-active tab-active"]}
           >
             Overview
           </.link>
           <.link
             id="analytics-tab-models"
             patch={path_with_filters("/ext/analytics/models", @filters)}
-            class={["analytics-tab", @tab == :models && "is-active"]}
+            class={["analytics-tab tab", @tab == :models && "is-active tab-active"]}
           >
             Models
           </.link>
           <.link
             id="analytics-tab-tools"
             patch={path_with_filters("/ext/analytics/tools", @filters)}
-            class={["analytics-tab", @tab == :tools && "is-active"]}
+            class={["analytics-tab tab", @tab == :tools && "is-active tab-active"]}
           >
             Tools
           </.link>
           <.link
             id="analytics-tab-workspaces"
             patch={path_with_filters("/ext/analytics/workspaces", @filters)}
-            class={["analytics-tab", @tab == :workspaces && "is-active"]}
+            class={["analytics-tab tab", @tab == :workspaces && "is-active tab-active"]}
           >
             Workspaces
           </.link>
@@ -348,19 +348,25 @@ defmodule Extensions.Analytics.Live do
             :if={@tab == :session_detail and @session_detail}
             id="analytics-tab-session"
             patch={path_with_filters("/ext/analytics/sessions/#{@session_detail.session.session_id}", @filters)}
-            class="analytics-tab is-active"
+            class="analytics-tab tab is-active tab-active"
           >
             Session #{short_id(@session_detail.session.session_id)}
           </.link>
         </nav>
 
-        <section :if={@tab != :session_detail} class="analytics-card analytics-filters-card">
+        <section
+          :if={@tab != :session_detail}
+          class="card bg-base-100 border border-base-300 analytics-card analytics-filters-card"
+        >
           <div class="analytics-window-pills" role="group" aria-label="Time window">
             <button
               :for={win <- @windows}
               id={"analytics-window-#{win}"}
               type="button"
-              class={["analytics-pill", @filters.window == win && "is-active"]}
+              class={[
+                "btn btn-xs rounded-full analytics-pill",
+                if(@filters.window == win, do: "btn-primary is-active", else: "btn-soft")
+              ]}
               phx-click="set_window"
               phx-value-window={win}
             >
@@ -371,7 +377,7 @@ defmodule Extensions.Analytics.Live do
           <form id="analytics-filter-form" class="analytics-filter-form" phx-change="filter_change">
             <label class="analytics-filter-field">
               <span>Source</span>
-              <select name="source" class="analytics-select">
+              <select name="source" class="select select-sm analytics-select">
                 <option :for={{val, label} <- @sources} value={val} selected={@filters.source == val}>
                   {label}
                 </option>
@@ -380,7 +386,7 @@ defmodule Extensions.Analytics.Live do
 
             <label class="analytics-filter-field">
               <span>Hierarchy</span>
-              <select name="subsessions" class="analytics-select">
+              <select name="subsessions" class="select select-sm analytics-select">
                 <option
                   :for={{val, label} <- @subsession_modes}
                   value={val}
@@ -393,7 +399,7 @@ defmodule Extensions.Analytics.Live do
 
             <label class="analytics-filter-field">
               <span>Provider</span>
-              <select name="provider" class="analytics-select">
+              <select name="provider" class="select select-sm analytics-select">
                 <option value="all" selected={is_nil(@filters.provider)}>All providers</option>
                 <option
                   :for={p <- @query_result.filter_options.providers}
@@ -407,7 +413,7 @@ defmodule Extensions.Analytics.Live do
 
             <label class="analytics-filter-field">
               <span>Model</span>
-              <select name="model" class="analytics-select">
+              <select name="model" class="select select-sm analytics-select">
                 <option value="all" selected={is_nil(@filters.model)}>All models</option>
                 <option
                   :for={m <- @query_result.filter_options.models}
@@ -421,7 +427,7 @@ defmodule Extensions.Analytics.Live do
 
             <label class="analytics-filter-field">
               <span>Workspace</span>
-              <select name="cwd" class="analytics-select">
+              <select name="cwd" class="select select-sm analytics-select">
                 <option value="all" selected={is_nil(@filters.cwd)}>All workspaces</option>
                 <option
                   :for={w <- @query_result.filter_options.workspaces}
@@ -435,7 +441,7 @@ defmodule Extensions.Analytics.Live do
 
             <label class="analytics-filter-field">
               <span>Cache</span>
-              <select name="cache" class="analytics-select">
+              <select name="cache" class="select select-sm analytics-select">
                 <option :for={{val, label} <- @cache_modes} value={val} selected={@filters.cache == val}>
                   {label}
                 </option>
@@ -497,7 +503,7 @@ defmodule Extensions.Analytics.Live do
 
     ~H"""
     <section id="analytics-kpis" class="analytics-kpis">
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Sessions</div>
         <div class="analytics-kpi-value">{@kpis.session_count}</div>
         <div class="analytics-kpi-sub">
@@ -507,7 +513,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Turns &amp; Reliability</div>
         <div class="analytics-kpi-value">{@kpis.completed_turns} / {@kpis.turn_count}</div>
         <div class="analytics-kpi-sub">
@@ -517,7 +523,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Total Cost</div>
         <div class="analytics-kpi-value">{format_cost(@kpis.cost_usd)}</div>
         <div class="analytics-kpi-sub">
@@ -527,7 +533,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Prompt &amp; Cache</div>
         <div class="analytics-kpi-value">{format_pct(@kpis.cache_hit_pct)}</div>
         <div class="analytics-kpi-sub">
@@ -537,7 +543,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Response Speed</div>
         <div class="analytics-kpi-value">{format_seconds(@kpis.p50_turn_ms)} p50</div>
         <div class="analytics-kpi-sub">
@@ -546,7 +552,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-kpi">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
         <div class="analytics-kpi-label">Tool Calls</div>
         <div class="analytics-kpi-value">{@kpis.tool_calls}</div>
         <div class="analytics-kpi-sub">
@@ -557,7 +563,7 @@ defmodule Extensions.Analytics.Live do
     </section>
 
     <section class="analytics-charts-grid">
-      <div class="analytics-card analytics-chart-card">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
         <div class="analytics-card-header">
           <h3>Daily Spend &amp; Output Tokens</h3>
         </div>
@@ -571,7 +577,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-chart-card">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
         <div class="analytics-card-header">
           <h3>Model Speed &amp; Latency</h3>
           <span class="muted">Click bar to drill down</span>
@@ -587,7 +593,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-chart-card">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
         <div class="analytics-card-header">
           <h3>Context Band × Cache Hit Latency</h3>
         </div>
@@ -601,7 +607,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </div>
 
-      <div class="analytics-card analytics-chart-card">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
         <div class="analytics-card-header">
           <h3>Tool Volume &amp; Error Rate</h3>
           <span class="muted">Click bar to drill down</span>
@@ -618,7 +624,7 @@ defmodule Extensions.Analytics.Live do
       </div>
     </section>
 
-    <section class="analytics-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card">
       <div class="analytics-card-header">
         <h3>Sessions ({length(@query_result.sessions)})</h3>
         <div class="analytics-sort-bar">
@@ -626,7 +632,10 @@ defmodule Extensions.Analytics.Live do
           <button
             :for={{col, label} <- @sort_columns}
             type="button"
-            class={["analytics-sort-btn", @filters.sort_by == col && "is-active"]}
+            class={[
+              "btn btn-xs analytics-sort-btn",
+              if(@filters.sort_by == col, do: "btn-primary btn-soft is-active", else: "btn-ghost")
+            ]}
             phx-click="sort_sessions"
             phx-value-col={col}
           >
@@ -636,7 +645,7 @@ defmodule Extensions.Analytics.Live do
       </div>
 
       <div class="analytics-table-wrap">
-        <table id="analytics-sessions-table" class="analytics-table">
+        <table id="analytics-sessions-table" class="table table-sm analytics-table">
           <thead>
             <tr>
               <th>Session</th>
@@ -710,7 +719,7 @@ defmodule Extensions.Analytics.Live do
 
   defp render_models(assigns) do
     ~H"""
-    <section class="analytics-card analytics-chart-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
       <div class="analytics-card-header">
         <h3>Model Speed &amp; Latency</h3>
         <span class="muted">p50 (solid) vs p90 (shaded) in seconds</span>
@@ -726,13 +735,13 @@ defmodule Extensions.Analytics.Live do
       </div>
     </section>
 
-    <section class="analytics-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card">
       <div class="analytics-card-header">
         <h3>Models Breakdown ({length(@query_result.model_breakdown)})</h3>
         <span class="muted">Click a row to inspect thinking &amp; context-band drill-down</span>
       </div>
       <div class="analytics-table-wrap">
-        <table id="analytics-models-table" class="analytics-table">
+        <table id="analytics-models-table" class="table table-sm analytics-table">
           <thead>
             <tr>
               <th>Provider</th>
@@ -782,7 +791,7 @@ defmodule Extensions.Analytics.Live do
     <section
       :if={@focus_model && @query_result.focused_model_breakdown}
       id="analytics-focused-model"
-      class="analytics-card"
+      class="card bg-base-100 border border-base-300 analytics-card"
     >
       <div class="analytics-card-header">
         <h3>Focused Model Drill-Down: <span class="mono">{@focus_model}</span></h3>
@@ -799,7 +808,7 @@ defmodule Extensions.Analytics.Live do
       <div class="analytics-drill-grid">
         <div>
           <h4>By Thinking Level</h4>
-          <table class="analytics-table">
+          <table class="table table-sm analytics-table">
             <thead>
               <tr>
                 <th>Thinking</th>
@@ -825,7 +834,7 @@ defmodule Extensions.Analytics.Live do
 
         <div>
           <h4>By Context Band × Cache Hit</h4>
-          <table class="analytics-table">
+          <table class="table table-sm analytics-table">
             <thead>
               <tr>
                 <th>Band</th>
@@ -862,7 +871,7 @@ defmodule Extensions.Analytics.Live do
     assigns = assign(assigns, :focused_tool_row, focused)
 
     ~H"""
-    <section class="analytics-card analytics-chart-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
       <div class="analytics-card-header">
         <h3>Tool Volume &amp; Reliability</h3>
       </div>
@@ -877,13 +886,13 @@ defmodule Extensions.Analytics.Live do
       </div>
     </section>
 
-    <section class="analytics-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card">
       <div class="analytics-card-header">
         <h3>Tools Breakdown ({length(@query_result.tool_breakdown)})</h3>
         <span class="muted">Click a tool to inspect slowest &amp; failing sessions</span>
       </div>
       <div class="analytics-table-wrap">
-        <table id="analytics-tools-table" class="analytics-table">
+        <table id="analytics-tools-table" class="table table-sm analytics-table">
           <thead>
             <tr>
               <th>Tool</th>
@@ -920,7 +929,11 @@ defmodule Extensions.Analytics.Live do
       </div>
     </section>
 
-    <section :if={@focused_tool_row} id="analytics-focused-tool" class="analytics-card">
+    <section
+      :if={@focused_tool_row}
+      id="analytics-focused-tool"
+      class="card bg-base-100 border border-base-300 analytics-card"
+    >
       <div class="analytics-card-header">
         <h3>Focused Tool Drill-Down: <span class="mono">{@focused_tool_row.name}</span></h3>
         <button
@@ -936,7 +949,7 @@ defmodule Extensions.Analytics.Live do
       <div class="analytics-drill-grid">
         <div>
           <h4>Top Failing Sessions</h4>
-          <table class="analytics-table">
+          <table class="table table-sm analytics-table">
             <thead>
               <tr>
                 <th>Session</th>
@@ -968,7 +981,7 @@ defmodule Extensions.Analytics.Live do
 
         <div>
           <h4>Slowest Sessions</h4>
-          <table class="analytics-table">
+          <table class="table table-sm analytics-table">
             <thead>
               <tr>
                 <th>Session</th>
@@ -1007,13 +1020,13 @@ defmodule Extensions.Analytics.Live do
     assigns = assign(assigns, :focused_cwd, focused_cwd)
 
     ~H"""
-    <section class="analytics-card">
+    <section class="card bg-base-100 border border-base-300 analytics-card">
       <div class="analytics-card-header">
         <h3>Workspaces Breakdown ({length(@query_result.workspace_breakdown)})</h3>
         <span class="muted">Click a workspace to drill down or filter Overview</span>
       </div>
       <div class="analytics-table-wrap">
-        <table id="analytics-workspaces-table" class="analytics-table">
+        <table id="analytics-workspaces-table" class="table table-sm analytics-table">
           <thead>
             <tr>
               <th>Workspace cwd</th>
@@ -1071,7 +1084,11 @@ defmodule Extensions.Analytics.Live do
       </div>
     </section>
 
-    <section :if={@focused_cwd} id="analytics-focused-workspace" class="analytics-card">
+    <section
+      :if={@focused_cwd}
+      id="analytics-focused-workspace"
+      class="card bg-base-100 border border-base-300 analytics-card"
+    >
       <div class="analytics-card-header">
         <h3>Workspace Sessions: <span class="mono">{@focused_cwd}</span></h3>
         <.link patch={path_with_filters("/ext/analytics", @filters)} class="btn btn-sm">
@@ -1079,7 +1096,7 @@ defmodule Extensions.Analytics.Live do
         </.link>
       </div>
       <div class="analytics-table-wrap">
-        <table class="analytics-table">
+        <table class="table table-sm analytics-table">
           <thead>
             <tr>
               <th>Session</th>
@@ -1119,7 +1136,7 @@ defmodule Extensions.Analytics.Live do
 
   defp render_session_detail(assigns) do
     ~H"""
-    <section :if={@session_error} class="analytics-card">
+    <section :if={@session_error} class="card bg-base-100 border border-base-300 analytics-card">
       <h3>Session unavailable</h3>
       <p class="muted">Could not inspect session: {@session_error}</p>
       <.link patch={path_with_filters("/ext/analytics", @filters)} class="btn btn-sm">
@@ -1128,7 +1145,7 @@ defmodule Extensions.Analytics.Live do
     </section>
 
     <section :if={@session_detail} id="analytics-session-detail" class="analytics-detail-stack">
-      <div class="analytics-card analytics-detail-header">
+      <div class="card bg-base-100 border border-base-300 analytics-card analytics-detail-header">
         <div>
           <div class="analytics-detail-title">
             <h2>{@session_detail.session.title || @session_detail.session.session_id}</h2>
@@ -1159,7 +1176,7 @@ defmodule Extensions.Analytics.Live do
       </div>
 
       <section class="analytics-kpis">
-        <div class="analytics-card analytics-kpi">
+        <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
           <div class="analytics-kpi-label">Turns</div>
           <div class="analytics-kpi-value">{@session_detail.session.totals.turn_count}</div>
           <div class="analytics-kpi-sub">
@@ -1169,7 +1186,7 @@ defmodule Extensions.Analytics.Live do
           </div>
         </div>
 
-        <div class="analytics-card analytics-kpi">
+        <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
           <div class="analytics-kpi-label">Cost</div>
           <div class="analytics-kpi-value">{format_cost(@session_detail.session.totals.cost_usd)}</div>
           <div class="analytics-kpi-sub">
@@ -1178,7 +1195,7 @@ defmodule Extensions.Analytics.Live do
           </div>
         </div>
 
-        <div class="analytics-card analytics-kpi">
+        <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
           <div class="analytics-kpi-label">Tools</div>
           <div class="analytics-kpi-value">{@session_detail.session.totals.tool_calls}</div>
           <div class="analytics-kpi-sub">
@@ -1187,7 +1204,7 @@ defmodule Extensions.Analytics.Live do
           </div>
         </div>
 
-        <div class="analytics-card analytics-kpi">
+        <div class="card bg-base-100 border border-base-300 analytics-card analytics-kpi">
           <div class="analytics-kpi-label">Restarts</div>
           <div class="analytics-kpi-value">{@session_detail.session.totals.restarts}</div>
           <div class="analytics-kpi-sub">
@@ -1196,7 +1213,7 @@ defmodule Extensions.Analytics.Live do
         </div>
       </section>
 
-      <section class="analytics-card analytics-chart-card">
+      <section class="card bg-base-100 border border-base-300 analytics-card analytics-chart-card">
         <div class="analytics-card-header">
           <h3>Per-Turn Token &amp; Latency Waterfall</h3>
         </div>
@@ -1210,12 +1227,12 @@ defmodule Extensions.Analytics.Live do
         </div>
       </section>
 
-      <section class="analytics-card">
+      <section class="card bg-base-100 border border-base-300 analytics-card">
         <div class="analytics-card-header">
           <h3>Chronological Waterfall ({length(@session_detail.events)} events)</h3>
         </div>
         <div class="analytics-table-wrap">
-          <table id="analytics-waterfall-table" class="analytics-table">
+          <table id="analytics-waterfall-table" class="table table-sm analytics-table">
             <thead>
               <tr>
                 <th>#</th>

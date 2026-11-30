@@ -186,7 +186,7 @@ defmodule HWeb.InboxComponents do
       class="inbox-scope-controls"
       aria-label="Inbox filters"
     >
-      <select name="workspace" class="input mono" aria-label="Working directory">
+      <select name="workspace" class="select select-sm mono" aria-label="Working directory">
         <option value="" selected={is_nil(@filter.workspace)}>All directories</option>
         <%!-- Keep a bookmarked filter selected without offering archived-only directories. --%>
         <option
@@ -205,7 +205,7 @@ defmodule HWeb.InboxComponents do
           {label}
         </option>
       </select>
-      <select name="tag" class="input" aria-label="Session tag">
+      <select name="tag" class="select select-sm" aria-label="Session tag">
         <option value="" selected={is_nil(@filter.tag)}>All tags</option>
         <option :for={tag <- @options.tags} value={tag} selected={@filter.tag == tag}>{tag}</option>
       </select>
@@ -216,7 +216,7 @@ defmodule HWeb.InboxComponents do
         value={@filter.query}
         placeholder="Filter sessions or folders…"
         aria-label="Filter sessions or folders"
-        class="input"
+        class="input input-sm"
         autocomplete="off"
         phx-debounce="250"
       />

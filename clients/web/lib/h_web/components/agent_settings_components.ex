@@ -138,7 +138,7 @@ defmodule HWeb.AgentSettingsComponents do
       <select
         id={@provider_select_id}
         name="provider"
-        class="input"
+        class="select"
         disabled={@providers == [] and not @use_defaults}
       >
         <option :if={@use_defaults} value="" selected={@selected_provider in [nil, ""]}>
@@ -155,7 +155,7 @@ defmodule HWeb.AgentSettingsComponents do
       <select
         id={@model_select_id}
         name="model"
-        class="input"
+        class="select"
         disabled={@models_for_provider == [] and not @use_defaults}
       >
         <option :if={@use_defaults} value="" selected={@model in [nil, ""]}>
@@ -182,7 +182,7 @@ defmodule HWeb.AgentSettingsComponents do
     </label>
     <label class="field-group">
       <span class="field-label">Thinking</span>
-      <select id={@thinking_select_id} name="thinking" class="input">
+      <select id={@thinking_select_id} name="thinking" class="select">
         <option :if={@use_defaults} value="" selected={@thinking in [nil, ""]}>Use H default</option>
         <option :for={level <- @thinking_levels} value={level} selected={level == @thinking}>
           {thinking_label(level)}
@@ -237,12 +237,12 @@ defmodule HWeb.AgentSettingsComponents do
 
     ~H"""
     <form id={@provider_form_id} phx-change={@provider_event} class="field-group">
-      <label>
+      <label class="field-group">
         <span class="field-label">Provider</span>
         <select
           id={@provider_select_id}
           name="provider"
-          class="input"
+          class="select"
           disabled={@providers == [] and not @use_defaults}
         >
           <option :if={@use_defaults} value="" selected={@selected_provider in [nil, ""]}>
@@ -266,7 +266,7 @@ defmodule HWeb.AgentSettingsComponents do
         <select
           id={@model_select_id}
           name="model"
-          class="input"
+          class="select"
           disabled={@models_for_provider == [] and not @use_defaults}
         >
           <option :if={@use_defaults} value="" selected={@model in [nil, ""]}>
@@ -293,7 +293,7 @@ defmodule HWeb.AgentSettingsComponents do
       </label>
       <label class="field-group">
         <span class="field-label">Thinking</span>
-        <select id={@thinking_select_id} name="thinking" class="input">
+        <select id={@thinking_select_id} name="thinking" class="select">
           <option :if={@use_defaults} value="" selected={@thinking in [nil, ""]}>
             Use H default
           </option>
@@ -334,7 +334,11 @@ defmodule HWeb.AgentSettingsComponents do
           phx-click={@event}
           phx-value-allow_credits={to_string(not @allow_credits)}
         >
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          <span
+            class="toggle toggle-primary toggle-xs"
+            aria-checked={to_string(@allow_credits)}
+            aria-hidden="true"
+          ></span>
           <span class="switch-label">{if @allow_credits, do: "Allowed", else: "Disabled"}</span>
         </button>
       </div>
@@ -357,7 +361,7 @@ defmodule HWeb.AgentSettingsComponents do
       <textarea
         id={@id_prefix <> "-agents-text"}
         name="text"
-        class="input agent-settings-editor mono"
+        class="textarea agent-settings-editor mono"
         spellcheck="false"
       >{@agents[:text]}</textarea>
       <div class="agent-settings-save-row">

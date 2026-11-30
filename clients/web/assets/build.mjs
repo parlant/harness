@@ -1,13 +1,31 @@
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { copyFile, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+
+const assetsDir = fileURLToPath(new URL('.', import.meta.url));
+const tailwindBin = fileURLToPath(new URL('./node_modules/.bin/tailwindcss', import.meta.url));
+const cssIn = fileURLToPath(new URL('./css/app.css', import.meta.url));
+const cssOut = fileURLToPath(new URL('../priv/static/app.css', import.meta.url));
+
+function buildCss() {
+  execFileSync(tailwindBin, ['-i', cssIn, '-o', cssOut, '--minify'], {
+    cwd: assetsDir,
+    stdio: 'inherit',
+  });
+}
+
+if (process.argv.includes('--css-only')) {
+  buildCss();
+  process.exit(0);
+}
 
 const outdir = fileURLToPath(new URL('../priv/static/monaco', import.meta.url));
 const vs = fileURLToPath(new URL('./node_modules/monaco-editor/esm/vs/', import.meta.url));
 // esbuild doesn't remove old hashed chunks; don't serve or ship previous builds.
 await rm(outdir, {recursive: true, force: true});
 await build({
-  absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
+  absWorkingDir: assetsDir,
   entryPoints: {
     editor: vs + 'editor/editor.main.js',
     // The entry point installs the worker message handler; .start.js only exports a helper.
@@ -45,3 +63,5 @@ await build({
 });
 await copyFile(new URL('./node_modules/monaco-editor/LICENSE', import.meta.url), `${outdir}/LICENSE`);
 await copyFile(new URL('./node_modules/monaco-editor/ThirdPartyNotices.txt', import.meta.url), `${outdir}/ThirdPartyNotices.txt`);
+
+buildCss();

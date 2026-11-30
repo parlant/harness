@@ -217,7 +217,7 @@ defmodule HWeb.FilePane do
             <button type="button" class="btn btn-sm" data-review="select">Use selected text</button>
             <span class="mono muted" data-review-range></span>
             <textarea
-              class="input"
+              class="textarea"
               name="note"
               maxlength="8000"
               placeholder="Comment for this session…"

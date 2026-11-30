@@ -228,7 +228,7 @@ defmodule HWeb.ProviderEditLive do
                   Models (JSON object keyed by exact model ID)
                 </span>
                 <textarea
-                  class="input mono"
+                  class="textarea mono"
                   id="provider-models"
                   name={f[:models].name}
                   rows="14"

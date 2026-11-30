@@ -571,7 +571,7 @@ defmodule HWeb.AccountsLive do
                   <div class="api-key-form-grid">
                     <label class="field-group">
                       <span class="field-label">Provider</span>
-                      <select class="input" name="provider" required>
+                      <select class="select" name="provider" required>
                         <option
                           :for={profile <- @keys}
                           value={profile.provider}
