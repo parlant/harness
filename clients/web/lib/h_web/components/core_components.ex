@@ -20,7 +20,9 @@ defmodule HWeb.CoreComponents do
             phx-value-tag={tag}
             aria-label={"Remove tag #{tag}"}
             title={"Remove #{tag}"}
-          >×</button>
+          >
+            <.icon name={:x} class="icon-xs" />
+          </button>
         </span>
         <input
           id={@id <> "-input"}
@@ -30,10 +32,36 @@ defmodule HWeb.CoreComponents do
           placeholder="Add a tag…"
           autocomplete="off"
         />
-        <button type="submit" class="bar-button tag-add" aria-label="Add tag" title="Add tag">+</button>
+        <button type="submit" class="bar-button tag-add" aria-label="Add tag" title="Add tag">
+          <.icon name={:plus} class="icon-sm" />
+        </button>
       </div>
       <small :if={@error} role="alert" class="tag-error">{@error}</small>
     </form>
+    """
+  end
+
+  attr(:name, :atom, required: true)
+  attr(:class, :any, default: nil)
+  attr(:rest, :global, include: ~w(aria-hidden aria-label role stroke-width))
+
+  def icon(assigns) do
+    rest =
+      assigns.rest
+      |> Map.put_new(:"aria-hidden", "true")
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Map.new()
+
+    class =
+      ["h-icon", assigns.class]
+      |> List.flatten()
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.join(" ")
+
+    assigns = assign(assigns, rest: rest, class: class)
+
+    ~H"""
+    <Lucideicons.render! name={@name} class={@class} {@rest} />
     """
   end
 

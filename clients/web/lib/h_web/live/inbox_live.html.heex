@@ -27,7 +27,7 @@
         aria-label="Inbox filters"
         title="Inbox filters"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+        <.icon name={:list_filter} />
         <span
           :if={Map.drop(InboxFilter.params(@inbox_filter), [:filter, :subsessions]) != %{}}
           class="filter-dot"

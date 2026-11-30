@@ -212,15 +212,25 @@ defmodule HWeb.SessionLiveTest do
            )
 
     assert has_element?(view, "aside#session-details[hidden] #session-tags-form")
-    assert has_element?(view, "#session-tags-form + #session-agent h3", "Agent")
+    assert has_element?(view, "aside#session-details header + #session-agent")
+    refute has_element?(view, "#session-agent h3")
 
     assert has_element?(
              view,
              ~s(#session-agent button[data-open-panel="agent-options"][aria-controls="agent-options"][aria-label="Change agent settings"] svg)
            )
 
+    assert has_element?(view, "#session-agent .session-agent-summary .session-agent-provider")
     assert has_element?(view, "#session-agent .session-agent-summary strong")
-    assert has_element?(view, "#session-agent .session-agent-summary small", "reasoning")
+    assert has_element?(view, "#session-agent .session-agent-summary .session-agent-effort")
+
+    assert has_element?(
+             view,
+             ~s(aside#session-details header a#sidebar-settings-link[href="/settings"])
+           )
+
+    assert has_element?(view, ~s(#app-menu a[href="/settings"]), "Settings")
+    refute has_element?(view, ~s(#app-menu a[href="/settings/providers"]))
     refute has_element?(view, ".app-bar .inbox-caret")
     refute has_element?(view, ".app-bar > a")
     refute has_element?(view, ".app-bar select")
@@ -1205,23 +1215,33 @@ defmodule HWeb.SessionLiveTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, html} = live(conn, "/sessions/#{sid}")
 
-    # Global navigation loading bar exists in root layout
+    # Global navigation loading bar exists in root layout without the top-right pill
     assert html =~ ~s(id="app-loading-bar")
+    refute html =~ ~s(app-loading-pill)
 
     # Even though the 50-entry window contains only tool calls, running context auto-appears in the full-width pane and sidebar with the last user ask
-    assert has_element?(view, "#running-context-pane", "Refactor the storage engine safely")
-    assert has_element?(view, "#running-context-pane", "30 tool steps since last message")
+    assert has_element?(
+             view,
+             "#running-context-pane:not([hidden])",
+             "Refactor the storage engine safely"
+           )
+
+    assert has_element?(
+             view,
+             "#running-context-pane:not([hidden])",
+             "30 tool steps since last message"
+           )
+
     assert has_element?(view, "#sidebar-running-context", "Refactor the storage engine safely")
     assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="true"]))
 
-    # Clicking the session title toggles (hides and re-shows) the running context pane
-    view |> element("#app-bar-title-toggle") |> render_click()
-    refute has_element?(view, "#running-context-pane")
-    assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="false"]))
+    # Clicking the session title toggles the running context pane client-side without a server roundtrip
+    assert has_element?(
+             view,
+             ~s(#app-bar-title-toggle[phx-click*="running-context-pane"][phx-click*="toggle_attr"])
+           )
 
-    view |> element("#app-bar-title-toggle") |> render_click()
-    assert has_element?(view, "#running-context-pane", "Refactor the storage engine safely")
-    assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="true"]))
+    assert has_element?(view, ~s(#running-context-pane[phx-mounted*="hidden"]))
   end
 
   test "sidebar Subsessions toggle excludes subsessions of archived sessions and includes worktree children of visible sessions",

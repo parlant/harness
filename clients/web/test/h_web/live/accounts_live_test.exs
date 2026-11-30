@@ -508,5 +508,37 @@ defmodule HWeb.AccountsLiveTest do
     view |> element("#accounts-tab-keys") |> render_click()
     assert has_element?(view, ~s(#accounts-tab-keys[aria-selected="true"]))
     assert has_element?(view, "#save-api-key")
+
+    view |> element("#accounts-tab-providers") |> render_click()
+    assert has_element?(view, ~s(#accounts-tab-providers[aria-selected="true"]))
+    assert has_element?(view, "#provider-settings")
+  end
+
+  test "/settings unified screen opens Settings with Providers integrated and no standalone Providers nav link",
+       ctx do
+    accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: ["work"]})
+
+    Application.put_env(
+      :harness_web,
+      :daemon_opts,
+      Keyword.put(ctx.daemon_opts, :accounts, accounts)
+    )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _html} = live(conn, "/settings")
+
+    assert has_element?(view, ".app-bar h1", "Settings")
+    assert has_element?(view, ~s(#app-menu a[href="/settings"][aria-current="page"]), "Settings")
+    refute has_element?(view, ~s(#app-menu a[href="/settings/providers"]))
+    assert has_element?(view, "#accounts-tab-catalogue")
+    assert has_element?(view, "#accounts-tab-keys")
+    assert has_element?(view, "#accounts-tab-codex")
+    assert has_element?(view, "#accounts-tab-providers")
+
+    # Navigating directly to /settings/providers opens the Providers tab inside Settings
+    {:ok, providers_view, _html} = live(conn, "/settings/providers")
+    assert has_element?(providers_view, ".app-bar h1", "Settings")
+    assert has_element?(providers_view, ~s(#accounts-tab-providers[aria-selected="true"]))
+    assert has_element?(providers_view, "#accounts-pane-providers:not([hidden])")
   end
 end

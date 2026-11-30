@@ -236,16 +236,18 @@ defmodule HWeb.ExtensionLiveTest do
            )
 
     top_pos = pos_in(html, "ext-sidebar-panel-top")
+    agent_pos = pos_in(html, "id=\"session-agent\"")
+    after_agent_pos = pos_in(html, "ext-sidebar-panel-after-agent")
     meta_pos = pos_in(html, "hdr-harness")
     tags_pos = pos_in(html, "session-tags")
-    after_agent_pos = pos_in(html, "ext-sidebar-panel-after-agent")
     before_conv_pos = pos_in(html, "ext-sidebar-panel-before-conv")
     branches_pos = pos_in(html, "branches-list")
 
-    assert top_pos < meta_pos
+    assert top_pos < agent_pos
+    assert agent_pos < after_agent_pos
+    assert after_agent_pos < meta_pos
     assert meta_pos < tags_pos
-    assert tags_pos < after_agent_pos
-    assert after_agent_pos < before_conv_pos
+    assert tags_pos < before_conv_pos
     assert before_conv_pos < branches_pos
   end
 

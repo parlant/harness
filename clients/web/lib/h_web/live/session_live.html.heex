@@ -10,7 +10,7 @@
     title={session_title(@session, @session_id)}
     section={:session}
     inbox_path={InboxFilter.inbox_path(@inbox_filter)}
-    title_click={if context_md, do: "toggle_running_context"}
+    title_click={if context_md, do: toggle_running_context_js()}
     title_expanded={if context_md, do: show_context_pane?}
     title_controls={if context_md, do: "running-context-pane"}
     title_hint={
@@ -45,11 +45,7 @@
         aria-label="Session actions"
         title="Session actions"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1" /><circle
-          cx="12"
-          cy="12"
-          r="1"
-        /><circle cx="19" cy="12" r="1" /></svg>
+        <.icon name={:ellipsis} />
       </button>
       <button
         id="session-details-button"
@@ -62,13 +58,7 @@
         title="Session sidebar"
         hidden={not is_nil(@review_file)}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect
-          x="3"
-          y="5"
-          width="18"
-          height="14"
-          rx="2"
-        /><path d="M15 5v14" /></svg>
+        <.icon name={:panel_right} />
       </button>
     </:actions>
   </Layouts.app_bar>
@@ -130,10 +120,12 @@
 
   <main id="session-main" aria-label="Conversation" class="session-main">
     <section
-      :if={context_md && show_context_pane?}
+      :if={context_md}
       id="running-context-pane"
       class="running-context-pane"
       aria-label="Running context"
+      hidden={!show_context_pane?}
+      phx-mounted={JS.ignore_attributes(["hidden"])}
     >
       <div class="running-context-pane-inner markdown running-context-body">
         {Markdown.render(context_md, @session_id)}
@@ -515,9 +507,7 @@
           >Draft</span>
           <span class="reply-toggle-end">
             <span class="reply-close-label">Hide reply</span>
-            <svg class="reply-chevron" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
+            <.icon name={:chevron_down} class="reply-chevron" />
           </span>
         </summary>
         <form
@@ -605,9 +595,7 @@
 
           <div class="composer-actions">
             <label class="bar-button composer-attach" title="Attach files">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-              </svg>
+              <.icon name={:paperclip} />
               <.live_file_input
                 upload={@uploads.attachment}
                 class="composer-file-input"
@@ -626,9 +614,7 @@
             >
               <span class="composer-profile-name">{profile.model_label}</span>
               <span class="composer-profile-effort muted" aria-hidden="true">· {profile.thinking_label}</span>
-              <svg class="composer-profile-caret" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
+              <.icon name={:chevron_down} class="composer-profile-caret" />
             </button>
             <div class="composer-send-actions" role="group" aria-label="Message actions">
               <button
@@ -686,7 +672,9 @@
           replace
           aria-label="Close file review"
           title="Close file review"
-        >×</.link>
+        >
+          <.icon name={:x} />
+        </.link>
       </div>
     </header>
     <.live_component
@@ -708,13 +696,26 @@
   >
     <header class="app-panel-header">
       <h2 id="session-details-title">Session details</h2>
-      <button
-        type="button"
-        class="bar-button"
-        data-session-sidebar-toggle
-        aria-label="Close session sidebar"
-        title="Close"
-      >×</button>
+      <div class="sidebar-header-actions">
+        <.link
+          id="sidebar-settings-link"
+          navigate={~p"/settings"}
+          class="bar-button"
+          aria-label="Settings"
+          title="Settings"
+        >
+          <.icon name={:settings} />
+        </.link>
+        <button
+          type="button"
+          class="bar-button"
+          data-session-sidebar-toggle
+          aria-label="Close session sidebar"
+          title="Close"
+        >
+          <.icon name={:x} />
+        </button>
+      </div>
     </header>
     <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
       {@error_banner}
@@ -790,32 +791,32 @@
           <section
             :if={profile}
             id="session-agent"
-            class="sidebar-section"
-            aria-labelledby="session-agent-title"
+            class="sidebar-section session-agent-bar"
+            aria-label="Agent"
           >
-            <div class="sidebar-section-head">
-              <h3 id="session-agent-title" class="section-title">Agent</h3>
-              <button
-                id="session-agent-settings"
-                type="button"
-                class="bar-button"
-                aria-label="Change agent settings"
-                title="Change agent settings"
-                aria-haspopup="dialog"
-                aria-controls="agent-options"
-                phx-click="open_agent_settings"
-                data-open-panel="agent-options"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m9.5 3-.5 2-2 1.2-2-.6-2.5 4.3L3.5 11v2L2 14.1l2.5 4.3 2-.6L9 19l.5 2h5l.5-2 2.5-1.2 2 .6 2.5-4.3L20.5 13v-2L22 9.9l-2.5-4.3-2 .6L15 5l-.5-2Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-              </button>
-            </div>
-            <div class="session-agent-summary">
-              <strong>{profile.model_label}</strong>
-              <small class="muted">{profile.provider_label} · {profile.thinking_label} reasoning</small>
-            </div>
+            <span
+              class="session-agent-summary"
+              title={"#{profile.provider_label} · #{profile.model_label} · #{profile.thinking}"}
+            >
+              <span class="session-agent-provider muted">{profile.provider_label}</span>
+              <span class="muted" aria-hidden="true">·</span>
+              <strong class="session-agent-model">{profile.model_label}</strong>
+              <span class="muted" aria-hidden="true">·</span>
+              <span class="session-agent-effort muted">{profile.thinking}</span>
+            </span>
+            <button
+              id="session-agent-settings"
+              type="button"
+              class="bar-button"
+              aria-label="Change agent settings"
+              title="Change agent settings"
+              aria-haspopup="dialog"
+              aria-controls="agent-options"
+              phx-click="open_agent_settings"
+              data-open-panel="agent-options"
+            >
+              <.icon name={:settings} />
+            </button>
           </section>
         <% %{kind: :builtin, id: "session-conversations"} -> %>
           <div class="sidebar-section sidebar-divider">
@@ -1035,7 +1036,7 @@
       />
     </:agents>
     <:actions>
-      <.link id="provider-settings-link" navigate={~p"/settings/providers"}>Manage providers</.link>
+      <.link id="provider-settings-link" navigate={~p"/settings/providers"}>Manage settings</.link>
       <button type="button" class="btn" data-close-panel>Done</button>
     </:actions>
   </AgentSettingsComponents.dialog>

@@ -367,6 +367,11 @@ body {
 }
 .bar-button:hover, .bar-button[aria-expanded="true"] { background: var(--surface-2); }
 :is(.bar-button, .composer-attach) svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.h-icon { display: block; flex-shrink: 0; }
+.icon-sm { width: 16px; height: 16px; }
+.icon-xs { width: 13px; height: 13px; }
+.icon-stop-fill { fill: currentColor; stroke: currentColor; }
+.sidebar-header-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 :where(button, a, summary, input, textarea, select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .app-menu {
@@ -720,7 +725,23 @@ body {
   gap: 8px;
 }
 
-.session-agent-summary { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.session-agent-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.session-agent-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.session-agent-bar > .bar-button { flex: none; }
 
 .session-detail-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .session-meta-lines {
@@ -1100,17 +1121,14 @@ summary.activity-caption:hover { background: var(--surface-2); }
   flex: none;
   width: 14px;
   height: 14px;
+  color: var(--accent);
   transform-origin: center;
   animation: activity-spin 0.8s linear infinite;
 }
-.activity-spinner circle { stroke: var(--border); }
-.activity-spinner path { stroke: var(--accent); }
 
 @keyframes activity-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .activity-spinner { animation: none; }
-  .activity-spinner circle { stroke: var(--accent); stroke-dasharray: 1 3; }
-  .activity-spinner path { display: none; }
+  .activity-spinner { animation: none; opacity: 0.75; }
 }
 
 .tool-inspection { min-width: 0; }
@@ -3013,45 +3031,52 @@ html.inspect-picking * { cursor: crosshair !important; }
   inset: 0 0 auto 0;
   z-index: 9999;
   pointer-events: none;
+  height: 3px;
+  overflow: hidden;
 }
 .app-loading-bar[hidden] { display: none !important; }
 .app-loading-bar-track {
-  height: 3px;
+  height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, transparent 0%, var(--accent) 45%, transparent 100%);
-  background-size: 40% 100%;
-  animation: app-loading-slide 0.9s ease-in-out infinite;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 18%,
+    var(--accent) 50%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 82%,
+    transparent 100%
+  );
+  transform-origin: center;
+  animation: app-loading-breathe 2.4s ease-in-out infinite;
 }
 .app-loading-bar[data-loading="done"] .app-loading-bar-track {
-  width: 100%;
+  transform: scaleX(1);
+  opacity: 0;
   background: var(--accent);
   animation: none;
-}
-.app-loading-pill {
-  position: fixed;
-  top: 10px;
-  right: 14px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+  transition: opacity 160ms ease-out;
 }
 html[data-nav-loading="true"] body { cursor: progress; }
-@keyframes app-loading-slide {
-  0% { background-position: -40% 0; }
-  100% { background-position: 140% 0; }
+@keyframes app-loading-breathe {
+  0%, 100% { transform: scaleX(0.18); opacity: 0.45; }
+  50% { transform: scaleX(1); opacity: 0.95; }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-loading-bar-track {
     animation: none;
     background: var(--accent);
-    opacity: 0.75;
+    opacity: 0.7;
   }
 }
+
+.settings-providers-pane { display: grid; gap: 18px; }
+.settings-subsection {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.settings-subsection h3 { margin: 0; font-size: 15px; }
 
 /* Conversation running context pane & sidebar section */
 .running-context-pane {

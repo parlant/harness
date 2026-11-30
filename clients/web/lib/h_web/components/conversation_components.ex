@@ -26,9 +26,7 @@ defmodule HWeb.ConversationComponents do
       aria-label="Stop current run"
       title="Stop current run"
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="3" y="3" width="10" height="10" rx="1" fill="currentColor" />
-      </svg>
+      <.icon name={:square} class="icon-stop-fill" />
     </button>
     """
   end
@@ -81,15 +79,11 @@ defmodule HWeb.ConversationComponents do
     ~H"""
     <footer class="entry-toolbar">
       <span :if={@status == :aborted} class="entry-status is-warn">
-        <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6 18 18 6M6 6l12 12" />
-        </svg>
+        <.icon name={:x} class="toolbar-icon" />
         <span>Aborted</span>
       </span>
       <span :if={@status == :failed} class="entry-status is-danger">
-        <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-        </svg>
+        <.icon name={:triangle_alert} class="toolbar-icon" />
         <span>Failed</span>
       </span>
 
@@ -102,13 +96,8 @@ defmodule HWeb.ConversationComponents do
         aria-label={@copy_label}
         title="Copy"
       >
-        <svg class="toolbar-icon icon-copy" viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="8" y="8" width="12" height="12" rx="2" />
-          <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
-        </svg>
-        <svg class="toolbar-icon icon-check" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m5 13 4 4L19 7" />
-        </svg>
+        <.icon name={:copy} class="toolbar-icon icon-copy" />
+        <.icon name={:check} class="toolbar-icon icon-check" />
         <span class="copy-feedback" aria-live="polite">Copied</span>
       </button>
 
@@ -121,9 +110,7 @@ defmodule HWeb.ConversationComponents do
         aria-label={"Edit prompt at step ##{@entry_id}"}
         title="Edit on a new branch"
       >
-        <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m15 5 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
-        </svg>
+        <.icon name={:pencil} class="toolbar-icon" />
         <span>Edit</span>
       </button>
       <button
@@ -135,12 +122,7 @@ defmodule HWeb.ConversationComponents do
         aria-label={"Fork from step ##{@entry_id}"}
         title="Branch from here"
       >
-        <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="6" cy="6" r="2.5" />
-          <circle cx="18" cy="6" r="2.5" />
-          <circle cx="6" cy="18" r="2.5" />
-          <path d="M6 8.5v7M18 8.5a6 6 0 0 1-6 6H6" />
-        </svg>
+        <.icon name={:git_branch} class="toolbar-icon" />
         <span>Fork</span>
       </button>
       <.link
@@ -230,9 +212,7 @@ defmodule HWeb.ConversationComponents do
         <summary class="activity-caption">
           <.activity_spinner status={@status} />
           {@label}
-          <svg class="activity-chevron toolbar-icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="m6 4 4 4-4 4" />
-          </svg>
+          <.icon name={:chevron_right} class="activity-chevron toolbar-icon" />
         </summary>
         <ol class="activity-tools" aria-label="Tool calls">
           <li :for={tool <- @tools}>
@@ -262,18 +242,14 @@ defmodule HWeb.ConversationComponents do
 
   defp activity_spinner(assigns) do
     ~H"""
-    <svg
+    <.icon
       :if={@status in [:working, :retrying]}
+      name={:loader_circle}
       class="activity-spinner"
-      viewBox="0 0 16 16"
       role="img"
+      aria-hidden={nil}
       aria-label={if @status == :retrying, do: "Retrying", else: "Working"}
-      fill="none"
-      stroke-width="2"
-    >
-      <circle cx="8" cy="8" r="6" />
-      <path d="M8 2a6 6 0 0 1 6 6" stroke-linecap="round" />
-    </svg>
+    />
     """
   end
 

@@ -6,6 +6,7 @@ defmodule HWeb.InboxComponents do
   """
 
   use Phoenix.Component
+  import HWeb.CoreComponents, only: [icon: 1]
 
   alias HWeb.{CatalogState, InboxFilter}
 
@@ -17,8 +18,8 @@ defmodule HWeb.InboxComponents do
     label =
       if assigns.direction == :previous, do: "Previous inbox session", else: "Next inbox session"
 
-    path = if assigns.direction == :previous, do: "m15 6-6 6 6 6", else: "m9 6 6 6-6 6"
-    assigns = assign(assigns, label: label, path: path)
+    icon_name = if assigns.direction == :previous, do: :chevron_left, else: :chevron_right
+    assigns = assign(assigns, label: label, icon_name: icon_name)
 
     ~H"""
     <.link
@@ -29,7 +30,7 @@ defmodule HWeb.InboxComponents do
       aria-label={@label}
       title={@label <> ": " <> (@neighbor.title || @neighbor.session_id)}
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={@path} /></svg>
+      <.icon name={@icon_name} />
     </.link>
     <button
       :if={!@neighbor}
@@ -38,7 +39,7 @@ defmodule HWeb.InboxComponents do
       aria-label={@label}
       disabled
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={@path} /></svg>
+      <.icon name={@icon_name} />
     </button>
     """
   end
@@ -523,11 +524,7 @@ defmodule HWeb.InboxComponents do
           aria-label={"Session actions for #{@session.session_id}"}
           title="Session actions"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="5" cy="12" r="1.5" />
-            <circle cx="12" cy="12" r="1.5" />
-            <circle cx="19" cy="12" r="1.5" />
-          </svg>
+          <.icon name={:ellipsis} />
         </button>
 
         <div

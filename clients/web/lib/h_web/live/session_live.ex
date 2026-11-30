@@ -1108,11 +1108,11 @@ defmodule HWeb.SessionLive do
 
   defp ordered_sidebar_items do
     builtins = [
+      %{id: "session-agent", kind: :builtin},
       %{id: "session-meta", kind: :builtin},
       %{id: "session-context", kind: :builtin},
       %{id: "session-lineage", kind: :builtin},
       %{id: "session-tags", kind: :builtin},
-      %{id: "session-agent", kind: :builtin},
       %{id: "session-conversations", kind: :builtin},
       %{id: "session-inbox-switcher", kind: :builtin}
     ]
@@ -2679,6 +2679,11 @@ defmodule HWeb.SessionLive do
        do: md
 
   defp running_context_markdown(_), do: nil
+
+  defp toggle_running_context_js do
+    JS.toggle_attribute({"hidden", ""}, to: "#running-context-pane")
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#app-bar-title-toggle")
+  end
 
   defp show_running_context_in_chat?(assigns) do
     case running_context_markdown(assigns) do

@@ -40,6 +40,7 @@ defmodule HWeb.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:jason, "~> 1.4"},
       {:earmark_parser, "~> 1.4.46"},
+      {:lucide_icons, "~> 2.4"},
       {:lazy_html, ">= 0.1.0", only: :test}
     ]
   end

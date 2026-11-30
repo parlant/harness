@@ -9,7 +9,7 @@ defmodule HWeb.Layouts do
   attr :title, :string, required: true
   attr :section, :any, required: true
   attr :inbox_path, :string, default: nil
-  attr :title_click, :string, default: nil
+  attr :title_click, :any, default: nil
   attr :title_expanded, :any, default: nil
   attr :title_controls, :string, default: nil
   attr :title_hint, :string, default: nil
@@ -30,7 +30,7 @@ defmodule HWeb.Layouts do
         aria-label="Main menu"
         title="Main menu"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        <.icon name={:menu} />
       </button>
       {render_slot(@leading)}
       <div class="app-bar-heading">
@@ -44,6 +44,7 @@ defmodule HWeb.Layouts do
             phx-click={@title_click}
             aria-expanded={if is_boolean(@title_expanded), do: to_string(@title_expanded)}
             aria-controls={@title_controls}
+            phx-mounted={JS.ignore_attributes(["aria-expanded"])}
           >
             <span class="app-bar-title-text">{@title}</span>
           </button>
@@ -56,8 +57,10 @@ defmodule HWeb.Layouts do
       <nav id="app-menu" class="app-menu" popover aria-label="Main navigation">
         <.link navigate={@inbox_path || ~p"/inbox"} aria-current={if @section == :inbox, do: "page"}>Inbox</.link>
         <.link navigate={~p"/workspaces"} aria-current={if @section == :workspaces, do: "page"}>Workspaces</.link>
-        <.link navigate={~p"/settings/providers"} aria-current={if @section == :providers, do: "page"}>Providers</.link>
-        <.link navigate={~p"/settings/accounts"} aria-current={if @section == :accounts, do: "page"}>Keys &amp; accounts</.link>
+        <.link
+          navigate={~p"/settings"}
+          aria-current={if @section in [:settings, :accounts, :providers], do: "page"}
+        >Settings</.link>
         <.link
           :for={item <- HWeb.Extensions.nav_items()}
           navigate={item.path}
@@ -97,7 +100,9 @@ defmodule HWeb.Layouts do
       <div class="app-panel-content">
         <header class="app-panel-header">
           <h2 id={@id <> "-title"} tabindex="-1" autofocus>{@title}</h2>
-          <button type="button" class="bar-button" data-close-panel aria-label="Close" title="Close">×</button>
+          <button type="button" class="bar-button" data-close-panel aria-label="Close" title="Close">
+            <.icon name={:x} />
+          </button>
         </header>
         {render_slot(@inner_block)}
       </div>
