@@ -652,6 +652,8 @@ body {
 .session-file-actions { display: flex; align-items: center; gap: 4px; }
 .session-file-pane > :last-child { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .session-sidebar .app-panel-header { flex: none; }
+.session-sidebar .app-panel-header .bar-button,
+.session-sidebar .session-agent-bar > .bar-button { margin-inline-end: -6px; }
 .session-sidebar .section-title { margin: 0; }
 .session-sidebar-error { display: none; }
 .sidebar-divider { border-top: 1px solid var(--border); padding-top: 12px; }
