@@ -1,4 +1,6 @@
 <% profile = profile(@session, @cwd_missing?, @model_groups, @provider_filter, @agent) %>
+<% context_md = running_context_markdown(assigns) %>
+<% show_context_pane? = show_running_context_in_chat?(assigns) %>
 <div
   id="session"
   class={["screen session-shell", @review_file && "has-file-review"]}
@@ -8,6 +10,17 @@
     title={session_title(@session, @session_id)}
     section={:session}
     inbox_path={InboxFilter.inbox_path(@inbox_filter)}
+    title_click={if context_md, do: "toggle_running_context"}
+    title_expanded={if context_md, do: show_context_pane?}
+    title_controls={if context_md, do: "running-context-pane"}
+    title_hint={
+      if context_md do
+        if(show_context_pane?,
+          do: "#{session_title(@session, @session_id)} — click to hide running context",
+          else: "#{session_title(@session, @session_id)} — click to show running context"
+        )
+      end
+    }
   >
     <:before_title :if={@inbox_neighbors}>
       <InboxComponents.inbox_caret
@@ -116,6 +129,16 @@
   </div>
 
   <main id="session-main" aria-label="Conversation" class="session-main">
+    <section
+      :if={context_md && show_context_pane?}
+      id="running-context-pane"
+      class="running-context-pane"
+      aria-label="Running context"
+    >
+      <div class="running-context-pane-inner markdown running-context-body">
+        {Markdown.render(context_md, @session_id)}
+      </div>
+    </section>
     <div
       id="transcript-scroll"
       class="transcript-scroll"
@@ -127,36 +150,6 @@
       phx-hook="FollowTranscript"
     >
       <div id="transcript-content" class="transcript-content">
-        <% context_md = running_context_markdown(assigns) %>
-        <% show_context_card? = show_running_context_in_chat?(assigns) %>
-        <div :if={context_md} id="running-context-bar" class="running-context-wrap">
-          <div :if={show_context_card?} id="running-context-card" class="running-context-card">
-            <div class="running-context-head">
-              <span class="section-title">Running context</span>
-              <button
-                id="hide-running-context-btn"
-                type="button"
-                class="btn btn-sm btn-ghost"
-                phx-click="toggle_running_context"
-              >
-                Hide context
-              </button>
-            </div>
-            <div class="markdown running-context-body">
-              {Markdown.render(context_md, @session_id)}
-            </div>
-          </div>
-          <div :if={!show_context_card? && @has_more} class="running-context-collapsed">
-            <button
-              id="show-running-context-btn"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              phx-click="toggle_running_context"
-            >
-              Show running context
-            </button>
-          </div>
-        </div>
         <div :if={@has_more} class="load-earlier-wrap">
           <button
             id="load-earlier-btn"

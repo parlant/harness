@@ -9,6 +9,10 @@ defmodule HWeb.Layouts do
   attr :title, :string, required: true
   attr :section, :any, required: true
   attr :inbox_path, :string, default: nil
+  attr :title_click, :string, default: nil
+  attr :title_expanded, :any, default: nil
+  attr :title_controls, :string, default: nil
+  attr :title_hint, :string, default: nil
   slot :leading
   slot :before_title
   slot :after_title
@@ -31,7 +35,20 @@ defmodule HWeb.Layouts do
       {render_slot(@leading)}
       <div class="app-bar-heading">
         {render_slot(@before_title)}
-        <h1 class="app-bar-title" title={@title}>{@title}</h1>
+        <h1 class="app-bar-title" title={@title_hint || @title}>
+          <button
+            :if={@title_click}
+            id="app-bar-title-toggle"
+            type="button"
+            class="app-bar-title-button"
+            phx-click={@title_click}
+            aria-expanded={if is_boolean(@title_expanded), do: to_string(@title_expanded)}
+            aria-controls={@title_controls}
+          >
+            <span class="app-bar-title-text">{@title}</span>
+          </button>
+          <span :if={!@title_click}>{@title}</span>
+        </h1>
         {render_slot(@after_title)}
       </div>
       <div :if={@actions != []} class="app-bar-actions">{render_slot(@actions)}</div>

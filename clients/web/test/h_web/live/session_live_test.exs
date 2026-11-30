@@ -1208,18 +1208,20 @@ defmodule HWeb.SessionLiveTest do
     # Global navigation loading bar exists in root layout
     assert html =~ ~s(id="app-loading-bar")
 
-    # Even though the 50-entry window contains only tool calls, running context auto-appears in chat and sidebar with the last user ask
-    assert has_element?(view, "#running-context-card", "Refactor the storage engine safely")
-    assert has_element?(view, "#running-context-card", "30 tool steps since last message")
+    # Even though the 50-entry window contains only tool calls, running context auto-appears in the full-width pane and sidebar with the last user ask
+    assert has_element?(view, "#running-context-pane", "Refactor the storage engine safely")
+    assert has_element?(view, "#running-context-pane", "30 tool steps since last message")
     assert has_element?(view, "#sidebar-running-context", "Refactor the storage engine safely")
+    assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="true"]))
 
-    # User can hide and re-show running context in the chat view
-    view |> element("#hide-running-context-btn") |> render_click()
-    refute has_element?(view, "#running-context-card")
-    assert has_element?(view, "#show-running-context-btn")
+    # Clicking the session title toggles (hides and re-shows) the running context pane
+    view |> element("#app-bar-title-toggle") |> render_click()
+    refute has_element?(view, "#running-context-pane")
+    assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="false"]))
 
-    view |> element("#show-running-context-btn") |> render_click()
-    assert has_element?(view, "#running-context-card", "Refactor the storage engine safely")
+    view |> element("#app-bar-title-toggle") |> render_click()
+    assert has_element?(view, "#running-context-pane", "Refactor the storage engine safely")
+    assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="true"]))
   end
 
   test "sidebar Subsessions toggle excludes subsessions of archived sessions and includes worktree children of visible sessions",
