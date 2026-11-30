@@ -1,38 +1,65 @@
-# Release `hiness` on Hex
+# Release H
 
-`hiness` is the core Elixir package. Its OTP application and configuration key remain `:harness`. The terminal and browser clients ship in the native bundles. The separate `h_setup` Mix archive installs those signed bundles.
+H releases have one source version and two delivery paths. Native releases bundle `hi`, `hi-import`, `hiweb`, the OTP daemon, and optional extensions. `hiness` is the core library on Hex; its OTP app and configuration key remain `:harness`. The separate `h_setup` Mix archive installs signed native bundles. Publishing `h_setup` on Hex is a separate decision from publishing the `.ez` assets.
 
-## Check the release candidate
+## Choose the version and scope
 
-Use Elixir 1.20, Erlang/OTP 29, and Hex 2.7 or newer. Run from the repository root:
+- Start at the last published tag reachable from the candidate (`git describe --tags --abbrev=0 HEAD`, then confirm it against the [release record](../websites/shared/data/releases.yml) and the forges). Review `git log --no-merges <base>..HEAD` and `git diff <base>..HEAD`, not just the most recent merge. Note API, CLI, storage, runtime and migration changes. Use [SemVer](https://semver.org/): a patch for compatible fixes, a minor for compatible new capability, and a major for incompatible public API changes after 1.0. While `0.x`, call out incompatibilities explicitly and use a minor, not a patch, for a planned breaking release. Review prerelease and stable update channels separately.
+- Set `VERSION` to the chosen version without `v`, and `TAG=v$VERSION`. Align `mix.exs`, `clients/web/mix.exs`, `installer/mix.exs`, the four [bundled extensions](../extensions/), and the `h-tui` and `hi-import` package versions in both `Cargo.toml` and `Cargo.lock` files. The tag-mode [Hex smoke](../scripts/ci/smoke-hex.exs) checks the three main Mix versions; it does not check Rust or extension versions. macOS bundle metadata and tarball names derive from the build manifest, not from separate website version strings. The sample extension and site tooling have their own versioning.
+- Prepare the release notes, evidence range, and publication copy. Keep the public `current_version`, downloads, and news unchanged until the artifacts exist and are verified. A source build version is not a published version. Keep a working install path to the previous release through the rollout. In particular, pin any old versioned filenames under `permalink/latest/downloads` to their previous tag's `/releases/<tag>/downloads/<file>` path before changing what `latest` resolves to, or coordinate that switch explicitly. The stable `h_setup.ez` alias is a separate case.
+
+## Repeatable pre-tag gate
+
+Run against the exact clean candidate to be tagged, with Elixir 1.20 / OTP 29 (see [CI](../.gitlab-ci.yml) for pinned images), Hex 2.7+, Rust/Cargo and a native linker for the source-built Scandir dependency, and the locked site dependencies. Use disposable checkouts, test stores and fake providers. Never run `deps.get` or compile native dependencies through shared dependency symlinks: use writable copies or install into private paths. On macOS use an agent-owned `MIX_BUILD_PATH` under `/private/tmp`. Keep deploy and signing credentials out of pre-tag checks.
 
 ```sh
+export VERSION=0.6.0 # set to the candidate version for each release
+export TAG="v$VERSION"
+git diff --check
+git status --short                      # must be clean (use a disposable checkout)
+git rev-parse HEAD                        # record the candidate SHA
+
+export MIX_ENV=test
 mix deps.get --check-locked
 mix format --check-formatted
 mix compile --warnings-as-errors
 mix test
-mix docs --warnings-as-errors
-mix hex.audit
-mix hex.publish --dry-run --yes
-elixir scripts/ci/smoke-hex.exs
+MIX_ENV=dev mix docs --warnings-as-errors
+MIX_ENV=dev mix hex.audit
+MIX_ENV=dev mix hex.publish --dry-run --yes
+CI_COMMIT_TAG="$TAG" elixir scripts/ci/smoke-hex.exs # exercises tag checks without creating a tag
+
+(cd clients/web && mix deps.get --check-locked && mix compile --warnings-as-errors && mix test)
+(cd installer && mix format --check-formatted && mix compile --warnings-as-errors && mix test &&
+  MIX_ENV=docs mix deps.get --check-locked && MIX_ENV=docs mix docs --warnings-as-errors &&
+  MIX_ENV=docs mix hex.publish --dry-run --yes)
+for client in clients/tui clients/import; do
+  cargo metadata --locked --no-deps --format-version 1 --manifest-path "$client/Cargo.toml"
+  cargo test --locked --manifest-path "$client/Cargo.toml"
+done
+
+python3 -B scripts/test-install-sh.py
+python3 -B scripts/test-generate-appcast.py
+diff -u scripts/install.sh websites/hiness.dev/install.sh
+for site in websites/hiness.dev websites/hiness.app; do
+  (cd "$site" && npm ci --prefer-offline --ignore-scripts --no-audit --fund=false &&
+    BUNDLE_FROZEN=true bundle install && make verify && make verify-prod)
+done
 ```
 
-Use `MIX_ENV=dev` for the HexDocs and publish commands. On macOS, set `MIX_BUILD_PATH` to a unique directory under `/private/tmp` when testing alongside an existing checkout build.
+Stop at failures; compare both Rust package versions reported by `cargo metadata` with `VERSION`. The Hex smoke builds the actual tarball, resolves its dependencies without the checkout lockfile, and boots the embedded daemon against a disposable store with no API listeners or model calls. Use `mix hex.build --unpack --output /path/to/new-directory` to inspect contents when packaging changes. For native changes, exercise `scripts/build-bundle.sh`, `scripts/smoke-bundle.py` and `scripts/package-release.sh` on each supported target in a disposable environment (CI has manual branch bundle jobs). For installer changes also run `scripts/smoke-install.py` on a built bundle. For a macOS release, check the [permissions and migration matrix](architecture/macos-permissions.md) on a disposable macOS user/system, including an upgrade from the previous signed build. An ad-hoc build is not a Gatekeeper or Sparkle upgrade test.
 
-The smoke test builds the Hex tarball, serves it from a disposable signed registry on loopback, and installs it into a fresh Mix project with `hex: :hiness` on the `:harness` dependency. It resolves and audits consumer dependencies without the source checkout's lockfile, then boots the embedded daemon against a disposable store without API listeners or model requests. To inspect the package contents, run `mix hex.build --unpack --output /path/to/new-directory`.
+Record the scope, chosen version/base, exact candidate SHA, checks with results, expected artifact set, and any blockers. Before approval, confirm `v*` tag protection, runner availability and protected GitLab settings without exposing keys. The tag pipeline builds Linux on both architectures; the Apple Silicon job needs `H_ENABLE_MACOS_RUNNER=1` on `h-macos-arm64` to run automatically. Confirm Developer ID and notarization credentials, `H_RELEASE_SIGNING_KEY` matching the published allowed signer and configured as a file-type variable or raw PEM, GitHub mirror setup and `GITHUB_RELEASE_TOKEN`, the Sparkle signing key matching the installed app's `SUPublicEDKey`, and publisher authorization (protected `HEX_API_KEY` for CI). Confirm the version/tag is unused on both forges and any intended Hex packages. The pipeline can publish without the optional macOS job or without production signatures; those paths do not meet a signed three-platform release gate.
 
-## Release status
+**Stop for explicit owner approval of the version, candidate SHA, artifact set, and publication plan before creating a tag or pushing either repository.** Pushing a version tag starts jobs that publish public native assets automatically. Pushing the protected default branch can deploy both H sites automatically. A passing local check is not approval. If the SHA or scope changes, repeat the gate and obtain approval for the new candidate.
 
-`hiness` 0.4.0 is prepared for [Hex](https://hex.pm/packages/hiness), with its [Elixir API reference on HexDocs](https://hiness.hexdocs.pm/). Signed `v0.4.0` native bundles and the `h_setup.ez` installer archive publish to [GitLab](https://gitlab.com/parlant-co/harness/-/releases) and [GitHub](https://github.com/parlant/harness/releases). `h_setup` is installed from the signed release assets rather than Hex.
+## After release approval
 
-## Publish a version interactively
+1. **Origin, then source mirror.** Land the approved candidate on the GitLab origin's default branch under the agreed rollout plan and verify its SHA and branch checks. Create an annotated `v<VERSION>` tag at that SHA and push only that tag to `origin` (`parlant-co/harness`), not every local tag. Verify the GitHub source mirror (`parlant/harness`) has the same commit and peeled tag; if mirroring needs operator action, sync only the approved refs. Source mirroring is separate from copying release assets. Do not tag a different SHA to work around mirror lag.
+2. **Watch the tag pipeline.** Require passing `test:elixir`, `test:hex`, `test:rust`, and `test:websites`, both Linux bundle jobs, the installer archive, and the macOS job when shipping macOS. The macOS job builds and smokes the tarball, then `build-macos-app.sh` signs the app and nested code, notarizes/staples `H.app` before packaging, and signs, notarizes and staples the DMG. Confirm production settings and the actual job results. [`release:publish`](../.gitlab-ci.yml) uses the bundle artifacts to generate and sign `SHA256SUMS` and `release-manifest.json`, verify them, and generate `appcast.xml` with an Ed25519-signed app ZIP enclosure. [`gitlab-release.sh`](../scripts/ci/gitlab-release.sh) uploads to GitLab's Generic Package Registry and creates release links, then mirrors release metadata and assets to GitHub if configured. A release page can appear before all assets are present; wait for the job and inspect both forges.
+3. **Verify native downloads before promoting the release.** Fetch the tag-specific links anonymously from both forges, following redirects and checking files rather than HTTP status alone. For a full release, expect `harness-v<VERSION>-{linux-x86_64,linux-arm64,darwin-arm64}.tar.gz`, `H-v<VERSION>-darwin-arm64.{dmg,app.zip}`, `h_setup.ez` and `h_setup-v<VERSION>.ez`, `SHA256SUMS`, `release-manifest.json`, their `.sig` files and `appcast.xml`. Run `env -u H_ALLOW_UNSIGNED scripts/verify-release.sh /path/to/downloads` from a trusted checkout with the tracked `packaging/keys/release-signers` (no local signer overrides). It verifies both signatures, file hashes and embedded tarball provenance. Compare the manifest tag, version, commit and target set with the approved release, then verify the DMG and extracted app with `codesign`, `xcrun stapler validate` and Gatekeeper in the macOS smoke environment. Check the live Sparkle feed URL (by default GitHub's `latest/download/appcast.xml`), enclosure URL, size and signature against the published ZIP and app key; test the upgrade from the previous signed app. Smoke a fresh install and update using isolated homes/stores. If any artifact, signature, feed or mirror check fails, stop promotion and investigate. Do not move or reuse a published SemVer tag to change the bits.
+4. **Publish Hex from the verified tag.** Confirm GitHub tag links resolve before publishing docs. Use the protected manual `release:hex` job or, from a clean tag checkout, confirm auth with `mix hex.user whoami` (authenticate with `mix hex.user auth` if needed), then run `MIX_ENV=dev mix deps.get --check-locked` and `MIX_ENV=dev mix hex.publish`. CI allows the core job after the Elixir and Hex smoke jobs without waiting for native publication; the release procedure waits for Step 3. If publishing `h_setup` to Hex was separately approved, use `release:hex-installer` (requires the native publish job and a nonempty `SHA256SUMS.sig`) or run `MIX_ENV=docs mix deps.get --check-locked` and `MIX_ENV=docs mix hex.publish` in `installer/` from the same tag. Run each publisher only once. Verify the exact version on [Hex](https://hex.pm/packages/hiness) and [HexDocs](https://hiness.hexdocs.pm/), check docs source links, and resolve `{:harness, "== <VERSION>", hex: :hiness}` in a clean consumer project. If only docs failed, retry `mix hex.publish docs` in the appropriate project/environment at the same tag.
+5. **Promote on both H sites.** After the artifact/link checks, update the [shared release record](../websites/shared/data/releases.yml), download examples, and any package quickstart version that now has a verified published counterpart. Use the actual publication date and only verified artifacts. Review tag-specific and `latest` URLs, run `make verify` and `make verify-prod` for both sites, obtain approval for the rendered pages and deploy via GitLab's protected default branch (Cloudflare Pages). Verify the live releases/install pages, downloads and redirects on both domains. Add the approved human release notes to the forge release descriptions after CI has written the stock descriptions. The appcast generator reads the tagged release record; when the candidate intentionally has no public record for that version, the appcast has a generic version/commit note and links to the live release notes. A later site deploy does not rewrite the tagged appcast.
+6. **Article, then social.** Approve the final rendered article, links, and media under the editorial site's contract before moving the draft to `_posts/`. The separate editorial checkout has its own GitLab/Cloudflare deploy. Check the actual live article, canonical URL, link targets, media and social preview before posting the separately approved LinkedIn and ElixirForum copy; use the confirmed URLs, not prospective ones. Record live links and verification results in the release handoff.
 
-1. Confirm the candidate's tag pipeline passed and the tag is available on the GitHub mirror so HexDocs source links resolve. Work from a clean checkout of the tag.
-2. Run `mix hex.user auth` and `mix hex.user whoami` to confirm you are authorized to publish the package. Run `MIX_ENV=dev mix deps.get --check-locked` and `MIX_ENV=dev mix hex.publish` from the root.
-3. Verify the new version on [Hex](https://hex.pm/packages/hiness) and [HexDocs](https://hiness.hexdocs.pm/), then run `mix deps.get` for `{:harness, "~> 0.4.0", hex: :hiness}` in a clean Mix project, updating the version requirement for later releases. If only the docs upload fails, retry with `MIX_ENV=dev mix hex.publish docs` from the same tag.
-
-To publish the separate `h_setup` installer on Hex, first verify the signed native assets are available. From `installer/` at the same tag, run `MIX_ENV=docs mix deps.get --check-locked` and `MIX_ENV=docs mix hex.publish`.
-
-## Publish later versions from GitLab
-
-Protect `v*` tags in GitLab before the next release, and configure a masked, protected `HEX_API_KEY` authorized to publish the package. Keep the core, installer, and client versions aligned with the tag. After the signed assets are public, update the [shared website release record](../websites/shared/data/releases.yml) and the download examples. The `release:hex` and `release:hex-installer` jobs are manual on protected version tags. Both wait for the Elixir tests and the Hex consumer smoke test. `release:hex` can run independently of the native release. `release:hex-installer` waits for native release publication and checks that a bundle signature was produced. Run only the job for the package that still needs publishing; leave the job unrun if that version was already published interactively.
+See the [0.6.0 preparation package](announcements/v0.6.0/README.md) for the candidate notes and editorial checklist. It does not authorize any of the publication steps above.
