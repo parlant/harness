@@ -10,6 +10,8 @@ defmodule HWeb.SessionLive do
 
   alias HWeb.{
     Activity,
+    AgentSettings,
+    AgentSettingsComponents,
     Backend,
     CatalogState,
     ComposerAttachment,
@@ -57,6 +59,8 @@ defmodule HWeb.SessionLive do
         tasks: [],
         model_groups: Backend.list_models() |> Enum.group_by(& &1.provider),
         provider_filter: nil,
+        agent_settings_tab: "agent",
+        agents_file: nil,
         thinking_levels: @thinking_levels,
         transcript: Transcript.new(session_id: session_id, conversation_id: cid),
         cursor_seq: nil,
@@ -124,6 +128,8 @@ defmodule HWeb.SessionLive do
            show_folder_subsessions?: false,
            tag_error: nil,
            provider_filter: nil,
+           agent_settings_tab: "agent",
+           agents_file: nil,
            cwd_missing?: false,
            show_fork_picker?: false,
            picker_error: nil,
@@ -727,6 +733,52 @@ defmodule HWeb.SessionLive do
     case Backend.execute_command(socket.assigns.session_id, envelope) do
       {:ok, _receipt} -> {:noreply, assign(socket, :error_banner, nil)}
       {:error, reason} -> {:noreply, assign(socket, :error_banner, format_error(reason))}
+    end
+  end
+
+  def handle_event("open_agent_settings", _params, socket) do
+    agents =
+      case socket.assigns.session do
+        %{status: "archived"} -> nil
+        %{env_id: env_id, cwd: cwd} -> AgentSettings.load_agents(env_id || "host", cwd)
+        _ -> nil
+      end
+
+    {:noreply,
+     socket
+     |> assign(agent_settings_tab: "agent", agents_file: agents)
+     |> push_event("open_panel", %{id: "agent-options"})}
+  end
+
+  def handle_event("select_agent_settings_tab", %{"tab" => tab}, socket)
+      when tab in ["agent", "policy", "budget", "agents"] do
+    if tab != "agents" || socket.assigns.agents_file do
+      {:noreply, assign(socket, :agent_settings_tab, tab)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("edit_agent_instructions", %{"text" => text}, socket) when is_binary(text) do
+    case socket.assigns.agents_file do
+      nil -> {:noreply, socket}
+      file -> {:noreply, assign(socket, :agents_file, %{file | text: text})}
+    end
+  end
+
+  def handle_event("save_agent_instructions", %{"text" => text}, socket) when is_binary(text) do
+    session = socket.assigns.session
+
+    case socket.assigns.agents_file && session && session.status != "archived" &&
+           AgentSettings.save_agents(
+             socket.assigns.agents_file,
+             session.env_id || "host",
+             session.cwd,
+             text
+           ) do
+      {:ok, file} -> {:noreply, assign(socket, :agents_file, file)}
+      {:error, file} -> {:noreply, assign(socket, :agents_file, file)}
+      _ -> {:noreply, socket}
     end
   end
 

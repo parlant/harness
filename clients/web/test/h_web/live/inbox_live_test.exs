@@ -471,10 +471,16 @@ defmodule HWeb.InboxLiveTest do
       conn = log_in_owner(conn, owner_token)
       {:ok, view, _html} = live(conn, "/inbox")
 
+      view
+      |> element(~s([data-workspace-root="#{repo_dir}"] button[phx-click="new_session"]))
+      |> render_click()
+
+      assert_push_event(view, "open_panel", %{id: "inbox-new-session"})
+
       {:error, {:live_redirect, %{to: to_path}}} =
         view
-        |> element(~s([data-workspace-root="#{repo_dir}"] button[phx-click="new_session"]))
-        |> render_click()
+        |> form("#inbox-start-session-form", %{})
+        |> render_submit()
 
       assert to_path =~ ~r"^/sessions/gamma-[0-9a-f]+\?from=inbox$"
       refute to_path =~ existing.session_id

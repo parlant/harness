@@ -50,6 +50,75 @@
     <button type="button" class="btn" data-close-panel>Done</button>
   </Layouts.panel>
 
+  <AgentSettingsComponents.dialog
+    :if={@new_session}
+    id="inbox-new-session"
+    title="New session"
+    active_tab={@new_session.tab}
+    tab_event="select_session_settings_tab"
+    agents_available={not is_nil(@new_session.agents)}
+  >
+    <:agent>
+      <p class="workspace-session-target">
+        <span class="field-label">Directory · {@new_session.env_id}</span>
+        <span id="inbox-new-session-directory" class="mono">{@new_session.cwd}</span>
+      </p>
+      <form
+        id="inbox-start-session-form"
+        phx-change="edit_session_draft"
+        phx-submit="start_session"
+        class="workspace-new-session-form"
+      >
+        <p :if={@new_session.error} class="flash-banner flash-error" role="alert">
+          {@new_session.error}
+        </p>
+        <label class="field-group">
+          <span class="field-label">Harness</span>
+          <select name="harness_id" class="input">
+            <option
+              :for={harness <- @harnesses}
+              value={harness["id"] || harness[:id]}
+              selected={(harness["id"] || harness[:id]) == @new_session.fields["harness_id"]}
+            >
+              {harness["name"] || harness[:name] || harness["id"] || harness[:id]}
+            </option>
+          </select>
+        </label>
+        <AgentSettingsComponents.agent_fields
+          id_prefix="inbox-new-session"
+          models={@models}
+          provider={@new_session.fields["provider"]}
+          model={@new_session.fields["model"]}
+          thinking={@new_session.fields["thinking"]}
+          use_defaults={true}
+          thinking_levels={HWeb.AgentSettings.thinking_levels()}
+        />
+        <label class="field-group">
+          <span class="field-label">Session ID (optional)</span>
+          <input
+            type="text"
+            name="session_id"
+            value={@new_session.fields["session_id"]}
+            placeholder="auto-generated"
+            class="input mono"
+          />
+        </label>
+        <div class="new-session-actions">
+          <button type="button" class="btn" data-close-panel>Cancel</button>
+          <button type="submit" class="btn btn-primary" phx-disable-with="Starting…">Start session</button>
+        </div>
+      </form>
+    </:agent>
+    <:agents :if={@new_session.agents}>
+      <AgentSettingsComponents.agents_editor
+        id_prefix="inbox-new-session"
+        agents={@new_session.agents}
+        change_event="edit_session_agents"
+        save_event="save_session_agents"
+      />
+    </:agents>
+  </AgentSettingsComponents.dialog>
+
   <main class="inbox-main" aria-label="Multi-session inbox">
     <div class="inbox-container">
       <div

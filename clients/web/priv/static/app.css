@@ -1296,6 +1296,13 @@ summary.activity-caption:hover { background: var(--surface-2); }
   padding: 10px 12px;
 }
 .agent-config-fields { display: grid; gap: 12px; }
+.agent-settings-dialog { display: grid; gap: 14px; }
+.agent-settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
+.agent-settings-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 8px 12px; cursor: pointer; }
+.agent-settings-tab.is-active { border-bottom-color: var(--accent); color: var(--text); }
+.agent-settings-pane { display: grid; gap: 12px; }
+.agent-settings-editor { width: 100%; min-height: min(45vh, 28rem); resize: vertical; line-height: 1.45; }
+.agent-settings-save-row { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 10px; }
 .agent-note { margin: 0; }
 .agent-panel-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .agent-panel-actions a { color: var(--accent); }

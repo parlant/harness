@@ -291,6 +291,35 @@ defmodule H.HTTP.Router do
     send_login(conn, result)
   end
 
+  get "/api/v1/workspaces/agents" do
+    conn = fetch_query_params(conn)
+    {daemon, daemon_opts} = daemon_config(conn)
+
+    with env_id when is_binary(env_id) <- conn.query_params["env_id"],
+         cwd when is_binary(cwd) <- conn.query_params["cwd"],
+         {:ok, file} <- apply(daemon, :read_workspace_agents, [env_id, cwd, daemon_opts]) do
+      send_json(conn, 200, file)
+    else
+      {:error, reason} -> send_review_error(conn, reason)
+      _ -> send_review_error(conn, :invalid_path)
+    end
+  end
+
+  post "/api/v1/workspaces/agents" do
+    {daemon, daemon_opts} = daemon_config(conn)
+
+    with %{"env_id" => env_id, "cwd" => cwd, "revision" => revision, "text" => text}
+         when is_binary(env_id) and is_binary(cwd) and is_binary(revision) and is_binary(text) <-
+           conn.body_params,
+         {:ok, next_revision} <-
+           apply(daemon, :save_workspace_agents, [env_id, cwd, revision, text, daemon_opts]) do
+      send_json(conn, 200, %{"revision" => next_revision})
+    else
+      {:error, reason} -> send_review_error(conn, reason)
+      _ -> send_review_error(conn, :invalid_edit)
+    end
+  end
+
   post "/api/v1/workspaces/review" do
     {daemon, daemon_opts} = daemon_config(conn)
 

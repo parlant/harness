@@ -4,7 +4,14 @@ defmodule HWeb.WorkspaceLive do
   """
   use HWeb, :live_view
 
-  alias HWeb.{Backend, CatalogState, InboxComponents, Layouts, SlashCommands}
+  alias HWeb.{
+    AgentSettingsComponents,
+    Backend,
+    CatalogState,
+    InboxComponents,
+    Layouts,
+    SlashCommands
+  }
 
   # Short initial budget during HTTP mount so fast local folders render on
   # first paint without ever blocking page load on a stalled mount or prompt.
@@ -197,16 +204,14 @@ defmodule HWeb.WorkspaceLive do
     env_id = params["env_id"] || socket.assigns.env_id
 
     if is_binary(cwd) and cwd != "" do
-      draft = %{
-        cwd: cwd,
-        env_id: env_id,
-        fields: %{
-          "harness_id" => first_harness_id(socket.assigns.harnesses),
-          "model" => first_model_id(socket.assigns.models),
-          "session_id" => ""
-        },
-        error: nil
-      }
+      draft =
+        env_id
+        |> HWeb.AgentSettings.new_session_draft(
+          cwd,
+          socket.assigns.harnesses,
+          socket.assigns.models
+        )
+        |> Map.put(:agents, HWeb.AgentSettings.load_agents(env_id, cwd))
 
       {:noreply,
        socket
@@ -219,19 +224,50 @@ defmodule HWeb.WorkspaceLive do
 
   def handle_event("edit_session_draft", params, %{assigns: %{new_session: draft}} = socket)
       when not is_nil(draft) do
-    {:noreply, assign(socket, :new_session, update_session_draft(draft, params))}
+    {:noreply,
+     assign(
+       socket,
+       :new_session,
+       HWeb.AgentSettings.update_draft(draft, params, socket.assigns.models)
+     )}
+  end
+
+  def handle_event("select_session_settings_tab", %{"tab" => tab}, socket)
+      when tab in ["agent", "agents"] do
+    draft = socket.assigns.new_session
+
+    if draft && (tab == "agent" || draft.agents) do
+      {:noreply, assign(socket, :new_session, %{draft | tab: tab})}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("edit_session_agents", %{"text" => text}, socket) when is_binary(text) do
+    draft = socket.assigns.new_session
+
+    if draft && draft.agents do
+      {:noreply, assign(socket, :new_session, %{draft | agents: %{draft.agents | text: text}})}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("save_session_agents", %{"text" => text}, socket) when is_binary(text) do
+    draft = socket.assigns.new_session
+
+    case draft && draft.agents &&
+           HWeb.AgentSettings.save_agents(draft.agents, draft.env_id, draft.cwd, text) do
+      {:ok, agents} -> {:noreply, assign(socket, :new_session, %{draft | agents: agents})}
+      {:error, agents} -> {:noreply, assign(socket, :new_session, %{draft | agents: agents})}
+      _ -> {:noreply, socket}
+    end
   end
 
   def handle_event("start_session", params, %{assigns: %{new_session: draft}} = socket)
       when not is_nil(draft) do
-    draft = update_session_draft(draft, params)
-    model = non_empty(draft.fields["model"])
-
-    create_params =
-      %{"env_id" => draft.env_id, "cwd" => draft.cwd}
-      |> maybe_put("harness_id", non_empty(draft.fields["harness_id"]))
-      |> maybe_put("session_id", non_empty(draft.fields["session_id"]))
-      |> maybe_put("agent", if(model, do: %{"model" => model}, else: nil))
+    draft = HWeb.AgentSettings.update_draft(draft, params, socket.assigns.models)
+    create_params = HWeb.AgentSettings.create_params(draft)
 
     case Backend.create_session(create_params) do
       {:ok, %{session: session}} ->
@@ -243,8 +279,14 @@ defmodule HWeb.WorkspaceLive do
     end
   end
 
-  def handle_event(event, _params, socket) when event in ["edit_session_draft", "start_session"],
-    do: {:noreply, socket}
+  def handle_event(event, _params, socket)
+      when event in [
+             "edit_session_draft",
+             "edit_session_agents",
+             "save_session_agents",
+             "start_session"
+           ],
+      do: {:noreply, socket}
 
   def handle_event(
         "toggle_attention",
@@ -320,11 +362,6 @@ defmodule HWeb.WorkspaceLive do
     else
       {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
     end
-  end
-
-  defp update_session_draft(draft, params) do
-    fields = Map.merge(draft.fields, Map.take(params, Map.keys(draft.fields)))
-    %{draft | fields: fields, error: nil}
   end
 
   defp load_sessions(socket) do
@@ -627,25 +664,6 @@ defmodule HWeb.WorkspaceLive do
   defp first_env_id([%{id: id} | _]), do: id
   defp first_env_id(_), do: "host"
 
-  defp first_harness_id(harnesses) when is_list(harnesses) do
-    cond do
-      Enum.any?(harnesses, &((&1["id"] || &1[:id]) == "coding")) ->
-        "coding"
-
-      match?([_ | _], harnesses) ->
-        first = hd(harnesses)
-        first["id"] || first[:id] || "coding"
-
-      true ->
-        "coding"
-    end
-  end
-
-  defp first_harness_id(_), do: "coding"
-
-  defp first_model_id([%{id: id} | _]), do: id
-  defp first_model_id(_), do: ""
-
   defp non_empty(val) when is_binary(val) do
     trimmed = String.trim(val)
     if trimmed == "", do: nil, else: trimmed
@@ -654,7 +672,7 @@ defmodule HWeb.WorkspaceLive do
   defp non_empty(_), do: nil
 
   defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, val), do: Map.put(map, key, val)
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp format_error({:bad_request, msg}), do: msg
   defp format_error({:conflict, msg}), do: msg

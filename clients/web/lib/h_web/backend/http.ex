@@ -418,6 +418,28 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def read_workspace_agents(env_id, cwd, opts \\ []) do
+    with {:ok, body} <-
+           request(
+             :get,
+             "/api/v1/workspaces/agents",
+             Keyword.put(opts, :params, %{"env_id" => env_id, "cwd" => cwd})
+           ) do
+      normalize_workspace_agents(body)
+    end
+  end
+
+  @impl HWeb.Backend
+  def save_workspace_agents(env_id, cwd, revision, text, opts \\ []) do
+    payload = %{"env_id" => env_id, "cwd" => cwd, "revision" => revision, "text" => text}
+
+    with {:ok, %{"revision" => next_revision}} <-
+           request(:post, "/api/v1/workspaces/agents", Keyword.put(opts, :json, payload)) do
+      {:ok, next_revision}
+    end
+  end
+
+  @impl HWeb.Backend
   def open_workspace_review(params, opts \\ []) do
     with {:ok, %{"session" => session, "seq" => seq}} <-
            request(:post, "/api/v1/workspaces/review", Keyword.put(opts, :json, params)) do
@@ -1288,6 +1310,12 @@ defmodule HWeb.Backend.HTTP do
     |> put_if_present(:untracked, e["untracked"])
     |> put_if_present(:status, e["status"])
   end
+
+  defp normalize_workspace_agents(%{"text" => text, "revision" => revision})
+       when is_binary(text) and is_binary(revision),
+       do: {:ok, %{text: text, revision: revision}}
+
+  defp normalize_workspace_agents(_), do: {:error, :invalid_response}
 
   defp normalize_review_file(%{"kind" => "text"} = body) do
     preview =

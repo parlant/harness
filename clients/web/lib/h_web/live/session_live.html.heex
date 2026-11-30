@@ -596,6 +596,7 @@
               class="bar-button composer-profile"
               aria-haspopup="dialog"
               aria-controls="agent-options"
+              phx-click="open_agent_settings"
               data-open-panel="agent-options"
               aria-label={"Agent settings: " <> profile.label}
               title={profile.label}
@@ -765,6 +766,7 @@
                 title="Change agent settings"
                 aria-haspopup="dialog"
                 aria-controls="agent-options"
+                phx-click="open_agent_settings"
                 data-open-panel="agent-options"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -845,160 +847,148 @@
     <p :if={!@tool_inspection}>Tool call details are no longer available.</p>
   </Layouts.panel>
 
-  <Layouts.panel :if={profile} id="agent-options" title="Agent settings">
-    <div class="agent-current">
-      <span class="section-title">Active in this conversation</span>
-      <strong>{profile.model_label}</strong>
-      <small class="muted">{profile.provider_label} · {profile.thinking_label} reasoning</small>
-    </div>
-    <form id="provider-filter-form" phx-change="select_provider" class="field-group">
-      <label class="field-label" for="provider-select">Browse providers</label>
-      <select id="provider-select" name="provider" class="input" disabled={@model_groups == %{}}>
-        <option :if={@model_groups == %{}}>No providers</option>
-        <option
-          :for={{id, models} <- Enum.sort(@model_groups)}
-          value={id}
-          selected={id == profile.provider}
-        >
-          {provider_label(id, models)}
-        </option>
-      </select>
-    </form>
-    <form
-      id="agent-config-form"
-      phx-change="configure"
-      phx-auto-recover="ignore"
-      class="agent-config-fields"
-    >
-      <label class="field-group">
-        <span class="field-label">Model</span>
-        <select id="model-select" name="model" class="input" disabled={profile.models == []}>
-          <option :if={!profile.current_visible?} value="" selected disabled>
-            Choose a model
-          </option>
-          <option
-            :for={model <- profile.models}
-            value={model.id}
-            selected={model.id == @agent["model"]}
-          >
-            {model.name || model.id}{if model[:unavailable_reason], do: " · unavailable"}
-          </option>
-        </select>
-      </label>
-      <label class="field-group">
-        <span class="field-label">Reasoning effort</span>
-        <select id="thinking-select" name="thinking" class="input">
-          <option
-            :for={level <- @thinking_levels}
-            value={level}
-            selected={level == profile.thinking}
-          >
-            {thinking_label(level)}
-          </option>
-        </select>
-        <small class="muted">Higher effort can take longer and use more tokens. Support varies by model.</small>
-      </label>
-    </form>
-    <p
-      :if={@agent["model"] && !profile.current_visible?}
-      id="active-model-note"
-      class="muted agent-note"
-    >
-      Browsing does not switch the active model (<code>{@agent["model"]}</code>). Choose a model to switch.
-    </p>
-    <p :if={profile.unavailable_reason} id="model-unavailable-note" class="muted agent-note">
-      {profile.unavailable_reason}
-    </p>
-    <div class="agent-policy-section">
+  <AgentSettingsComponents.dialog
+    :if={profile}
+    id="agent-options"
+    title="Agent settings"
+    active_tab={@agent_settings_tab}
+    tab_event="select_agent_settings_tab"
+    agents_available={not is_nil(@agents_file)}
+  >
+    <:agent>
       <div class="agent-current">
-        <span class="section-title">Tool approval policy</span>
-        <span class="mono" id="current-approval-policy">
-          {format_approval_policy(Map.get(@agent, "approval_policy"))}
-        </span>
+        <span class="section-title">Active in this conversation</span>
+        <strong>{profile.model_label}</strong>
+        <small class="muted">{profile.provider_label} · {profile.thinking_label} reasoning</small>
       </div>
-      <form
-        id="approval-policy-form"
-        phx-submit="configure_approval_policy"
-        class="agent-config-fields"
+      <AgentSettingsComponents.agent_picker
+        id_prefix="session-agent"
+        models={@model_groups |> Map.values() |> List.flatten()}
+        provider={profile.provider}
+        model={@agent["model"]}
+        thinking={profile.thinking}
+        thinking_levels={@thinking_levels}
+        provider_event="select_provider"
+        change_event="configure"
+        provider_form_id="provider-filter-form"
+        agent_form_id="agent-config-form"
+        provider_select_id="provider-select"
+        model_select_id="model-select"
+        thinking_select_id="thinking-select"
+      />
+      <p
+        :if={@agent["model"] && !profile.current_visible?}
+        id="active-model-note"
+        class="muted agent-note"
       >
-        <label class="field-group">
-          <span class="field-label">Approval policy</span>
-          <input
-            id="approval-policy-input"
-            type="text"
-            name="approval_policy"
-            value={format_approval_policy(Map.get(@agent, "approval_policy"))}
-            placeholder="never | mutating | tools=bash,write_file"
-            class="input mono"
-          />
-        </label>
-        <button id="save-approval-policy-btn" type="submit" class="btn btn-sm">
-          Apply policy
-        </button>
-      </form>
-    </div>
-    <div class="agent-budget-section">
-      <div class="agent-current">
-        <span class="section-title">Run budget</span>
-        <span class="mono" id="current-run-budget">
-          {format_budget_summary(Map.get(@agent, "budget"))}
-        </span>
-      </div>
-      <form id="budget-config-form" phx-submit="configure_budget" class="agent-config-fields">
-        <label class="field-group">
-          <span class="field-label">Max turns</span>
-          <input
-            id="budget-max-turns"
-            type="number"
-            min="1"
-            name="max_turns"
-            value={get_in(@agent, ["budget", "max_turns"])}
-            class="input mono"
-          />
-        </label>
-        <label class="field-group">
-          <span class="field-label">Max cost (USD)</span>
-          <input
-            id="budget-max-cost"
-            type="number"
-            step="any"
-            min="0.0001"
-            name="max_cost_usd"
-            value={get_in(@agent, ["budget", "max_cost_usd"])}
-            class="input mono"
-          />
-        </label>
-        <label class="field-group">
-          <span class="field-label">Max elapsed (ms)</span>
-          <input
-            id="budget-max-elapsed"
-            type="number"
-            min="1"
-            name="max_elapsed_ms"
-            value={get_in(@agent, ["budget", "max_elapsed_ms"])}
-            class="input mono"
-          />
-        </label>
-        <div class="agent-budget-actions">
-          <button id="save-budget-btn" type="submit" class="btn btn-sm">Apply budget</button>
-          <button
-            id="clear-budget-btn"
-            type="button"
-            class="btn btn-sm btn-ghost"
-            phx-click="configure_budget"
-            phx-value-clear="true"
-          >
-            Clear
-          </button>
+        Browsing does not switch the active model (<code>{@agent["model"]}</code>). Choose a model to switch.
+      </p>
+      <p :if={profile.unavailable_reason} id="model-unavailable-note" class="muted agent-note">
+        {profile.unavailable_reason}
+      </p>
+      <p :if={@error_banner} role="alert" class="flash-banner flash-error">{@error_banner}</p>
+    </:agent>
+    <:policy>
+      <div class="agent-policy-section">
+        <div class="agent-current">
+          <span class="section-title">Tool approval policy</span>
+          <span class="mono" id="current-approval-policy">
+            {format_approval_policy(Map.get(@agent, "approval_policy"))}
+          </span>
         </div>
-      </form>
-    </div>
-    <p :if={@error_banner} role="alert" class="flash-banner flash-error">{@error_banner}</p>
-    <div class="agent-panel-actions">
+        <form
+          id="approval-policy-form"
+          phx-submit="configure_approval_policy"
+          class="agent-config-fields"
+        >
+          <label class="field-group">
+            <span class="field-label">Approval policy</span>
+            <input
+              id="approval-policy-input"
+              type="text"
+              name="approval_policy"
+              value={format_approval_policy(Map.get(@agent, "approval_policy"))}
+              placeholder="never | mutating | tools=bash,write_file"
+              class="input mono"
+            />
+          </label>
+          <button id="save-approval-policy-btn" type="submit" class="btn btn-sm">
+            Apply policy
+          </button>
+        </form>
+      </div>
+    </:policy>
+    <:budget>
+      <div class="agent-budget-section">
+        <div class="agent-current">
+          <span class="section-title">Run budget</span>
+          <span class="mono" id="current-run-budget">
+            {format_budget_summary(Map.get(@agent, "budget"))}
+          </span>
+        </div>
+        <form id="budget-config-form" phx-submit="configure_budget" class="agent-config-fields">
+          <label class="field-group">
+            <span class="field-label">Max turns</span>
+            <input
+              id="budget-max-turns"
+              type="number"
+              min="1"
+              name="max_turns"
+              value={get_in(@agent, ["budget", "max_turns"])}
+              class="input mono"
+            />
+          </label>
+          <label class="field-group">
+            <span class="field-label">Max cost (USD)</span>
+            <input
+              id="budget-max-cost"
+              type="number"
+              step="any"
+              min="0.0001"
+              name="max_cost_usd"
+              value={get_in(@agent, ["budget", "max_cost_usd"])}
+              class="input mono"
+            />
+          </label>
+          <label class="field-group">
+            <span class="field-label">Max elapsed (ms)</span>
+            <input
+              id="budget-max-elapsed"
+              type="number"
+              min="1"
+              name="max_elapsed_ms"
+              value={get_in(@agent, ["budget", "max_elapsed_ms"])}
+              class="input mono"
+            />
+          </label>
+          <div class="agent-budget-actions">
+            <button id="save-budget-btn" type="submit" class="btn btn-sm">Apply budget</button>
+            <button
+              id="clear-budget-btn"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              phx-click="configure_budget"
+              phx-value-clear="true"
+            >
+              Clear
+            </button>
+          </div>
+        </form>
+      </div>
+    </:budget>
+    <:agents :if={@agents_file}>
+      <AgentSettingsComponents.agents_editor
+        id_prefix="session-agent"
+        agents={@agents_file}
+        change_event="edit_agent_instructions"
+        save_event="save_agent_instructions"
+      />
+    </:agents>
+    <:actions>
       <.link id="provider-settings-link" navigate={~p"/settings/providers"}>Manage providers</.link>
       <button type="button" class="btn" data-close-panel>Done</button>
-    </div>
-  </Layouts.panel>
+    </:actions>
+  </AgentSettingsComponents.dialog>
 
   <Layouts.panel id="session-tree-panel" title="Session tree" wide>
     <div class="tree-controls">

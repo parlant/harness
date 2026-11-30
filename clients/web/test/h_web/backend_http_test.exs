@@ -694,4 +694,30 @@ defmodule HWeb.BackendHTTPTest do
     assert :ok = HTTP.unsubscribe_conversation(sid, "1", ctx.http_opts)
     assert :ok = HTTP.unsubscribe_sessions(ctx.http_opts)
   end
+
+  test "reads and saves workspace AGENTS.md over HTTP with revision fencing", ctx do
+    assert {:error, :enoent} =
+             HTTP.read_workspace_agents("host", ctx.projects_dir, ctx.http_opts)
+
+    path = Path.join(ctx.projects_dir, "AGENTS.md")
+    File.write!(path, "initial\n")
+
+    assert {:ok, %{text: "initial\n", revision: rev1}} =
+             HTTP.read_workspace_agents("host", ctx.projects_dir, ctx.http_opts)
+
+    assert {:ok, rev2} =
+             HTTP.save_workspace_agents(
+               "host",
+               ctx.projects_dir,
+               rev1,
+               "updated\n",
+               ctx.http_opts
+             )
+
+    assert rev2 != rev1
+    assert File.read!(path) == "updated\n"
+
+    assert {:error, :file_changed} =
+             HTTP.save_workspace_agents("host", ctx.projects_dir, rev1, "stale\n", ctx.http_opts)
+  end
 end

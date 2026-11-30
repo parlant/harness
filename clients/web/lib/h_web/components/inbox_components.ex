@@ -298,7 +298,11 @@ defmodule HWeb.InboxComponents do
           </button>
         </header>
 
-        <ul class="inbox-session-list">
+        <p :if={group.sessions == []} class="muted inbox-empty">
+          {@empty_message}
+        </p>
+
+        <ul :if={group.sessions != []} class="inbox-session-list">
           <li :for={s <- group.sessions} class="inbox-session-item">
             <.session_node
               session={s}

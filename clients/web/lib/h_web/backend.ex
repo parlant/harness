@@ -14,6 +14,10 @@ defmodule HWeb.Backend do
   @callback list_sessions(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
   @callback create_session(map(), keyword()) ::
               {:ok, %{session: map(), seq: non_neg_integer()}} | {:error, term()}
+  @callback read_workspace_agents(String.t(), String.t(), keyword()) ::
+              {:ok, map()} | {:error, term()}
+  @callback save_workspace_agents(String.t(), String.t(), String.t(), String.t(), keyword()) ::
+              {:ok, String.t()} | {:error, term()}
   @callback open_workspace_review(map(), keyword()) ::
               {:ok, %{session: map(), seq: non_neg_integer()}} | {:error, term()}
   @callback review_workspace(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -107,6 +111,12 @@ defmodule HWeb.Backend do
   def list_sessions(params \\ %{}, opts \\ []), do: impl().list_sessions(params, opts)
 
   def create_session(params, opts \\ []), do: impl().create_session(params, opts)
+
+  def read_workspace_agents(env_id, cwd, opts \\ []),
+    do: impl().read_workspace_agents(env_id, cwd, opts)
+
+  def save_workspace_agents(env_id, cwd, revision, text, opts \\ []),
+    do: impl().save_workspace_agents(env_id, cwd, revision, text, opts)
 
   def open_workspace_review(params, opts \\ []), do: impl().open_workspace_review(params, opts)
 

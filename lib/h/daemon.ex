@@ -203,6 +203,18 @@ defmodule H.Daemon do
   def read_session_file(_session_id, _query_params, _opts),
     do: {:error, {:bad_request, "expected a map"}}
 
+  @doc "Reads an existing root AGENTS.md without creating a session."
+  def read_workspace_agents(env_id, cwd, opts \\ []) do
+    H.Daemon.WorkspaceAgents.read(env_id, cwd, opts)
+  end
+
+  @doc "Saves an existing root AGENTS.md under the workspace writer lease."
+  def save_workspace_agents(env_id, cwd, revision, text, opts \\ []) do
+    H.Daemon.Maintenance.admit(opts, fn ->
+      H.Daemon.WorkspaceAgents.save(env_id, cwd, revision, text, opts)
+    end)
+  end
+
   @doc "Browses workspace directories, Git history, or a commit in the session's execution environment."
   def review_workspace(session_id, params, opts \\ []) do
     with {:ok, workspace} <- review_workspace_binding(session_id, opts),

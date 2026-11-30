@@ -56,6 +56,14 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def read_workspace_agents(env_id, cwd, opts \\ []),
+    do: H.Daemon.read_workspace_agents(env_id, cwd, daemon_opts(opts))
+
+  @impl HWeb.Backend
+  def save_workspace_agents(env_id, cwd, revision, text, opts \\ []),
+    do: H.Daemon.save_workspace_agents(env_id, cwd, revision, text, daemon_opts(opts))
+
+  @impl HWeb.Backend
   def open_workspace_review(params, opts \\ []),
     do: H.Daemon.open_workspace_review(params, daemon_opts(opts))
 

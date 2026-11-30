@@ -43,66 +43,75 @@
     </div>
   </Layouts.panel>
 
-  <Layouts.panel id="workspace-new-session" title="New session">
-    <form
-      :if={@new_session}
-      id="start-session-form"
-      phx-change="edit_session_draft"
-      phx-submit="start_session"
-      class="workspace-new-session-form"
-    >
+  <AgentSettingsComponents.dialog
+    :if={@new_session}
+    id="workspace-new-session"
+    title="New session"
+    active_tab={@new_session.tab}
+    tab_event="select_session_settings_tab"
+    agents_available={not is_nil(@new_session.agents)}
+  >
+    <:agent>
       <p class="workspace-session-target">
         <span class="field-label">Directory · {@new_session.env_id}</span>
         <span id="new-session-directory" class="mono">{@new_session.cwd}</span>
       </p>
-      <p :if={@new_session.error} class="flash-banner flash-error" role="alert">
-        {@new_session.error}
-      </p>
-      <label class="field-group">
-        <span class="field-label">Harness</span>
-        <select id="workspace-harness-select" name="harness_id" class="input">
-          <option
-            :for={harness <- @harnesses}
-            value={harness["id"] || harness[:id]}
-            selected={(harness["id"] || harness[:id]) == @new_session.fields["harness_id"]}
-          >
-            {harness["name"] || harness[:name] || harness["id"] || harness[:id]}
-          </option>
-        </select>
-      </label>
-
-      <label class="field-group">
-        <span class="field-label">Model</span>
-        <select id="workspace-model-select" name="model" class="input">
-          <option
-            :for={model <- @models}
-            value={model.id}
-            selected={model.id == @new_session.fields["model"]}
-          >
-            {model.name || model.id}
-          </option>
-        </select>
-      </label>
-
-      <label class="field-group">
-        <span class="field-label">Session ID (optional)</span>
-        <input
-          id="new-session-id-input"
-          type="text"
-          name="session_id"
-          value={@new_session.fields["session_id"]}
-          placeholder="auto-generated"
-          class="input mono"
+      <form
+        id="start-session-form"
+        phx-change="edit_session_draft"
+        phx-submit="start_session"
+        class="workspace-new-session-form"
+      >
+        <p :if={@new_session.error} class="flash-banner flash-error" role="alert">
+          {@new_session.error}
+        </p>
+        <label class="field-group">
+          <span class="field-label">Harness</span>
+          <select id="workspace-harness-select" name="harness_id" class="input">
+            <option
+              :for={harness <- @harnesses}
+              value={harness["id"] || harness[:id]}
+              selected={(harness["id"] || harness[:id]) == @new_session.fields["harness_id"]}
+            >
+              {harness["name"] || harness[:name] || harness["id"] || harness[:id]}
+            </option>
+          </select>
+        </label>
+        <AgentSettingsComponents.agent_fields
+          id_prefix="workspace-new-session"
+          models={@models}
+          provider={@new_session.fields["provider"]}
+          model={@new_session.fields["model"]}
+          thinking={@new_session.fields["thinking"]}
+          use_defaults={true}
+          thinking_levels={HWeb.AgentSettings.thinking_levels()}
         />
-      </label>
-      <div class="new-session-actions">
-        <button type="button" class="btn" data-close-panel>Cancel</button>
-        <button type="submit" class="btn btn-primary" phx-disable-with="Starting…">
-          Start session
-        </button>
-      </div>
-    </form>
-  </Layouts.panel>
+        <label class="field-group">
+          <span class="field-label">Session ID (optional)</span>
+          <input
+            id="new-session-id-input"
+            type="text"
+            name="session_id"
+            value={@new_session.fields["session_id"]}
+            placeholder="auto-generated"
+            class="input mono"
+          />
+        </label>
+        <div class="new-session-actions">
+          <button type="button" class="btn" data-close-panel>Cancel</button>
+          <button type="submit" class="btn btn-primary" phx-disable-with="Starting…">Start session</button>
+        </div>
+      </form>
+    </:agent>
+    <:agents :if={@new_session.agents}>
+      <AgentSettingsComponents.agents_editor
+        id_prefix="workspace-new-session"
+        agents={@new_session.agents}
+        change_event="edit_session_agents"
+        save_event="save_session_agents"
+      />
+    </:agents>
+  </AgentSettingsComponents.dialog>
 
   <main class="workspace-browser screen-scroll" aria-label="Workspace browser">
     <div class="workspace-content">
