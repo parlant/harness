@@ -318,6 +318,11 @@ defmodule H.ExecutionEnv.Remote do
   end
 
   @impl true
+  def read_file_range(state, path, opts \\ []) when is_binary(path) and is_list(opts) do
+    RemoteAgent.read_file_range(state.agent, path, Keyword.put(opts, :cwd, state.cwd))
+  end
+
+  @impl true
   def write_file(state, path, content) when is_binary(path) do
     RemoteAgent.write_file(state.agent, path, content, cwd: state.cwd)
   end

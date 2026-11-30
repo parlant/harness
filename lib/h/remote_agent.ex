@@ -113,6 +113,19 @@ defmodule H.RemoteAgent do
     call_agent(agent, {:read_file_bytes, path, opts})
   end
 
+  @doc "Reads one bounded byte range from a remote file."
+  @spec read_file_range(server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def read_file_range(agent, path, opts \\ [])
+
+  def read_file_range(%Client{} = client, path, opts)
+      when is_binary(path) and is_list(opts) do
+    Client.read_file_range(client, path, opts)
+  end
+
+  def read_file_range(agent, path, opts) when is_binary(path) and is_list(opts) do
+    call_agent(agent, {:read_file_range, path, opts})
+  end
+
   @doc "Atomically writes `content` to a remote file, creating missing parent directories."
   @spec write_file(server(), String.t(), iodata(), keyword()) :: :ok | {:error, term()}
   def write_file(agent, path, content, opts \\ [])
@@ -315,6 +328,15 @@ defmodule H.RemoteAgent do
     reply =
       with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
         ExecutionEnv.read_file_bytes(target_env, path, op_opts)
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:read_file_range, path, opts}, _from, state) do
+    reply =
+      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
+        ExecutionEnv.read_file_range(target_env, path, op_opts)
       end
 
     {:reply, reply, state}

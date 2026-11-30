@@ -50,6 +50,9 @@ defmodule H.ExecutionEnv do
               {:ok, map()} | {:error, term()}
   @callback read_file_bytes(state :: term(), path :: String.t(), opts :: keyword()) ::
               {:ok, binary()} | {:error, term()}
+  @callback read_file_range(state :: term(), path :: String.t(), opts :: keyword()) ::
+              {:ok, %{bytes: binary(), offset: non_neg_integer(), eof?: boolean()}}
+              | {:error, term()}
   @callback write_file(state :: term(), path :: String.t(), content :: iodata()) ::
               :ok | {:error, term()}
   @callback list_dir(state :: term(), path :: String.t(), opts :: keyword()) ::
@@ -73,6 +76,7 @@ defmodule H.ExecutionEnv do
     kind: 1,
     bind_cwd: 2,
     list_files: 3,
+    read_file_range: 3,
     canonical_path: 2,
     admit_exec: 2,
     operation_finished: 2
@@ -166,6 +170,22 @@ defmodule H.ExecutionEnv do
   def read_file_bytes({mod, state} = env, path, opts \\ []) do
     t0 = System.monotonic_time(:millisecond)
     res = mod.read_file_bytes(state, path, opts)
+    emit_telemetry(env, :read, t0, res)
+    res
+  end
+
+  @doc "Reads one bounded byte range without loading the rest of the file."
+  @spec read_file_range(t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def read_file_range({mod, state} = env, path, opts \\ []) do
+    t0 = System.monotonic_time(:millisecond)
+
+    res =
+      if Code.ensure_loaded?(mod) and function_exported?(mod, :read_file_range, 3) do
+        mod.read_file_range(state, path, opts)
+      else
+        {:error, :partial_unsupported}
+      end
+
     emit_telemetry(env, :read, t0, res)
     res
   end

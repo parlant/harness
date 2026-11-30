@@ -37,6 +37,9 @@ defmodule H.ExecutionEnv.Local do
   defdelegate read_file_bytes(state, path, opts \\ []), to: Host
 
   @impl true
+  defdelegate read_file_range(state, path, opts \\ []), to: Host
+
+  @impl true
   defdelegate write_file(state, path, content), to: Host
 
   @impl true

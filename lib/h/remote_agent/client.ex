@@ -250,6 +250,36 @@ defmodule H.RemoteAgent.Client do
     end
   end
 
+  @doc "Reads one bounded byte range from a remote file."
+  @spec read_file_range(t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def read_file_range(%__MODULE__{} = client, path, opts \\ [])
+      when is_binary(path) and is_list(opts) do
+    payload =
+      %{"path" => path}
+      |> put_optional_cwd(opts)
+      |> maybe_put_opt("offset", Keyword.get(opts, :offset))
+      |> maybe_put_opt("max_bytes", Keyword.get(opts, :max_bytes))
+      |> maybe_put_opt("no_follow", Keyword.get(opts, :no_follow))
+
+    case post_json(client, "/v1/fs/read_range", payload) do
+      {:ok, %{"content_b64" => b64, "offset" => offset, "eof" => eof?}}
+      when is_binary(b64) and is_integer(offset) and offset >= 0 and is_boolean(eof?) ->
+        case Base.decode64(b64) do
+          {:ok, bytes} ->
+            {:ok, %{bytes: bytes, offset: offset, eof?: eof?}}
+
+          :error ->
+            {:error, :invalid_base64}
+        end
+
+      {:ok, _} ->
+        {:error, :invalid_response}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
   @doc "Atomically writes `content` to a remote file, creating missing parent directories."
   @spec write_file(t(), String.t(), iodata(), keyword()) :: :ok | {:error, term()}
   def write_file(%__MODULE__{} = client, path, content, opts \\ [])
@@ -910,6 +940,8 @@ defmodule H.RemoteAgent.Client do
     "invalid_exclude" => :invalid_exclude,
     "invalid_query" => :invalid_query,
     "invalid_no_follow" => :invalid_no_follow,
+    "partial_unsupported" => :partial_unsupported,
+    "file_changed" => :file_changed,
     "unauthorized" => :unauthorized,
     "bad_request" => :bad_request
   }

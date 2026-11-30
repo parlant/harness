@@ -453,6 +453,29 @@ defmodule H.RemoteAgent.HTTP do
       end
     end
 
+    post "/v1/fs/read_range" do
+      agent = agent(conn)
+      params = body(conn)
+
+      with {:ok, path} <- require_string(params, "path"),
+           {:ok, opts} <-
+             build_opts(params, [
+               {"cwd", :cwd, :string},
+               {"offset", :offset, :integer},
+               {"max_bytes", :max_bytes, :integer},
+               {"no_follow", :no_follow, :boolean}
+             ]),
+           {:ok, result} <- RemoteAgent.read_file_range(agent, path, opts) do
+        send_json(conn, 200, %{
+          "content_b64" => Base.encode64(result.bytes),
+          "offset" => result.offset,
+          "eof" => result.eof?
+        })
+      else
+        {:error, reason} -> send_agent_error(conn, reason)
+      end
+    end
+
     post "/v1/fs/write_file" do
       agent = agent(conn)
       params = body(conn)

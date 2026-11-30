@@ -72,8 +72,10 @@ defmodule HWeb.Backend.InVM do
     do: H.Daemon.review_workspace(sid, params, daemon_opts(opts))
 
   @impl HWeb.Backend
-  def read_review_file(sid, path, source, opts \\ []),
-    do: H.Daemon.read_review_file(sid, path, source, daemon_opts(opts))
+  def read_review_file(sid, path, source, opts \\ []) do
+    {offset_opts, rest} = Keyword.split(opts, [:offset])
+    H.Daemon.read_review_file(sid, path, source, offset_opts ++ daemon_opts(rest))
+  end
 
   @impl HWeb.Backend
   def save_review_file(sid, path, revision, text, opts \\ []),

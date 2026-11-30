@@ -6,6 +6,7 @@ defmodule H.Daemon.Review do
   @page_size 200
   @history_page_size 30
   @max_text 512 * 1024
+  @text_page_bytes 64 * 1024
   @max_media 16 * 1024 * 1024
   @max_git_output 256 * 1024
   @max_changes 1000
@@ -128,6 +129,15 @@ defmodule H.Daemon.Review do
 
   def browse(_, _), do: {:error, :invalid_path}
 
+  def read(%{env: env}, path, source, opts) when is_list(opts) do
+    case Keyword.fetch(opts, :offset) do
+      {:ok, offset} -> read_page(env, path, source, offset)
+      :error -> read(%{env: env}, path, source)
+    end
+  end
+
+  def read(_workspace, _path, _source, _opts), do: {:error, :invalid_offset}
+
   def read(%{env: env}, path, source) when source in [:working, "working"] do
     with {:ok, resolved} <- target(env, path, :file),
          {:ok, bytes} <-
@@ -157,6 +167,62 @@ defmodule H.Daemon.Review do
       {:ok, _} -> {:error, :git_unavailable}
       {:error, _} = error -> error
       _ -> {:error, missing}
+    end
+  end
+
+  defp read_page(env, path, source, offset)
+       when source in [:working, "working"] and is_integer(offset) and offset >= 0 do
+    with true <- valid_path?(path) || {:error, :invalid_path},
+         true <- partial_text_type?(path) || {:error, :partial_unsupported},
+         {:ok, resolved} <- target(env, path, :file),
+         {:ok, %{bytes: bytes, eof?: eof?}} <-
+           ExecutionEnv.read_file_range(env, resolved,
+             offset: offset,
+             max_bytes: @text_page_bytes,
+             no_follow: true
+           ),
+         {:ok, text} <- text_page(bytes, eof?),
+         true <- (eof? or byte_size(text) > 0) || {:error, :unsupported_binary} do
+      next_offset = if eof?, do: nil, else: offset + byte_size(text)
+
+      {:ok, %{kind: :text_page, text: text, offset: offset, next_offset: next_offset}}
+    end
+  end
+
+  defp read_page(_env, path, source, offset)
+       when is_binary(path) and is_integer(offset) and offset >= 0 do
+    with true <- valid_path?(path) || {:error, :invalid_path},
+         true <-
+           (source in [:head, "head"] or object_id?(source)) || {:error, :invalid_commit} do
+      {:error, :partial_unsupported}
+    end
+  end
+
+  defp read_page(_env, _path, _source, _offset), do: {:error, :invalid_offset}
+
+  defp text_page(<<byte, _::binary>>, _eof?) when byte in 0x80..0xBF,
+    do: {:error, :invalid_offset}
+
+  defp text_page(bytes, eof?) do
+    case :unicode.characters_to_binary(bytes) do
+      text when is_binary(text) ->
+        if String.contains?(text, <<0>>), do: {:error, :unsupported_binary}, else: {:ok, text}
+
+      {:incomplete, text, _rest} when is_binary(text) and not eof? ->
+        if String.contains?(text, <<0>>), do: {:error, :unsupported_binary}, else: {:ok, text}
+
+      {:incomplete, _text, _rest} ->
+        {:error, :unsupported_binary}
+
+      {:error, _text, _rest} ->
+        {:error, :unsupported_binary}
+    end
+  end
+
+  defp partial_text_type?(path) do
+    case media_type(path) do
+      {kind, _mime} when kind not in [:html, :svg] -> false
+      _ -> true
     end
   end
 

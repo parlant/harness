@@ -232,6 +232,88 @@ defmodule H.Daemon.ReviewTest do
     end
   end
 
+  describe "read/4" do
+    test "pages a large working text file on UTF-8 boundaries without changing full reads", %{
+      dir: dir
+    } do
+      path = Path.join(dir, "large.txt")
+      content = String.duplicate("a", 65_535) <> "€" <> String.duplicate("b", 600_000)
+      File.write!(path, content)
+      workspace = %{env: Host.new(dir)}
+
+      assert {:ok,
+              %{
+                kind: :text_page,
+                text: first,
+                offset: 0,
+                next_offset: 65_535
+              }} = Review.read(workspace, "large.txt", :working, offset: 0)
+
+      assert byte_size(first) == 65_535
+
+      assert {:ok,
+              %{
+                kind: :text_page,
+                text: "€" <> _ = second,
+                offset: 65_535,
+                next_offset: next
+              }} = Review.read(workspace, "large.txt", "working", offset: 65_535)
+
+      assert byte_size(second) <= 65_536
+      assert next == 65_535 + byte_size(second)
+
+      assert {:error, :invalid_offset} =
+               Review.read(workspace, "large.txt", :working, offset: 65_536)
+
+      assert {:error, :invalid_offset} = Review.read(workspace, "large.txt", :working, offset: -1)
+      assert {:error, :file_too_large} = Review.read(workspace, "large.txt", :working)
+    end
+
+    test "rejects truncated UTF-8 at EOF and invalid paths before partial_unsupported", %{
+      dir: dir
+    } do
+      File.write!(Path.join(dir, "truncated.txt"), <<"abc", 0xE2, 0x82>>)
+      workspace = %{env: Host.new(dir)}
+
+      assert {:error, :unsupported_binary} =
+               Review.read(workspace, "truncated.txt", :working, offset: 0)
+
+      assert {:error, :invalid_path} =
+               Review.read(workspace, "../outside.txt", :head, offset: 0)
+
+      assert {:error, :invalid_commit} =
+               Review.read(workspace, "truncated.txt", "not-a-commit", offset: 0)
+    end
+
+    test "supports remote working pages and distinguishes unsupported partial reads", %{dir: dir} do
+      File.write!(Path.join(dir, "notes.txt"), String.duplicate("x", 70_000))
+      File.write!(Path.join(dir, "image.png"), <<137, 80, 78, 71>>)
+      File.write!(Path.join(dir, "binary.txt"), <<0, 1, 2>>)
+      File.ln_s!("notes.txt", Path.join(dir, "link.txt"))
+      git(dir, ~w(init --quiet))
+      git(dir, ~w(add notes.txt))
+      git(dir, ~w(commit -qm initial))
+      head = git(dir, ~w(rev-parse HEAD)) |> String.trim()
+      agent = start_supervised!({RemoteAgent, id: "review-page-remote", env: Host.new(dir)})
+      workspace = %{env: Remote.new(agent, dir)}
+
+      assert {:ok, %{kind: :text_page, offset: 0, next_offset: 65_536}} =
+               Review.read(workspace, "notes.txt", :working, offset: 0)
+
+      assert {:error, :partial_unsupported} =
+               Review.read(workspace, "image.png", :working, offset: 0)
+
+      assert {:error, :partial_unsupported} =
+               Review.read(workspace, "notes.txt", head, offset: 0)
+
+      assert {:error, :unsupported_binary} =
+               Review.read(workspace, "binary.txt", :working, offset: 0)
+
+      assert {:error, :symlink_not_followed} =
+               Review.read(workspace, "link.txt", :working, offset: 0)
+    end
+  end
+
   defp git(dir, args) do
     assert {output, 0} =
              System.cmd(

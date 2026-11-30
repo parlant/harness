@@ -155,6 +155,41 @@ defmodule H.ExecutionEnv.Conformance do
         end
       end
 
+      describe "read_file_range/3" do
+        test "reads bounded ranges and respects no_follow and invalid bounds", %{
+          env: env,
+          tmp_dir: tmp_dir
+        } do
+          File.write!(Path.join(tmp_dir, "range.bin"), "abcdef")
+          File.ln_s!(Path.join(tmp_dir, "range.bin"), Path.join(tmp_dir, "range_link.bin"))
+
+          assert {:ok, %{bytes: "abc", offset: 0, eof?: false}} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: 0, max_bytes: 3)
+
+          assert {:ok, %{bytes: "def", offset: 3, eof?: true}} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: 3, max_bytes: 3)
+
+          assert {:ok, %{bytes: "", offset: 6, eof?: true}} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: 6, max_bytes: 3)
+
+          assert {:error, :invalid_offset} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: 7, max_bytes: 3)
+
+          assert {:error, :invalid_offset} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: -1, max_bytes: 3)
+
+          assert {:error, :invalid_max_bytes} =
+                   H.ExecutionEnv.read_file_range(env, "range.bin", offset: 0, max_bytes: 0)
+
+          assert {:error, :symlink_not_followed} =
+                   H.ExecutionEnv.read_file_range(env, "range_link.bin",
+                     offset: 0,
+                     max_bytes: 3,
+                     no_follow: true
+                   )
+        end
+      end
+
       describe "read_file_bytes/3" do
         test "reads bounded bytes and respects no_follow", %{env: env, tmp_dir: tmp_dir} do
           :ok = H.ExecutionEnv.write_file(env, "data.bin", <<1, 2, 3, 4, 5>>)

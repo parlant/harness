@@ -484,13 +484,15 @@ defmodule H.HTTP.Router do
     path = conn.query_params["path"]
     source = Map.get(conn.query_params, "source", "working")
 
-    if is_binary(path) and path != "" and is_binary(source) and source != "" do
-      case apply(daemon, :read_review_file, [sid, path, source, daemon_opts]) do
+    with true <- is_binary(path) and path != "" and is_binary(source) and source != "",
+         {:ok, offset_opts} <- parse_review_offset(conn.query_params) do
+      case apply(daemon, :read_review_file, [sid, path, source, offset_opts ++ daemon_opts]) do
         {:ok, file} -> send_json(conn, 200, wire_review_file(file))
         {:error, reason} -> send_review_error(conn, reason)
       end
     else
-      send_review_error(conn, :invalid_path)
+      false -> send_review_error(conn, :invalid_path)
+      {:error, reason} -> send_review_error(conn, reason)
     end
   end
 
@@ -848,6 +850,22 @@ defmodule H.HTTP.Router do
 
   defp parse_review_page(_), do: :error
 
+  defp parse_review_offset(params) do
+    case Map.fetch(params, "offset") do
+      :error ->
+        {:ok, []}
+
+      {:ok, offset} when is_binary(offset) ->
+        case Integer.parse(offset) do
+          {value, ""} when value >= 0 -> {:ok, [offset: value]}
+          _ -> {:error, :invalid_offset}
+        end
+
+      _ ->
+        {:error, :invalid_offset}
+    end
+  end
+
   defp wire_review_browse(payload) when is_map(payload) do
     Map.new(payload, fn
       {:git, :not_git} -> {"git", "not_git"}
@@ -855,6 +873,16 @@ defmodule H.HTTP.Router do
       {:git, :parent_unavailable} -> {"git", "parent_unavailable"}
       {k, v} -> {Atom.to_string(k), v}
     end)
+  end
+
+  defp wire_review_file(%{kind: :text_page} = file) do
+    %{
+      "kind" => "text_page",
+      "text" => file.text,
+      "offset" => file.offset,
+      "next_offset" => file.next_offset,
+      "archived" => file.archived
+    }
   end
 
   defp wire_review_file(%{kind: :text, preview: preview} = file) do
@@ -911,6 +939,8 @@ defmodule H.HTTP.Router do
               :tree_too_large,
               :file_too_large,
               :unsupported_binary,
+              :partial_unsupported,
+              :invalid_offset,
               :not_text,
               :invalid_edit
             ],

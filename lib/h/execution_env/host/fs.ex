@@ -88,6 +88,52 @@ defmodule H.ExecutionEnv.Host.Fs do
     end
   end
 
+  def read_file_range(cwd, path, opts \\ []) when is_binary(path) and is_list(opts) do
+    offset = Keyword.get(opts, :offset, 0)
+    max_bytes = Keyword.get(opts, :max_bytes, @default_read_bytes)
+    no_follow = Keyword.get(opts, :no_follow, false)
+
+    cond do
+      not (is_integer(offset) and offset >= 0) ->
+        {:error, :invalid_offset}
+
+      not (is_integer(max_bytes) and max_bytes >= 1) ->
+        {:error, :invalid_max_bytes}
+
+      true ->
+        with {:ok, resolved} <- resolve_path(cwd, path),
+             :ok <- check_stat_for_read(resolved, no_follow),
+             {:ok, fd} <- :file.open(resolved, [:read, :raw, :binary]) do
+          try do
+            with {:ok, info} <- :file.read_file_info(fd, [:raw, time: :posix]),
+                 %File.Stat{type: :regular, size: size} <- File.Stat.from_record(info),
+                 true <- offset <= size || {:error, :invalid_offset},
+                 requested = min(max_bytes, size - offset),
+                 {:ok, bytes} <- pread_range(fd, offset, requested),
+                 true <- byte_size(bytes) == requested || {:error, :file_changed} do
+              {:ok, %{bytes: bytes, offset: offset, eof?: offset + byte_size(bytes) == size}}
+            else
+              %File.Stat{type: :directory} -> {:error, :eisdir}
+              %File.Stat{} -> {:error, :not_regular_file}
+              {:error, _} = error -> error
+            end
+          after
+            :file.close(fd)
+          end
+        end
+    end
+  end
+
+  defp pread_range(_fd, _offset, 0), do: {:ok, <<>>}
+
+  defp pread_range(fd, offset, requested) do
+    case :file.pread(fd, offset, requested) do
+      {:ok, bytes} -> {:ok, bytes}
+      :eof -> {:error, :file_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def write_file(cwd, path, content) when is_binary(path) do
     with {:ok, resolved} <- resolve_path(cwd, path),
          {:ok, existing_mode} <- existing_file_mode(resolved),

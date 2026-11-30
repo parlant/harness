@@ -15,6 +15,12 @@ defmodule H.RemoteAgent.HTTPTest do
   defmodule ConformanceRunner do
     use ExUnit.Case, async: false
 
+    setup_all do
+      {:ok, _} = Application.ensure_all_started(:bandit)
+      {:ok, _} = Application.ensure_all_started(:req)
+      :ok
+    end
+
     use H.ExecutionEnv.Conformance,
       factory: fn tmp_dir ->
         token = "conf-token-#{System.unique_integer([:positive])}"
@@ -93,6 +99,16 @@ defmodule H.RemoteAgent.HTTPTest do
       bin = <<0, 1, 2, 255, 254, 128, 10, 13, 42>>
       assert :ok = RemoteAgent.write_file(client, "raw/bytes.bin", bin)
       assert {:ok, ^bin} = RemoteAgent.read_file_bytes(client, "raw/bytes.bin")
+
+      File.write!(Path.join(tmp_dir, "large.txt"), String.duplicate("x", 70_000))
+
+      assert {:ok, %{bytes: bytes, offset: 0, eof?: false}} =
+               RemoteAgent.read_file_range(client, "large.txt", offset: 0, max_bytes: 65_536)
+
+      assert byte_size(bytes) == 65_536
+
+      assert {:error, :invalid_offset} =
+               RemoteAgent.read_file_range(client, "large.txt", offset: -1, max_bytes: 65_536)
 
       assert {:ok, "/virtual/remote/src/app.ex"} =
                RemoteAgent.resolve_path(client, "src/../src/app.ex", cwd: "/virtual/remote")

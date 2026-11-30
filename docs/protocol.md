@@ -50,7 +50,7 @@
 | `GET /sessions/:sid/conversations/:cid/events` | Conversation view as `text/event-stream` (below). |
 | `GET /sessions/:sid/conversations/:cid/extension-status` | Cached read-only scalar extension status projections (`version`, `session_id`, `conversation_id`, `model`, `max_age_ms`, `extensions`) with zero provider I/O on read. |
 | `POST /sessions/:sid/signals` | Owner-authenticated external wake signal delivery (`request_id`, `topic`, bounded `payload <= 16 KiB`). Persists idempotent receipt in `{:session, "signals"}` and wakes any matching parked `wait_signal` task across loaded or unloaded sessions. |
-| `POST /workspaces/review`; `GET /sessions/:sid/review`; `GET /sessions/:sid/review/file`; `POST /sessions/:sid/review/file` | Session-backed workspace Git/file review and revision-checked working-tree save endpoints consumed by `HWeb.Backend.HTTP`. |
+| `POST /workspaces/review`; `GET /sessions/:sid/review`; `GET /sessions/:sid/review/file`; `POST /sessions/:sid/review/file` | Session-backed workspace Git/file review and revision-checked working-tree save endpoints consumed by `HWeb.Backend.HTTP`. An optional nonnegative byte `offset` on the file GET returns a working-tree UTF-8 `text_page` of at most 64 KiB and a UTF-8-safe `next_offset`; media and historical partial reads are explicitly unsupported. Omitting `offset` preserves the bounded full-read contract. |
 | `POST /sessions/:sid/commands` | Command envelope → receipt. |
 
 ## Progressive Workspace listing

@@ -226,7 +226,8 @@ defmodule H.Daemon do
   @doc "Reads a bounded review file from the worktree, HEAD, or a pinned commit."
   def read_review_file(session_id, path, source, opts \\ []) do
     with {:ok, workspace} <- review_workspace_binding(session_id, opts),
-         {:ok, file} <- H.Daemon.Review.read(workspace, path, source) do
+         {:ok, file} <-
+           H.Daemon.Review.read(workspace, path, source, Keyword.take(opts, [:offset])) do
       {:ok, Map.put(file, :archived, workspace.archived)}
     end
   end

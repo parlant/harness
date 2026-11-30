@@ -388,6 +388,49 @@ defmodule HWeb.BackendHTTPTest do
              HTTP.save_review_file(sid, "notes.txt", invm_text.revision, "stale\n", ctx.http_opts)
   end
 
+  test "transports bounded UTF-8 review pages and validates partial requests", ctx do
+    content = String.duplicate("a", 65_535) <> "€" <> String.duplicate("b", 520_000)
+    File.write!(Path.join(ctx.projects_dir, "large.txt"), content)
+    File.write!(Path.join(ctx.projects_dir, "image.png"), <<137, 80, 78, 71>>)
+
+    assert {:ok, %{session: review_sess}} =
+             HTTP.open_workspace_review(%{"cwd" => ctx.projects_dir}, ctx.http_opts)
+
+    sid = review_sess.session_id
+    opts = [offset: 0] ++ ctx.http_opts
+
+    assert {:ok, %{kind: :text_page, text: first, offset: 0, next_offset: 65_535} = page} =
+             HTTP.read_review_file(sid, "large.txt", :working, opts)
+
+    assert byte_size(first) == 65_535
+
+    assert {:ok, ^page} =
+             InVM.read_review_file(
+               sid,
+               "large.txt",
+               :working,
+               [offset: 0] ++ ctx.daemon_opts
+             )
+
+    assert {:error, :invalid_offset} =
+             HTTP.read_review_file(sid, "large.txt", :working, [offset: -1] ++ ctx.http_opts)
+
+    assert {:error, :invalid_offset} =
+             HTTP.read_review_file(sid, "large.txt", :working, [offset: nil] ++ ctx.http_opts)
+
+    assert {:error, :invalid_offset} =
+             InVM.read_review_file(sid, "large.txt", :working, [offset: nil] ++ ctx.daemon_opts)
+
+    assert {:error, :invalid_offset} =
+             HTTP.read_review_file(sid, "large.txt", :working, [offset: 65_536] ++ ctx.http_opts)
+
+    assert {:error, :partial_unsupported} =
+             HTTP.read_review_file(sid, "image.png", :working, opts)
+
+    assert {:error, :partial_unsupported} =
+             HTTP.read_review_file(sid, "large.txt", :head, opts)
+  end
+
   test "supports accounts, API keys, provider catalog, commands, signals, and triage over HTTP",
        ctx do
     # API keys CRUD

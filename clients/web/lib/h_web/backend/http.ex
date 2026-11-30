@@ -53,6 +53,8 @@ defmodule HWeb.Backend.HTTP do
     "tree_too_large" => :tree_too_large,
     "file_too_large" => :file_too_large,
     "unsupported_binary" => :unsupported_binary,
+    "partial_unsupported" => :partial_unsupported,
+    "invalid_offset" => :invalid_offset,
     "not_text" => :not_text,
     "file_changed" => :file_changed,
     "workspace_busy" => :workspace_busy,
@@ -463,9 +465,8 @@ defmodule HWeb.Backend.HTTP do
 
   @impl HWeb.Backend
   def read_review_file(session_id, path, source, opts \\ []) do
-    query = %{"path" => path, "source" => to_string(source)}
-
-    with {:ok, body} <-
+    with {:ok, query} <- build_review_file_query(path, source, opts),
+         {:ok, body} <-
            request(
              :get,
              "/api/v1/sessions/#{URI.encode(session_id)}/review/file",
@@ -1022,6 +1023,16 @@ defmodule HWeb.Backend.HTTP do
   defp maybe_put_query(map, _key, nil), do: map
   defp maybe_put_query(map, key, val), do: Map.put(map, key, to_string(val))
 
+  defp build_review_file_query(path, source, opts) do
+    base = %{"path" => path, "source" => to_string(source)}
+
+    case Keyword.fetch(opts, :offset) do
+      :error -> {:ok, base}
+      {:ok, offset} when is_integer(offset) -> {:ok, Map.put(base, "offset", to_string(offset))}
+      {:ok, _} -> {:error, :invalid_offset}
+    end
+  end
+
   defp fetch_any(map, key) when is_binary(key) do
     case Map.fetch(map, key) do
       {:ok, val} ->
@@ -1316,6 +1327,26 @@ defmodule HWeb.Backend.HTTP do
        do: {:ok, %{text: text, revision: revision}}
 
   defp normalize_workspace_agents(_), do: {:error, :invalid_response}
+
+  defp normalize_review_file(
+         %{
+           "kind" => "text_page",
+           "text" => text,
+           "offset" => offset,
+           "next_offset" => next_offset
+         } = body
+       )
+       when is_binary(text) and is_integer(offset) and offset >= 0 and
+              (is_nil(next_offset) or (is_integer(next_offset) and next_offset > offset)) do
+    {:ok,
+     %{
+       kind: :text_page,
+       text: text,
+       offset: offset,
+       next_offset: next_offset,
+       archived: body["archived"] == true
+     }}
+  end
 
   defp normalize_review_file(%{"kind" => "text"} = body) do
     preview =

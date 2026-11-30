@@ -73,6 +73,11 @@ defmodule H.ExecutionEnv.Host do
   end
 
   @impl true
+  def read_file_range(%{cwd: cwd}, path, opts \\ []) when is_binary(path) and is_list(opts) do
+    Fs.read_file_range(cwd, path, opts)
+  end
+
+  @impl true
   def write_file(%{cwd: cwd}, path, content) when is_binary(path) do
     Fs.write_file(cwd, path, content)
   end
