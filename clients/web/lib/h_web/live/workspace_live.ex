@@ -193,13 +193,6 @@ defmodule HWeb.WorkspaceLive do
      })}
   end
 
-  def handle_event("refresh_sessions", _params, socket) do
-    {:noreply,
-     socket
-     |> load_sessions()
-     |> browse(socket.assigns.env_id, socket.assigns.path)}
-  end
-
   def handle_event("prepare_session", %{"cwd" => cwd} = params, socket) do
     env_id = params["env_id"] || socket.assigns.env_id
 
