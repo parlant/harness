@@ -1221,4 +1221,66 @@ defmodule HWeb.SessionLiveTest do
     view |> element("#show-running-context-btn") |> render_click()
     assert has_element?(view, "#running-context-card", "Refactor the storage engine safely")
   end
+
+  test "sidebar Subsessions toggle excludes subsessions of archived sessions and includes worktree children of visible sessions",
+       ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, tmp_root: tmp_root, daemon_opts: opts} =
+      ctx
+
+    worktree_dir = Path.join(tmp_root, "worktree-child")
+    File.mkdir_p!(worktree_dir)
+
+    {:ok, %{session: active_root}} =
+      Daemon.create_session(%{"cwd" => cwd, "title" => "Active coordinator"}, opts)
+
+    {:ok, %{session: active_child_wt}} =
+      Daemon.create_session(
+        %{
+          "cwd" => worktree_dir,
+          "title" => "Active worktree child",
+          "role" => "subagent",
+          "parent" => %{"session_id" => active_root.session_id, "conversation_id" => "1"}
+        },
+        opts
+      )
+
+    {:ok, %{session: archived_root}} =
+      Daemon.create_session(%{"cwd" => cwd, "title" => "Archived coordinator"}, opts)
+
+    {:ok, %{session: archived_roots_child}} =
+      Daemon.create_session(
+        %{
+          "cwd" => cwd,
+          "title" => "Orphaned child of archived parent",
+          "role" => "subagent",
+          "parent" => %{"session_id" => archived_root.session_id, "conversation_id" => "1"}
+        },
+        opts
+      )
+
+    {:ok, _} = Daemon.archive_session(archived_root.session_id, %{}, opts)
+
+    conn = log_in_owner(conn, token)
+    {:ok, view, _} = live(conn, "/sessions/#{active_root.session_id}")
+
+    # Count should only include active_child_wt (1), NOT archived_roots_child
+    assert has_element?(view, "#session-sidebar-subsessions-toggle", "1")
+
+    view |> element("#session-sidebar-subsessions-toggle") |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree .inbox-subsession-list a[data-session-id="#{active_child_wt.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{archived_root.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{archived_roots_child.session_id}"])
+           )
+  end
 end

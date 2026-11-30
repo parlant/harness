@@ -1032,13 +1032,39 @@ defmodule HWeb.SessionLive do
   defp recompute_catalog_assigns(socket) do
     %{catalog: catalog, inbox_filter: filter, session_id: sid} = socket.assigns
     current = catalog.by_id[sid] || socket.assigns.session
-    workspace = if current, do: {current.env_id, current.cwd}
+
+    current_root =
+      if current && CatalogState.subsession?(current) do
+        case CatalogState.ancestor_root_id(current, catalog.by_id) do
+          nil -> current
+          root_id -> catalog.by_id[root_id] || current
+        end
+      else
+        current
+      end
+
+    workspace = if current_root, do: {current_root.env_id, current_root.cwd}
     include_subsessions? = socket.assigns.show_folder_subsessions?
 
-    folder_sessions =
+    visible_roots =
       Enum.filter(catalog.sessions, fn s ->
-        workspace == {s.env_id, s.cwd} and (s.session_id == sid or not s.archived)
+        CatalogState.root_session?(s) and workspace == {s.env_id, s.cwd} and
+          (s.session_id == sid or (current_root && s.session_id == current_root.session_id) or
+             not s.archived)
       end)
+
+    visible_root_ids = MapSet.new(visible_roots, & &1.session_id)
+
+    visible_subsessions =
+      Enum.filter(catalog.sessions, fn s ->
+        CatalogState.subsession?(s) and (s.session_id == sid or not s.archived) and
+          case CatalogState.ancestor_root_id(s, catalog.by_id) do
+            nil -> s.session_id == sid
+            root_id -> MapSet.member?(visible_root_ids, root_id)
+          end
+      end)
+
+    folder_sessions = visible_roots ++ visible_subsessions
 
     folder_groups =
       CatalogState.group_by_workspace(folder_sessions, include_subsessions: include_subsessions?)

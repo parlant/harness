@@ -514,7 +514,9 @@ defmodule HWeb.CatalogState do
       String.contains?(String.downcase(s.role || ""), q)
   end
 
-  defp ancestor_root_id(session, by_id), do: ancestor_root_id(session, by_id, MapSet.new())
+  @doc "Resolves the root ancestor session ID for `session` within `by_id` (nil on cycle or missing ancestor)."
+  @spec ancestor_root_id(session(), %{optional(String.t()) => session()}) :: String.t() | nil
+  def ancestor_root_id(session, by_id), do: ancestor_root_id(session, by_id, MapSet.new())
 
   defp ancestor_root_id(%{parent: nil, session_id: sid}, _by_id, _seen), do: sid
 
