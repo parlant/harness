@@ -28,6 +28,47 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(reopened, video)
   end
 
+  test "opens a workspace link alongside its transcript and preserves Inbox context", ctx do
+    path = "guides/field notes.md"
+    File.mkdir_p!(Path.join(ctx.projects_dir, "guides"))
+    File.write!(Path.join(ctx.projects_dir, path), "# Field notes\n\nOne local file.\n")
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+    sid = session.session_id
+
+    Fake.push_step(
+      ctx.fake,
+      {:reply, [], %{content: "[Open notes](workspace:guides/field%20notes.md)"}}
+    )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, "/sessions/#{sid}?from=inbox&tag=release")
+    view |> form("#composer-form", %{content: "Show me the field notes"}) |> render_submit()
+
+    link = "#entries-stream .entry-assistant a[data-review-link]"
+    wait_until(fn -> has_element?(view, link, "Open notes") end)
+    view |> element(link, "Open notes") |> render_click()
+
+    assert_patched(
+      view,
+      ~p"/sessions/#{sid}/conversations/1?#{%{file: path, from: "inbox", tag: "release"}}"
+    )
+
+    assert has_element?(view, "#session-file-review", "File review")
+    assert has_element?(view, "#entries-stream .entry-user", "Show me the field notes")
+    assert has_element?(view, "#session-file-review a", "Open full review")
+    refute has_element?(view, "#session-file-review [data-review=save]:not([disabled])")
+    assert [{pid, _}] = Registry.lookup(ctx.pubsub, {:conversation, sid, 1})
+    assert pid == view.pid
+
+    view |> element("#close-session-file-review") |> render_click()
+    assert_patched(view, ~p"/sessions/#{sid}/conversations/1?#{%{from: "inbox", tag: "release"}}")
+    refute has_element?(view, "#session-file-review")
+
+    view |> form("#composer-form", %{content: "/review #{path}"}) |> render_submit()
+    assert has_element?(view, "#session-file-review")
+    assert {:ok, %{items: [_, _]}} = Daemon.scan_entries(sid, 1, %{}, ctx.daemon_opts)
+  end
+
   test "processes fake generation live progress and commits assistant response without real LLM calls",
        %{
          conn: conn,

@@ -1,27 +1,28 @@
 defmodule HWeb.Markdown do
-  @moduledoc "Renders untrusted assistant Markdown as a restricted set of HTML elements."
+  @moduledoc "Renders untrusted Markdown as a restricted set of HTML elements."
 
-  alias HWeb.WorkspaceMedia
+  alias HWeb.{ReviewPath, WorkspaceMedia}
 
   import Phoenix.HTML, only: [attributes_escape: 1, html_escape: 1, raw: 1]
 
   @elements ~w(p h1 h2 h3 h4 h5 h6 strong em del blockquote ul ol li pre code table thead tbody tr th td)
   @console_languages ~w(console shell-session sh-session bash-session terminal bash sh shell zsh fish powershell)
 
-  def render(text, session_id \\ nil) when is_binary(text) do
+  @doc "Renders Markdown; only a host-supplied link builder enables workspace file links."
+  def render(text, session_id \\ nil, review_link \\ nil) when is_binary(text) do
     # The parser returns a usable AST even for an unfinished streaming fence.
     {_, ast, _} = EarmarkParser.as_ast(text, gfm_tables: true)
-    raw(render_nodes(ast, session_id))
+    raw(render_nodes(ast, {session_id, review_link}))
   end
 
-  defp render_nodes(nodes, session_id), do: Enum.map(nodes, &render_node(&1, session_id))
+  defp render_nodes(nodes, context), do: Enum.map(nodes, &render_node(&1, context))
 
-  defp render_node(text, _session_id) when is_binary(text), do: escaped(text)
-  defp render_node({_, _, _, %{verbatim: true}}, _session_id), do: []
+  defp render_node(text, _context) when is_binary(text), do: escaped(text)
+  defp render_node({_, _, _, %{verbatim: true}}, _context), do: []
 
-  defp render_node({"pre", _, [{"code", attrs, children, _}], _}, _session_id) do
+  defp render_node({"pre", _, [{"code", attrs, children, _}], _}, _context) do
     language = List.keyfind(attrs, "class", 0, {"class", ""}) |> elem(1)
-    code = render_nodes(children, nil)
+    code = render_nodes(children, {nil, nil})
 
     if language in @console_languages do
       ["<pre class=\"console-block\"><code>", code, "</code></pre>"]
@@ -30,8 +31,26 @@ defmodule HWeb.Markdown do
     end
   end
 
-  defp render_node({"a", attrs, children, _}, session_id) do
+  defp render_node({"a", attrs, children, _}, {_, review_link} = context) do
     case List.keyfind(attrs, "href", 0) do
+      {"href", "workspace:" <> path} when is_function(review_link, 1) ->
+        case ReviewPath.from_reference(path) do
+          {:ok, path} ->
+            {:safe, attributes} =
+              attributes_escape([
+                {:href, review_link.(path)},
+                {:"data-phx-link", "patch"},
+                {:"data-phx-link-state", "push"},
+                {:"data-review-link", true},
+                {:aria_controls, "session-file-review"}
+              ])
+
+            ["<a", attributes, ">", render_nodes(children, context), "</a>"]
+
+          :error ->
+            render_nodes(children, context)
+        end
+
       {"href", href} ->
         case URI.new(href) do
           {:ok, %URI{scheme: scheme, host: host}}
@@ -39,20 +58,20 @@ defmodule HWeb.Markdown do
             {:safe, attributes} =
               attributes_escape(href: href, target: "_blank", rel: "noopener noreferrer")
 
-            ["<a", attributes, ">", render_nodes(children, session_id), "</a>"]
+            ["<a", attributes, ">", render_nodes(children, context), "</a>"]
 
           _ ->
-            render_nodes(children, session_id)
+            render_nodes(children, context)
         end
 
       _ ->
-        render_nodes(children, session_id)
+        render_nodes(children, context)
     end
   end
 
   # Never fetch URLs from assistant Markdown. A workspace reference is translated
   # into a same-session, raster/video-only preview through the owner endpoint.
-  defp render_node({"img", attrs, _, _}, session_id) do
+  defp render_node({"img", attrs, _, _}, {session_id, _review_link}) do
     {_, alt} = List.keyfind(attrs, "alt", 0, {"alt", ""})
 
     with true <- is_binary(session_id),
@@ -64,13 +83,13 @@ defmodule HWeb.Markdown do
     end
   end
 
-  defp render_node({tag, _, _, _}, _session_id) when tag in ~w(br hr), do: ["<", tag, ">"]
+  defp render_node({tag, _, _, _}, _context) when tag in ~w(br hr), do: ["<", tag, ">"]
 
-  defp render_node({tag, _, children, _}, session_id) when tag in @elements do
-    ["<", tag, ">", render_nodes(children, session_id), "</", tag, ">"]
+  defp render_node({tag, _, children, _}, context) when tag in @elements do
+    ["<", tag, ">", render_nodes(children, context), "</", tag, ">"]
   end
 
-  defp render_node({_, _, children, _}, session_id), do: render_nodes(children, session_id)
+  defp render_node({_, _, children, _}, context), do: render_nodes(children, context)
 
   defp render_media({:image, url}, alt) do
     {:safe, attrs} = attributes_escape(src: url, alt: alt, loading: "lazy", decoding: "async")

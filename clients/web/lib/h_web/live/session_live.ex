@@ -18,6 +18,7 @@ defmodule HWeb.SessionLive do
     InboxComponents,
     InboxFilter,
     Layouts,
+    ReviewPath,
     SessionTree,
     SlashCommands,
     Transcript
@@ -38,6 +39,7 @@ defmodule HWeb.SessionLive do
         session_id: session_id,
         conversation_id: cid,
         from_inbox?: from_inbox?,
+        review_file: nil,
         inbox_filter: inbox_filter,
         subscribed_cid: nil,
         catalog: CatalogState.new(),
@@ -106,7 +108,8 @@ defmodule HWeb.SessionLive do
     socket =
       assign(socket,
         from_inbox?: params["from"] == "inbox",
-        inbox_filter: inbox_filter
+        inbox_filter: inbox_filter,
+        review_file: if(ReviewPath.valid?(params["file"]), do: params["file"])
       )
 
     cond do
@@ -2061,20 +2064,37 @@ defmodule HWeb.SessionLive do
     end
   end
 
-  defp execute_slash_command(socket, cmd, _arg, _request_id) when cmd in ["/review", "/files"] do
-    {:noreply,
-     socket
-     |> clear_composer_and_draft()
-     |> unsubscribe_current()
-     |> push_navigate(
-       to:
-         InboxFilter.review_path(
-           socket.assigns.session_id,
-           socket.assigns.inbox_filter,
-           socket.assigns.from_inbox?,
-           socket.assigns.conversation_id
-         )
-     )}
+  defp execute_slash_command(socket, cmd, file, _request_id) when cmd in ["/review", "/files"] do
+    a = socket.assigns
+
+    case file do
+      "" ->
+        {:noreply,
+         socket
+         |> clear_composer_and_draft()
+         |> unsubscribe_current()
+         |> push_navigate(
+           to:
+             InboxFilter.review_path(
+               a.session_id,
+               a.inbox_filter,
+               a.from_inbox?,
+               a.conversation_id
+             )
+         )}
+
+      path ->
+        if ReviewPath.valid?(path) do
+          {:noreply,
+           socket
+           |> assign(error_banner: nil, info_banner: nil)
+           |> clear_composer_and_draft()
+           |> push_patch(to: conversation_review_path(a, path))}
+        else
+          {:noreply,
+           assign(socket, error_banner: "Use a workspace-relative file path with /review.")}
+        end
+    end
   end
 
   defp execute_slash_command(socket, "/model", "", _request_id) do
@@ -2511,6 +2531,10 @@ defmodule HWeb.SessionLive do
 
   defp generate_request_id do
     "hweb-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+  end
+
+  defp conversation_review_path(a, path) do
+    InboxFilter.session_path(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id, path)
   end
 
   defp normalize_cid(nil), do: "1"

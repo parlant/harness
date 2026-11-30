@@ -1,5 +1,9 @@
 <% profile = profile(@session, @cwd_missing?, @model_groups, @provider_filter, @agent) %>
-<div id="session" class="screen session-shell" phx-hook="SessionSidebar">
+<div
+  id="session"
+  class={["screen session-shell", @review_file && "has-file-review"]}
+  phx-hook="SessionSidebar"
+>
   <Layouts.app_bar
     title={session_title(@session, @session_id)}
     section={:session}
@@ -43,6 +47,7 @@
         data-session-sidebar-toggle
         aria-label="Session sidebar"
         title="Session sidebar"
+        hidden={not is_nil(@review_file)}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect
           x="3"
@@ -151,6 +156,7 @@
                   id={dom_id}
                   entry={entry}
                   session_id={@session_id}
+                  review_link={&conversation_review_path(assigns, &1)}
                   can_fork?={@session != nil && @session.status != "archived"}
                 />
             <% end %>
@@ -627,6 +633,47 @@
       <ConversationComponents.stop_button :if={@run_active?} id="stop-btn" compact />
     </footer>
   </main>
+  <aside
+    :if={@review_file}
+    id="session-file-review"
+    class="session-file-pane"
+    data-review-file={@review_file}
+    aria-labelledby="session-file-review-title"
+  >
+    <header class="app-panel-header">
+      <h2 id="session-file-review-title" tabindex="-1">File review</h2>
+      <div class="session-file-actions">
+        <.link
+          class="btn btn-sm"
+          navigate={
+            InboxFilter.review_path(
+              @session_id,
+              @inbox_filter,
+              @from_inbox?,
+              @conversation_id,
+              @review_file
+            )
+          }
+        >Open full review</.link>
+        <.link
+          id="close-session-file-review"
+          class="bar-button"
+          patch={conversation_review_path(assigns, nil)}
+          replace
+          aria-label="Close file review"
+          title="Close file review"
+        >×</.link>
+      </div>
+    </header>
+    <.live_component
+      module={HWeb.FilePane}
+      id="session-file-pane"
+      session_id={@session_id}
+      conversation_id={@conversation_id}
+      path={@review_file}
+      readonly?={true}
+    />
+  </aside>
   <aside
     id="session-details"
     class="session-sidebar"

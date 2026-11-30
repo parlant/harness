@@ -597,6 +597,7 @@ body {
 .session-shell > .app-bar { grid-area: 1 / 1 / 2 / -1; }
 .session-shell > .session-main { grid-area: 2 / 1 / 3 / 2; }
 .session-shell[data-sidebar-open] { grid-template-columns: minmax(0, 1fr) min(24rem, 38vw); }
+.session-shell.has-file-review { grid-template-columns: minmax(0, 1fr) minmax(22rem, 48%); }
 .session-sidebar {
   grid-area: 2 / 2 / 3 / 3;
   min-height: 0;
@@ -609,6 +610,18 @@ body {
   background: var(--surface);
 }
 .session-sidebar:not([hidden]) { display: flex; flex-direction: column; gap: 14px; }
+.session-file-pane {
+  grid-area: 2 / 2 / 3 / 3;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 10px max(10px, env(safe-area-inset-bottom));
+  border-inline-start: 1px solid var(--border);
+  background: var(--surface);
+}
+.session-file-actions { display: flex; align-items: center; gap: 4px; }
+.session-file-pane > :last-child { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .session-sidebar .app-panel-header { flex: none; }
 .session-sidebar .section-title { margin: 0; }
 .session-sidebar-error { display: none; }
@@ -1336,8 +1349,9 @@ summary.activity-caption:hover { background: var(--surface-2); }
   .bar-button, .app-menu :is(a, button) { min-height: 44px; }
   .bar-button { min-width: 44px; }
   .tag-chip button { min-width: 36px; min-height: 36px; }
-  .session-shell[data-sidebar-open] { grid-template-columns: minmax(0, 1fr); }
-  .session-shell[data-sidebar-open] > .session-main { visibility: hidden; }
+  .session-shell:is([data-sidebar-open], .has-file-review) { grid-template-columns: minmax(0, 1fr); }
+  .session-shell:is([data-sidebar-open], .has-file-review) > .session-main { visibility: hidden; }
+  .session-file-pane { grid-area: 2 / 1 / 3 / 2; border: 0; }
   .session-sidebar { grid-area: 2 / 1 / 3 / 2; border: 0; }
   .session-sidebar-error { display: block; margin: 0; }
   .app-panel select.input { min-height: 44px; }

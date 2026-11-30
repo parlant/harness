@@ -52,9 +52,11 @@ defmodule HWeb.InboxFilter do
 
   def inbox_path(filter), do: ~p"/inbox?#{params(filter)}"
 
-  def session_path(sid, filter, from_inbox? \\ true, cid \\ nil) do
+  def session_path(sid, filter, from_inbox? \\ true, cid \\ nil, file \\ nil) do
     params =
       filter |> params() |> then(&if(from_inbox?, do: Map.put(&1, :from, "inbox"), else: &1))
+
+    params = if file, do: Map.put(params, :file, file), else: params
 
     if cid do
       ~p"/sessions/#{sid}/conversations/#{cid}?#{params}"
@@ -63,10 +65,11 @@ defmodule HWeb.InboxFilter do
     end
   end
 
-  def review_path(sid, filter, from_inbox?, cid \\ nil) do
+  def review_path(sid, filter, from_inbox?, cid \\ nil, file \\ nil) do
     query = params(filter)
     query = if from_inbox?, do: Map.put(query, :from, "inbox"), else: query
     query = if cid, do: Map.put(query, :conversation, cid), else: query
+    query = if file, do: Map.put(query, :path, file), else: query
     ~p"/sessions/#{sid}/review?#{query}"
   end
 

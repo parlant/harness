@@ -46,6 +46,24 @@ defmodule HWeb.MarkdownTest do
     end
   end
 
+  describe "render/3" do
+    test "allows only validated workspace destinations through the host's internal link builder" do
+      text = "[Read it](workspace:docs/what%3F%26%22%23.md)"
+      link = fn path -> "/sessions/demo?" <> URI.encode_query(file: path, from: "inbox") end
+      html = safe_to_string(Markdown.render(text, "demo", link))
+
+      assert html =~ ~s(href="/sessions/demo?file=docs%2Fwhat%3F%26%22%23.md&amp;from=inbox")
+      assert html =~ ~s(data-phx-link="patch" data-phx-link-state="push")
+      assert html =~ ~s(>Read it</a>)
+      assert safe_to_string(Markdown.render(text, "demo")) == "<p>Read it</p>"
+
+      for path <- ["../secret", "/etc/passwd", "x/.git/config", "%2e%2e/x", "%00", "a%5Cb"] do
+        assert safe_to_string(Markdown.render("[Don't open](workspace:#{path})", "demo", link)) ==
+                 "<p>Don&#39;t open</p>"
+      end
+    end
+  end
+
   describe "render/1" do
     test "renders headings, lists, links, inline code, and tables" do
       html =

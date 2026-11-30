@@ -109,16 +109,16 @@ defmodule HWeb.SlashCommands do
     },
     %{
       name: "/review",
-      usage: "/review",
-      arg_hint: nil,
-      takes_arg: false,
-      description: "Open workspace file review"
+      usage: "/review [<file>]",
+      arg_hint: "[<file>]",
+      takes_arg: true,
+      description: "Browse workspace files or preview one file beside the conversation"
     },
     %{
       name: "/files",
-      usage: "/files",
-      arg_hint: nil,
-      takes_arg: false,
+      usage: "/files [<file>]",
+      arg_hint: "[<file>]",
+      takes_arg: true,
       description: "Open workspace file review (alias for /review)"
     },
     %{

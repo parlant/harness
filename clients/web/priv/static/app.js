@@ -150,10 +150,23 @@ import {Completer, DirectoryComplete} from "./completion.js";
 
         const narrow = matchMedia("(max-width: 860px)");
         const trigger = () => this.el.querySelector("#session-details-button");
+        let currentFile, reviewOpener;
         this.renderSidebar = () => {
-          this.el.toggleAttribute("data-sidebar-open", open);
-          this.el.querySelector("#session-details").hidden = !open;
-          trigger().setAttribute("aria-expanded", String(open));
+          const pane = this.el.querySelector("#session-file-review");
+          const detailsOpen = open && !pane;
+          this.el.toggleAttribute("data-sidebar-open", detailsOpen);
+          this.el.querySelector("#session-details").hidden = !detailsOpen;
+          trigger().setAttribute("aria-expanded", String(detailsOpen));
+
+          const file = pane?.dataset.reviewFile;
+          if (file && file !== currentFile) {
+            pane.querySelector("h2").focus({preventScroll: true});
+          } else if (!file && currentFile && !this.el.contains(document.activeElement)) {
+            const restore = reviewOpener?.isConnected ? reviewOpener : this.el.querySelector("#transcript-scroll");
+            restore?.focus({preventScroll: true});
+            reviewOpener = null;
+          }
+          currentFile = file;
         };
         const setOpen = (value, returnFocus = true) => {
           open = value;
@@ -162,6 +175,11 @@ import {Completer, DirectoryComplete} from "./completion.js";
           if (!open && returnFocus) trigger().focus({preventScroll: true});
         };
         this.el.addEventListener("click", event => {
+          const reviewLink = event.target.closest("[data-review-link]");
+          if (reviewLink && event.button === 0 &&
+              !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+            reviewOpener = reviewLink;
+          }
           if (event.target.closest("[data-session-sidebar-toggle]")) {
             setOpen(!open);
           } else if (open && narrow.matches && event.button === 0 &&
@@ -171,7 +189,10 @@ import {Completer, DirectoryComplete} from "./completion.js";
           }
         }, {signal});
         this.el.addEventListener("keydown", event => {
-          if (event.key === "Escape" && !event.defaultPrevented && open &&
+          if (event.key === "Escape" && !event.defaultPrevented && event.target.closest("#session-file-review")) {
+            event.preventDefault();
+            this.el.querySelector("#close-session-file-review").click();
+          } else if (event.key === "Escape" && !event.defaultPrevented && open &&
               event.target.closest("#session-details, #session-details-button") &&
               !this.el.querySelector(".app-menu:popover-open")) {
             event.preventDefault();
