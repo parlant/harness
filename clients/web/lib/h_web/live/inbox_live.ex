@@ -88,13 +88,6 @@ defmodule HWeb.InboxLive do
     {:noreply, push_patch(socket, to: InboxFilter.inbox_path(filter), replace: true)}
   end
 
-  def handle_event("refresh", _params, socket) do
-    {:noreply,
-     socket
-     |> load_catalog()
-     |> recompute_view()}
-  end
-
   def handle_event("dismiss_error", _params, socket) do
     {:noreply, assign(socket, :error_banner, nil)}
   end
