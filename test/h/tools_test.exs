@@ -470,4 +470,39 @@ defmodule H.ToolsTest do
       assert Enum.map(kind_res.details["matches"], & &1["id"]) == [4]
     end
   end
+
+  describe "Bash output sanitization" do
+    test "validates optional boolean sanitize argument in schema" do
+      assert {:ok, _} = Tool.validate_args(Bash, %{"command" => "echo hi"})
+      assert {:ok, _} = Tool.validate_args(Bash, %{"command" => "echo hi", "sanitize" => true})
+      assert {:ok, _} = Tool.validate_args(Bash, %{"command" => "echo hi", "sanitize" => false})
+      assert {:error, _} = Tool.validate_args(Bash, %{"command" => "echo hi", "sanitize" => "no"})
+    end
+
+    test "sanitize_output/1 strips ANSI colors, OSC/CSI escapes, control chars, CR progress bars, and excess blanks" do
+      raw =
+        "\e]0;Terminal Title\a" <>
+          "\e[32mCompiling\e[0m\r\e[32mCompiled 10/10\e[0m   \r\n" <>
+          "\e[1;31merror:\e[0m bad\x07\x00 value\n\n\n\n" <>
+          "done\t  \n"
+
+      assert Bash.sanitize_output(raw) == "Compiled 10/10\nerror: bad value\n\ndone\n"
+    end
+
+    test "execute/2 sanitizes output by default and preserves raw output when sanitize: false", %{
+      env: env
+    } do
+      cmd = "printf '\\033[31mred\\033[0m\\r\\033[32mgreen\\033[0m\\n'"
+
+      assert {:ok, %{content: [%{"text" => sanitized}], details: %{sanitized: true}}} =
+               Bash.execute(%{"command" => cmd}, %{env: env})
+
+      assert sanitized == "green\n"
+
+      assert {:ok, %{content: [%{"text" => raw}], details: %{sanitized: false}}} =
+               Bash.execute(%{"command" => cmd, "sanitize" => false}, %{env: env})
+
+      assert raw == "\e[31mred\e[0m\r\e[32mgreen\e[0m\n"
+    end
+  end
 end
