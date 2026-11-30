@@ -154,6 +154,17 @@ embedded. The authenticated file preview limits each file to 16 MiB. Only the
 reference is saved in the reply, so leave the file in place if the preview
 should remain available.
 
+### Open a file alongside the conversation
+
+Write a workspace-relative link in an assistant reply, for example
+`[Read the guide](workspace:docs/field%20guide.md)`. Clicking it opens a read-only
+file pane beside the transcript. On a narrow screen it takes the transcript's
+place until you close it. You can also type `/review docs/field guide.md` in the
+composer; `/review` without a path opens the full browser. Use **Open full review**
+for editing, Git comparison, and comments. These links refer to the current
+working file, not to a snapshot captured when the reply was written. They do not
+read the file until opened and do not send a prompt or start a run.
+
 In the composer, type `/` at the start of a message for slash commands, or
 `@` anywhere for workspace files. Pick a suggestion by tapping it or pressing
 `Tab`; `→` also accepts a visible inline hint at the end of the draft. Picking an

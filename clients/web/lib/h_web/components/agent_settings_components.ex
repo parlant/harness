@@ -20,7 +20,12 @@ defmodule HWeb.AgentSettingsComponents do
     ~H"""
     <Layouts.panel id={@id} title={@title} wide>
       <div class="agent-settings-dialog">
-        <div class="agent-settings-tabs" role="tablist" aria-label="Settings section">
+        <div
+          class="agent-settings-tabs"
+          role="tablist"
+          aria-label="Settings section"
+          aria-orientation="vertical"
+        >
           <button
             type="button"
             role="tab"
@@ -57,34 +62,38 @@ defmodule HWeb.AgentSettingsComponents do
             phx-value-tab="agents"
           >AGENTS.md</button>
         </div>
-        <div role="tabpanel" class="agent-settings-pane" hidden={@active_tab != "agent"}>
-          {render_slot(@agent)}
+        <div class="agent-settings-body">
+          <div role="tabpanel" class="agent-settings-pane" hidden={@active_tab != "agent"}>
+            {render_slot(@agent)}
+          </div>
+          <div
+            :if={@policy != []}
+            role="tabpanel"
+            class="agent-settings-pane"
+            hidden={@active_tab != "policy"}
+          >
+            {render_slot(@policy)}
+          </div>
+          <div
+            :if={@budget != []}
+            role="tabpanel"
+            class="agent-settings-pane"
+            hidden={@active_tab != "budget"}
+          >
+            {render_slot(@budget)}
+          </div>
+          <div
+            :if={@agents_available}
+            role="tabpanel"
+            class="agent-settings-pane"
+            hidden={@active_tab != "agents"}
+          >
+            {render_slot(@agents)}
+          </div>
         </div>
-        <div
-          :if={@policy != []}
-          role="tabpanel"
-          class="agent-settings-pane"
-          hidden={@active_tab != "policy"}
-        >
-          {render_slot(@policy)}
+        <div :if={@actions != []} class="agent-panel-actions agent-settings-actions">
+          {render_slot(@actions)}
         </div>
-        <div
-          :if={@budget != []}
-          role="tabpanel"
-          class="agent-settings-pane"
-          hidden={@active_tab != "budget"}
-        >
-          {render_slot(@budget)}
-        </div>
-        <div
-          :if={@agents_available}
-          role="tabpanel"
-          class="agent-settings-pane"
-          hidden={@active_tab != "agents"}
-        >
-          {render_slot(@agents)}
-        </div>
-        <div :if={@actions != []} class="agent-panel-actions">{render_slot(@actions)}</div>
       </div>
     </Layouts.panel>
     """

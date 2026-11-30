@@ -112,7 +112,7 @@
         <p :if={@commit} class="review-hint muted">
           {case @commit.base do
             "empty" -> "Changes in the initial commit"
-            nil -> "The parent isn't available locally. Use All files to browse this commit."
+            nil -> "The parent isn't available locally. Use Files to browse this commit."
             base -> "Changes from first parent #{String.slice(base, 0, 12)}"
           end}
         </p>
@@ -124,7 +124,7 @@
             {if @commit, do: "No changes in this directory.", else: "No git changes."}
           </p>
           <p :if={@browser.git.truncated?} class="review-hint muted">
-            Change list capped. Use All files for the full tree.
+            Change list capped. Use Files for the full tree.
           </p>
           <ul class="review-list">
             <li :for={entry <- @browser.git.entries}>
@@ -146,7 +146,7 @@
           </ul>
         <% else %>
           <p :if={@browser.git != :parent_unavailable} class="review-hint muted">
-            Git changes unavailable. Browse All files instead.
+            Git changes unavailable. Browse Files instead.
           </p>
         <% end %>
       </div>
@@ -168,7 +168,6 @@
               "Open a file to view it, compare it with HEAD, or select text and leave a comment in this session."
           end}
         </p>
-        <button type="button" class="btn" data-open-review-browser>Browse files</button>
       </div>
       <.live_component
         :if={@file}

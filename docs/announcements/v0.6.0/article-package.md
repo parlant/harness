@@ -140,3 +140,11 @@ These blockers keep the package out of `_drafts/` under the editorial Draft gate
 4. Preview with drafts, run `make verify`, perform the unslop/read-aloud review, and collect final approval.
 5. Publish and verify the live canonical page and social preview.
 6. Only then insert the article URL into the separately approved LinkedIn and ElixirForum drafts.
+
+## Additional integrated 0.6.0 workbench scope (pre-tag candidate)
+
+The integrated 0.6.0 release candidate also includes:
+- Filtered empty existing Inbox folder creation (`+ New`) sharing the same workspace-group flow.
+- A shared vertical-tabbed Agent settings dialog (`HWeb.AgentSettingsComponents`) across Inbox/Workspace session creation and `SessionLive` settings, with Provider → Model → Thinking selection, optional Approvals/Run budget tabs, and a conditional existing `AGENTS.md` tab backed by revision-checked, lease-guarded `GET/POST /api/v1/workspaces/agents`.
+- Upgraded file review (`HWeb.FilePane`): opens directly on the Files tree (with Git changes and History tabs), line wrap on by default with toggle, a compile-time representation registry with safe built-in Markdown preview, bounded 64 KiB read-only byte paging for oversized working-tree UTF-8 files across host and remote environments, and side-by-side read-only file review panes in conversations (`workspace:` Markdown links and `/review <file>`).
+- Shared H mark icon on the `hiness.dev · CLI & Manual` footer link across both `hiness.dev` and `hiness.app`.

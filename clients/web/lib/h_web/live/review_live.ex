@@ -1,7 +1,7 @@
 defmodule HWeb.ReviewLive do
   use HWeb, :live_view
 
-  alias HWeb.{Backend, FilePane, InboxFilter, Layouts, Workbench}
+  alias HWeb.{Backend, FilePane, InboxFilter, Layouts, ReviewPath, Workbench}
 
   @refresh_ms 2500
   @max_open_dirs 48
@@ -377,20 +377,10 @@ defmodule HWeb.ReviewLive do
     do: entry[:working] == "D" || (entry[:staged] == "D" && !entry[:untracked])
 
   defp initial_file(path) do
-    if valid_initial_path?(path),
+    if ReviewPath.valid?(path),
       do: %{path: path, deleted?: false, changed?: false},
       else: nil
   end
-
-  defp valid_initial_path?(path) when is_binary(path) and byte_size(path) in 1..4096 do
-    String.valid?(path) and not String.contains?(path, [<<0>>, <<10>>, <<13>>, "\\"]) and
-      Enum.all?(
-        String.split(path, "/"),
-        &(&1 not in ["", ".", ".."] and String.downcase(&1) != ".git")
-      )
-  end
-
-  defp valid_initial_path?(_), do: false
 
   defp reveal_initial_file(%{assigns: %{file: %{path: path}}} = socket) do
     path

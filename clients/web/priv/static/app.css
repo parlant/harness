@@ -1296,11 +1296,56 @@ summary.activity-caption:hover { background: var(--surface-2); }
   padding: 10px 12px;
 }
 .agent-config-fields { display: grid; gap: 12px; }
-.agent-settings-dialog { display: grid; gap: 14px; }
-.agent-settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
-.agent-settings-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 8px 12px; cursor: pointer; }
-.agent-settings-tab.is-active { border-bottom-color: var(--accent); color: var(--text); }
+.agent-settings-dialog {
+  display: grid;
+  grid-template-columns: minmax(9.5rem, 11rem) minmax(0, 1fr);
+  gap: 14px 18px;
+  align-items: start;
+}
+.agent-settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-inline-end: 1px solid var(--border);
+  padding-inline-end: 10px;
+}
+.agent-settings-tab {
+  border: 0;
+  border-inline-start: 2px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 10px;
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+.agent-settings-tab:hover { background: var(--surface-2); color: var(--text); }
+.agent-settings-tab.is-active {
+  border-inline-start-color: var(--accent);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.agent-settings-body { min-width: 0; }
 .agent-settings-pane { display: grid; gap: 12px; }
+.agent-settings-actions {
+  grid-column: 1 / -1;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 680px) {
+  .agent-settings-dialog { grid-template-columns: minmax(0, 1fr); }
+  .agent-settings-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+    padding-inline-end: 0;
+    padding-bottom: 8px;
+  }
+  .agent-settings-tab { border-inline-start: 0; border-bottom: 2px solid transparent; }
+  .agent-settings-tab.is-active { border-bottom-color: var(--accent); }
+}
 .agent-settings-editor { width: 100%; min-height: min(45vh, 28rem); resize: vertical; line-height: 1.45; }
 .agent-settings-save-row { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 10px; }
 .agent-note { margin: 0; }

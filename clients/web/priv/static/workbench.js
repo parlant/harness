@@ -28,7 +28,7 @@ export const PaneSplitter = {
     const narrow = matchMedia("(max-width: 860px)");
     const controller = this.drawerEvents = new AbortController();
     const {signal} = controller;
-    let open = false;
+    let open = !pane.querySelector("[data-file-pane]");
     const render = () => {
       const showing = narrow.matches && open;
       pane.toggleAttribute("data-drawer-open", showing);

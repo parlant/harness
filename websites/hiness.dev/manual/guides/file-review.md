@@ -16,6 +16,18 @@ Open **Review files** in `hiweb` to pin a review comment to an exact file path, 
 - From **Workspaces**, click **Review files** to open a dedicated review session for that directory (H reuses your latest empty review session if one already exists).
 - From **Inbox**, click **Files** on any session row to open file review inside that session.
 
+## Read a file beside its conversation
+
+An assistant reply can link a working file with Markdown such as
+`[Read the guide](workspace:docs/guide.md)`. Open it to preview the file without
+leaving your branch. On a phone, close the preview to return to the transcript.
+Type `/review docs/guide.md` to open the same pane from the composer. This pane
+is read-only; choose **Open full review** to edit or leave comments.
+
+In the full browser, select a path in **All files** or **Changes**. Long lines
+wrap by default. Turn **Wrap** off when you want to scroll across columns. Choose
+**Markdown** to read a Markdown document without running embedded HTML or scripts.
+
 ## Comment on a line removed by a commit
 
 1. Switch the review mode to **History** and select a local commit from the list (or enter its commit hash). **Changes** compares the selected commit against its first parent directly from the Git object store.
@@ -29,4 +41,4 @@ Switch the review mode to **Working tree**, where **HEAD** and **Diff** compare 
 
 If another process or agent turn modified the file while you were editing, `hiweb` blocks the save so you do not overwrite the newer file. Copy your draft text, reload the current file from disk, and apply your change against the updated contents.
 
-The browser file review viewer reads UTF-8 text files up to 512 KiB and skips symlinks and `.git/`. See the [web client reference](https://github.com/parlant/harness/blob/main/clients/web/README.md) for implementation details.
+Full-document editing, Markdown preview, diffs and line comments remain bounded to 512 KiB of UTF-8 text. Larger working-tree text files open as read-only byte chunks; there is no large-file edit or Git-history paging. The browser skips symlinks and `.git/`. See the [web client reference](https://github.com/parlant/harness/blob/main/clients/web/README.md) for implementation details.

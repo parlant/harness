@@ -50,6 +50,7 @@
 | `GET /sessions/:sid/conversations/:cid/events` | Conversation view as `text/event-stream` (below). |
 | `GET /sessions/:sid/conversations/:cid/extension-status` | Cached read-only scalar extension status projections (`version`, `session_id`, `conversation_id`, `model`, `max_age_ms`, `extensions`) with zero provider I/O on read. |
 | `POST /sessions/:sid/signals` | Owner-authenticated external wake signal delivery (`request_id`, `topic`, bounded `payload <= 16 KiB`). Persists idempotent receipt in `{:session, "signals"}` and wakes any matching parked `wait_signal` task across loaded or unloaded sessions. |
+| `GET /workspaces/agents`; `POST /workspaces/agents` | Read or revision-check and save the existing root `AGENTS.md` for `env_id` and `cwd` without creating a session. Save takes `revision` and `text` and uses the workspace writer lease. |
 | `POST /workspaces/review`; `GET /sessions/:sid/review`; `GET /sessions/:sid/review/file`; `POST /sessions/:sid/review/file` | Session-backed workspace Git/file review and revision-checked working-tree save endpoints consumed by `HWeb.Backend.HTTP`. An optional nonnegative byte `offset` on the file GET returns a working-tree UTF-8 `text_page` of at most 64 KiB and a UTF-8-safe `next_offset`; media and historical partial reads are explicitly unsupported. Omitting `offset` preserves the bounded full-read contract. |
 | `POST /sessions/:sid/commands` | Command envelope → receipt. |
 
@@ -76,6 +77,17 @@ Closing the response detaches the consumer. It cannot interrupt a syscall;
 late work is discarded when the syscall returns. Listing order and membership
 are not a filesystem snapshot. Remote/custom environments currently emit one
 snapshot batch. Existing `GET /api/v1/fs` behavior is unchanged.
+
+## Read a large working file in review
+
+`GET /api/v1/sessions/:sid/review/file?path=<workspace-relative>&offset=0`
+requests at most 64 KiB of UTF-8 text. The response has `kind: "text_page"`,
+`text`, the starting byte `offset`, `next_offset` (or `null` at EOF), and
+`archived`. Use the returned `next_offset` instead of adding a fixed page size;
+a page can end early to avoid splitting a UTF-8 character. Each page opens the
+current working file, so bytes may change between requests. There is no edit
+revision or snapshot cursor. Omitting `offset` keeps the bounded whole-file
+response. Paging is for working-tree text, not Git revisions or media.
 
 ## Commands
 

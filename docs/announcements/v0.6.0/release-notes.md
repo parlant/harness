@@ -6,7 +6,7 @@ H 0.6.0 makes the local Workspace picker useful sooner in large directories. It 
 
 The web workbench now presents the stock model catalog alongside provider settings and model selection. OpenRouter Auto can report the routed model and usage cost, and validated OpenRouter reasoning details survive supported tool continuations. OpenRouter chooses the underlying model and provider. Reported model and cost fields come from OpenRouter, and missing costs remain unknown. Review the provider's privacy, retention, routing and spending controls before sending sensitive context.
 
-This release also adds a concrete web extension host. The bundle includes optional turn-metrics and analytics packages with local session indexing and CSP-compatible charts. Core session state remains independent of those views. Inbox and Workspace filtering share more of the session UI, and Workspace can preview supported local media.
+This release also upgrades the browser session workflow and file review workbench, and adds a concrete web extension host. The bundle includes optional turn-metrics and analytics packages with local session indexing and CSP-compatible charts. Core session state remains independent of those views. Inbox and Workspace filtering share more of the session UI, and Workspace can preview supported local media.
 
 ## Highlights
 
@@ -15,7 +15,9 @@ This release also adds a concrete web extension host. The bundle includes option
 - Browse the independent stock model catalog, configure providers, and choose models in hiweb.
 - Select OpenRouter Auto explicitly, retain validated reasoning details across supported tool turns, and record valid provider-reported model and charge metadata.
 - Load optional hiweb extension routes and slots at startup; bundle turn metrics and local multi-source analytics views.
-- Filter Inbox sessions by working directory, tag or text and reuse the same session presentation in Workspace.
+- Filter Inbox sessions by working directory, tag or text, start a new session directly from a filtered empty existing folder, and reuse the same session presentation in Workspace.
+- Use a shared vertical-tabbed Agent settings dialog (Provider → Model → Thinking, Approvals, Run budget, and conditional existing `AGENTS.md` editing) for both session creation and session configuration.
+- Open the full file review browser directly on the Files tree (with Git changes and History one click away), toggle line wrapping (on by default), view safe Markdown through a compile-time `FilePane` representation registry, page oversized working-tree UTF-8 files in 64 KiB read-only chunks, and open `workspace:` links or `/review <file>` beside the conversation.
 - Normalize recognized transient Finch/Mint transport failures into H's persisted provider retry path.
 
 ## Upgrade and compatibility notes
