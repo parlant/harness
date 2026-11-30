@@ -696,26 +696,15 @@
   >
     <header class="app-panel-header">
       <h2 id="session-details-title">Session details</h2>
-      <div class="sidebar-header-actions">
-        <.link
-          id="sidebar-settings-link"
-          navigate={~p"/settings"}
-          class="bar-button"
-          aria-label="Settings"
-          title="Settings"
-        >
-          <.icon name={:settings} />
-        </.link>
-        <button
-          type="button"
-          class="bar-button"
-          data-session-sidebar-toggle
-          aria-label="Close session sidebar"
-          title="Close"
-        >
-          <.icon name={:x} />
-        </button>
-      </div>
+      <button
+        type="button"
+        class="bar-button"
+        data-session-sidebar-toggle
+        aria-label="Close session sidebar"
+        title="Close"
+      >
+        <.icon name={:x} />
+      </button>
     </header>
     <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
       {@error_banner}
@@ -750,18 +739,6 @@
               </div>
             </div>
           </div>
-        <% %{kind: :builtin, id: "session-context"} -> %>
-          <section
-            :if={context_md = running_context_markdown(assigns)}
-            id="sidebar-running-context"
-            class="sidebar-section sidebar-divider"
-            aria-labelledby="sidebar-running-context-title"
-          >
-            <h3 id="sidebar-running-context-title" class="section-title">Running context</h3>
-            <div class="markdown running-context-sidebar-body">
-              {Markdown.render(context_md, @session_id)}
-            </div>
-          </section>
         <% %{kind: :builtin, id: "session-lineage"} -> %>
           <div
             :if={@session_parent}
@@ -1036,7 +1013,7 @@
       />
     </:agents>
     <:actions>
-      <.link id="provider-settings-link" navigate={~p"/settings/providers"}>Manage settings</.link>
+      <.link id="provider-settings-link" navigate={~p"/settings"}>Manage settings</.link>
       <button type="button" class="btn" data-close-panel>Done</button>
     </:actions>
   </AgentSettingsComponents.dialog>

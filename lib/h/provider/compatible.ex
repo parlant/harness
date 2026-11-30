@@ -64,6 +64,13 @@ defmodule H.Provider.Compatible do
 
   def parse_edit(_), do: {:error, :invalid_provider_config}
 
+  def parse_remove(%{"id" => id, "revision" => revision} = params)
+      when map_size(params) == 2 and is_binary(revision) and byte_size(revision) == 43 do
+    if provider_id?(id), do: {:ok, {id, revision}}, else: {:error, :invalid_provider_config}
+  end
+
+  def parse_remove(_), do: {:error, :invalid_provider_config}
+
   # Called only by Accounts, the serialized writer under the daemon's store lock.
   def stage(dir, {id, provider, url, expected}, running, key_exists?) do
     with {:ok, document, saved} <- read(dir),
@@ -77,6 +84,24 @@ defmodule H.Provider.Compatible do
         _ -> {:error, :provider_config_unavailable}
       end
     else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_provider_config}
+    end
+  end
+
+  def remove(dir, {id, expected}) do
+    with {:ok, document, _saved} <- read(dir),
+         :ok <- check_revision(document, expected),
+         true <- Map.has_key?(document["providers"], id),
+         next = update_in(document["providers"], &Map.delete(&1, id)),
+         {:ok, _} <- parse(next),
+         bytes when byte_size(bytes) <= @max_bytes <- JSON.encode!(next) <> "\n" do
+      case H.Accounts.File.replace(dir, Path.join(dir, @filename), bytes) do
+        :ok -> :ok
+        _ -> {:error, :provider_config_unavailable}
+      end
+    else
+      false -> {:error, :unknown_provider_config}
       {:error, _} = error -> error
       _ -> {:error, :invalid_provider_config}
     end

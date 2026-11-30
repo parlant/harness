@@ -306,6 +306,20 @@ defmodule H.HTTP.Router do
     send_login(conn, result)
   end
 
+  post "/api/v1/provider-catalog/remove" do
+    {_daemon, opts} = daemon_config(conn)
+
+    result =
+      H.Daemon.Maintenance.admit(opts, fn ->
+        case H.Accounts.remove_provider(opts[:accounts], conn.body_params) do
+          :ok -> {:ok, %{"ok" => true}}
+          other -> other
+        end
+      end)
+
+    send_login(conn, result)
+  end
+
   get "/api/v1/workspaces/agents" do
     conn = fetch_query_params(conn)
     {daemon, daemon_opts} = daemon_config(conn)

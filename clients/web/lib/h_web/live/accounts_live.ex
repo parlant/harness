@@ -3,35 +3,16 @@ defmodule HWeb.AccountsLive do
 
   alias HWeb.{AgentSettingsComponents, Backend, Layouts, ModelCatalog}
 
-  @tabs ~w(catalogue keys codex providers)
-
-  @example_model %{
-    "vendor/model-id" => %{
-      "name" => "Model display name",
-      "context_window" => 128_000,
-      "max_output_tokens" => 8_192,
-      "supports_reasoning" => false,
-      "supports_images" => false,
-      "price_per_million_tokens" => %{
-        "input" => 0,
-        "output" => 0,
-        "cache_read" => 0,
-        "cache_write" => 0
-      }
-    }
-  }
+  @tabs ~w(catalogue keys codex)
 
   @impl true
   def mount(params, _session, socket) do
-    action = socket.assigns.live_action
-
     {:ok,
      socket
      |> assign(
-       active_tab: normalize_tab(params, action),
+       active_tab: normalize_tab(params),
        flow: nil,
-       selected_key_provider: if(action != :providers, do: params["provider"]),
-       selected_custom_provider: if(action == :providers, do: params["provider"]),
+       selected_key_provider: params["provider"],
        sources: [],
        allow_credits: false,
        codex_credits_error: nil,
@@ -42,21 +23,16 @@ defmodule HWeb.AccountsLive do
        catalogue_note: nil,
        keys_note: nil,
        provider_catalog: nil,
-       provider_editor: nil,
-       provider_running: [],
-       model_groups: %{}
+       provider_running: []
      )
      |> refresh()}
   end
 
   @impl true
   def handle_params(params, _uri, socket) do
-    action = socket.assigns.live_action
-
     tab =
       cond do
         params["tab"] in @tabs -> params["tab"]
-        action == :providers -> "providers"
         is_binary(params["provider"]) and params["provider"] != "" -> "keys"
         true -> socket.assigns.active_tab
       end
@@ -66,42 +42,16 @@ defmodule HWeb.AccountsLive do
         do: params["provider"] || socket.assigns.selected_key_provider,
         else: socket.assigns.selected_key_provider
 
-    selected_custom_provider =
-      if tab == "providers",
-        do: params["provider"],
-        else: socket.assigns.selected_custom_provider
-
-    editor =
-      if tab == "providers" do
-        build_provider_editor(socket.assigns.provider_catalog, selected_custom_provider)
-      else
-        socket.assigns.provider_editor
-      end
-
     {:noreply,
      assign(socket,
        active_tab: tab,
-       selected_key_provider: selected_key_provider,
-       selected_custom_provider: selected_custom_provider,
-       provider_editor: editor
+       selected_key_provider: selected_key_provider
      )}
   end
 
   @impl true
   def handle_event("select_tab", %{"tab" => tab}, socket) when tab in @tabs do
     {:noreply, assign(socket, active_tab: tab, codex_credits_error: nil)}
-  end
-
-  def handle_event("select_custom_provider", %{"provider" => provider}, socket)
-      when is_binary(provider) do
-    selected = if provider == "", do: nil, else: provider
-
-    {:noreply,
-     assign(socket,
-       active_tab: "providers",
-       selected_custom_provider: selected,
-       provider_editor: build_provider_editor(socket.assigns.provider_catalog, selected)
-     )}
   end
 
   def handle_event("select_key_provider", %{"provider" => provider}, socket)
@@ -157,14 +107,13 @@ defmodule HWeb.AccountsLive do
 
   def handle_info(_, socket), do: {:noreply, socket}
 
-  defp normalize_tab(%{"tab" => tab}, _action) when tab in @tabs, do: tab
-  defp normalize_tab(_params, :providers), do: "providers"
+  defp normalize_tab(%{"tab" => tab}) when tab in @tabs, do: tab
 
-  defp normalize_tab(%{"provider" => provider}, _action)
+  defp normalize_tab(%{"provider" => provider})
        when is_binary(provider) and provider != "",
        do: "keys"
 
-  defp normalize_tab(_, _), do: "catalogue"
+  defp normalize_tab(_), do: "catalogue"
 
   defp result(socket, {:ok, _}), do: {:noreply, refresh(socket)}
   defp result(socket, {:error, reason}), do: {:noreply, put_flash(socket, :error, error(reason))}
@@ -233,13 +182,28 @@ defmodule HWeb.AccountsLive do
           else: merged
       end)
 
+    {provider_catalog, provider_running} =
+      case safe_provider_catalog() do
+        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
+        {:error, _} -> {nil, []}
+      end
+
+    staged_custom = if provider_catalog, do: provider_catalog.providers, else: %{}
+
+    staged_models =
+      Enum.flat_map(staged_custom, fn {id, raw} ->
+        staged_provider_models(id, raw)
+      end)
+
     groups =
-      (current_models ++ stock_models)
+      (current_models ++ stock_models ++ staged_models)
       |> Enum.uniq_by(& &1.id)
       |> Enum.group_by(& &1.provider)
 
     ids =
       (Map.keys(groups) ++
+         Map.keys(staged_custom) ++
+         provider_running ++
          Enum.map(keys, & &1.provider) ++
          if(is_nil(login_note), do: ["openai_codex"], else: []))
       |> Enum.uniq()
@@ -248,22 +212,29 @@ defmodule HWeb.AccountsLive do
     providers =
       Enum.map(ids, fn id ->
         models = Map.get(groups, id, []) |> Enum.sort_by(&(&1.name || &1.id))
+        staged = Map.get(staged_custom, id)
+        running? = id in provider_running
+        custom? = not is_nil(staged) or running?
 
-        Map.merge(ModelCatalog.provider(id, models), %{
+        meta =
+          case staged do
+            %{"name" => name} when is_binary(name) and name != "" ->
+              ModelCatalog.provider(id, [%{provider_name: name} | models])
+
+            _ ->
+              ModelCatalog.provider(id, models)
+          end
+
+        Map.merge(meta, %{
           models: models,
           current_ids: current_ids,
-          profile: Enum.find(keys, &(&1.provider == id))
+          profile: Enum.find(keys, &(&1.provider == id)),
+          custom?: custom?,
+          staged?: not is_nil(staged),
+          running?: running?,
+          pending_removal?: running? and is_nil(staged)
         })
       end)
-
-    {provider_catalog, provider_running} =
-      case safe_provider_catalog() do
-        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
-        {:error, _} -> {nil, []}
-      end
-
-    provider_editor =
-      build_provider_editor(provider_catalog, socket.assigns.selected_custom_provider)
 
     assign(socket,
       sources: sources,
@@ -275,34 +246,29 @@ defmodule HWeb.AccountsLive do
       catalogue_note: catalogue_note,
       keys_note: keys_note,
       provider_catalog: provider_catalog,
-      provider_editor: provider_editor,
-      provider_running: provider_running,
-      model_groups: Enum.group_by(current_models, & &1.provider)
+      provider_running: provider_running
     )
   end
 
-  defp build_provider_editor(nil, _selected), do: nil
-
-  defp build_provider_editor(catalog, selected) do
-    selected =
-      if is_binary(selected) and is_map_key(catalog.providers, selected), do: selected
-
-    provider = catalog.providers[selected] || %{}
-
-    to_form(
+  defp staged_provider_models(provider_id, %{"name" => provider_name, "models" => models})
+       when is_map(models) do
+    Enum.map(models, fn {model_id, spec} ->
       %{
-        "id" => selected || "",
-        "name" => provider["name"] || "",
-        "base_url" => provider["base_url"] || "",
-        "models" => Jason.encode!(provider["models"] || @example_model, pretty: true),
-        "revision" => catalog.revision
-      },
-      as: :provider
-    )
+        id: "#{provider_id}:#{model_id}",
+        provider: provider_id,
+        provider_name: provider_name,
+        name: spec["name"] || model_id,
+        context_window: spec["context_window"],
+        max_output_tokens: spec["max_output_tokens"],
+        supports_tools: true,
+        supports_reasoning: spec["supports_reasoning"] == true,
+        supports_images: spec["supports_images"] == true,
+        price_per_million_tokens: spec["price_per_million_tokens"]
+      }
+    end)
   end
 
-  defp custom_provider_count(nil), do: 0
-  defp custom_provider_count(%{providers: providers}), do: map_size(providers)
+  defp staged_provider_models(_, _), do: []
 
   defp safe_provider_catalog do
     impl = Application.get_env(:harness_web, :backend, HWeb.Backend.InVM)
@@ -338,7 +304,7 @@ defmodule HWeb.AccountsLive do
           <header class="account-intro">
             <h1>Settings</h1>
             <p class="muted">
-              Manage provider credentials, Codex device accounts, custom endpoints, and browse the running model catalogue.
+              Manage providers, custom endpoints, API keys, and Codex device accounts.
             </p>
           </header>
 
@@ -359,7 +325,7 @@ defmodule HWeb.AccountsLive do
                 phx-click="select_tab"
                 phx-value-tab="catalogue"
               >
-                <span class="settings-nav-title">Model catalogue</span>
+                <span class="settings-nav-title">Providers &amp; models</span>
                 <span class="settings-nav-meta">{length(@providers)} providers</span>
               </button>
               <button
@@ -392,21 +358,6 @@ defmodule HWeb.AccountsLive do
                   {signed_in_codex_count(@sources)}/{length(@sources)} ready
                 </span>
               </button>
-              <button
-                id="accounts-tab-providers"
-                type="button"
-                role="tab"
-                class={["settings-nav-item", @active_tab == "providers" && "is-active"]}
-                aria-selected={to_string(@active_tab == "providers")}
-                aria-controls="accounts-pane-providers"
-                phx-click="select_tab"
-                phx-value-tab="providers"
-              >
-                <span class="settings-nav-title">Providers</span>
-                <span class="settings-nav-meta">
-                  {custom_provider_count(@provider_catalog)} custom
-                </span>
-              </button>
             </nav>
 
             <div class="settings-pane-stack">
@@ -419,14 +370,29 @@ defmodule HWeb.AccountsLive do
               >
                 <div class="settings-pane-header">
                   <div>
-                    <h2 id="catalog-heading">Provider &amp; model catalogue</h2>
+                    <h2 id="catalog-heading">Providers &amp; models</h2>
                     <p class="muted">
-                      Running stock catalogue and current model list. Choose active models when
+                      Built-in and custom providers in this daemon. Choose active models when
                       <.link navigate={~p"/workspaces"}>starting a session</.link>
                       or inside a session's Agent settings.
                     </p>
                   </div>
+                  <.link
+                    :if={@provider_catalog}
+                    id="add-custom-provider-link"
+                    navigate={~p"/settings/providers/new"}
+                    class="btn btn-sm btn-primary"
+                  >
+                    <.icon name={:plus} class="icon-xs" /> Add custom provider
+                  </.link>
                 </div>
+                <p
+                  :if={@provider_catalog && @provider_catalog.pending?}
+                  id="provider-restart-required"
+                  class="badge badge-warn"
+                >
+                  Saved custom provider catalog differs from the running catalog. Restart the daemon when idle to apply it.
+                </p>
                 <p class="muted settings-disclaimer">
                   Being listed does not guarantee availability. Metadata is not a benchmark or price quote; verify current prices and terms with each provider.
                 </p>
@@ -445,7 +411,19 @@ defmodule HWeb.AccountsLive do
                         <span :if={!provider.icon}>{provider.mark}</span>
                       </span>
                       <div class="account-provider-title">
-                        <h3>{provider.name}</h3>
+                        <div class="account-provider-title-row">
+                          <h3>{provider.name}</h3>
+                          <span :if={provider.custom?} class="badge">Custom</span>
+                          <span
+                            :if={provider.custom? && !provider.running?}
+                            class="badge badge-warn"
+                          >
+                            Pending restart
+                          </span>
+                          <span :if={provider.pending_removal?} class="badge badge-warn">
+                            Removing on restart
+                          </span>
+                        </div>
                         <code>{provider.id}</code>
                       </div>
                     </div>
@@ -482,6 +460,31 @@ defmodule HWeb.AccountsLive do
                       >
                         Manage device accounts
                       </button>
+                    </div>
+                    <div :if={provider.staged? && @provider_catalog} class="account-provider-actions">
+                      <.link
+                        id={"edit-provider-#{provider.id}"}
+                        navigate={~p"/settings/providers/#{provider.id}/edit"}
+                        class="btn btn-sm"
+                      >
+                        Edit
+                      </.link>
+                      <form action={~p"/settings/providers/remove"} method="post">
+                        <input
+                          type="hidden"
+                          name="_csrf_token"
+                          value={Plug.CSRFProtection.get_csrf_token()}
+                        />
+                        <input type="hidden" name="provider_id" value={provider.id} />
+                        <input type="hidden" name="revision" value={@provider_catalog.revision} />
+                        <button
+                          id={"remove-provider-#{provider.id}"}
+                          type="submit"
+                          class="btn btn-sm btn-danger"
+                        >
+                          Remove
+                        </button>
+                      </form>
                     </div>
                     <details :if={provider.models != []} class="account-models">
                       <summary>
@@ -533,16 +536,6 @@ defmodule HWeb.AccountsLive do
                     </p>
                   </article>
                 </div>
-                <p class="muted">
-                  Manage custom endpoints under <button
-                    type="button"
-                    class="btn btn-sm"
-                    phx-click="select_tab"
-                    phx-value-tab="providers"
-                  >
-                    Providers
-                  </button>. Saved changes may require a restart.
-                </p>
               </section>
 
               <section
@@ -834,159 +827,6 @@ defmodule HWeb.AccountsLive do
                       Cancel login
                     </button>
                   </section>
-                </div>
-              </section>
-
-              <section
-                id="accounts-pane-providers"
-                role="tabpanel"
-                aria-labelledby="accounts-tab-providers"
-                class="settings-card"
-                hidden={@active_tab != "providers"}
-              >
-                <div id="provider-settings" class="settings-providers-pane">
-                  <div class="settings-pane-header">
-                    <div>
-                      <h2 id="named-providers-heading">Named Chat Completions providers</h2>
-                      <p class="muted">
-                        Manage custom OpenAI-compatible endpoints shared with the terminal client.
-                      </p>
-                    </div>
-                    <button
-                      :if={@provider_catalog}
-                      type="button"
-                      class="btn btn-sm"
-                      phx-click="select_custom_provider"
-                      phx-value-provider=""
-                    >
-                      Add provider
-                    </button>
-                  </div>
-
-                  <p :if={!@provider_catalog} id="provider-catalog-unavailable" role="alert">
-                    The catalog is unavailable or invalid. Check the daemon and its openai-compatible.json file.
-                  </p>
-                  <p
-                    :if={@provider_catalog && @provider_catalog.pending?}
-                    id="provider-restart-required"
-                    class="badge badge-warn"
-                  >
-                    Saved catalog differs from the running catalog. Restart the daemon when idle to apply it.
-                  </p>
-                  <ul
-                    :if={@provider_catalog && map_size(@provider_catalog.providers) > 0}
-                    class="provider-list"
-                  >
-                    <li :for={{id, provider} <- Enum.sort(@provider_catalog.providers)}>
-                      <.link patch={~p"/settings/providers?#{[provider: id]}"}>
-                        <strong>{provider["name"]}</strong> <code>{id}</code>
-                      </.link>
-                      <span class="muted">{map_size(provider["models"])} models</span>
-                      <span :if={id not in @provider_running} class="badge badge-warn">
-                        Pending restart
-                      </span>
-                      <span :if={id in @provider_running} class="badge">Registered</span>
-                      <% profile = Enum.find(@keys, &(&1.provider == id)) %>
-                      <span :if={profile} class="muted">
-                        {if profile.active,
-                          do: "Active key alias: #{profile.active}",
-                          else: "No stored key"}
-                      </span>
-                    </li>
-                  </ul>
-                  <p
-                    :if={@provider_catalog && map_size(@provider_catalog.providers) == 0}
-                    class="muted"
-                  >
-                    No named providers configured yet.
-                  </p>
-
-                  <div :if={@provider_editor} class="settings-subsection">
-                    <h3 id="provider-editor-heading">
-                      {if @provider_editor[:id].value == "",
-                        do: "Add a named provider",
-                        else: "Edit #{@provider_editor[:id].value}"}
-                    </h3>
-                    <p class="muted">
-                      Changes apply on the next daemon boot. Use a new provider ID for a different endpoint.
-                      Manage API keys under the API key profiles tab.
-                    </p>
-                    <.form
-                      :let={f}
-                      for={@provider_editor}
-                      id="provider-config-form"
-                      action={~p"/settings/providers"}
-                    >
-                      <input type="hidden" name={f[:revision].name} value={f[:revision].value} />
-                      <div class="provider-fields">
-                        <label class="field-group">
-                          <span class="field-label">Provider ID</span>
-                          <input
-                            class="input mono"
-                            name={f[:id].name}
-                            value={f[:id].value}
-                            required
-                            maxlength="32"
-                            pattern="[a-z][a-z0-9_\-]{0,31}"
-                            readonly={f[:id].value != ""}
-                          />
-                        </label>
-                        <label class="field-group">
-                          <span class="field-label">Display name</span>
-                          <input
-                            class="input"
-                            name={f[:name].name}
-                            value={f[:name].value}
-                            required
-                            maxlength="120"
-                          />
-                        </label>
-                      </div>
-                      <label class="field-group">
-                        <span class="field-label">HTTPS base URL</span>
-                        <input
-                          class="input mono"
-                          type="url"
-                          name={f[:base_url].name}
-                          value={f[:base_url].value}
-                          placeholder="https://router.example.invalid/v1"
-                          required
-                          maxlength="512"
-                          readonly={f[:id].value != ""}
-                        />
-                      </label>
-                      <label class="field-group">
-                        <span class="field-label">
-                          Models (JSON object keyed by exact model ID)
-                        </span>
-                        <textarea
-                          class="input mono"
-                          id="provider-models"
-                          name={f[:models].name}
-                          rows="14"
-                          required
-                          spellcheck="false"
-                        >{f[:models].value}</textarea>
-                      </label>
-                      <p class="muted">
-                        Include token limits, image and reasoning support, and USD rates per million tokens. Never paste credentials here.
-                      </p>
-                      <button type="submit" class="btn btn-primary">Save for next restart</button>
-                    </.form>
-                  </div>
-
-                  <div class="settings-subsection">
-                    <h3 id="stock-providers-heading">Stock providers in the active catalog</h3>
-                    <ul class="provider-list">
-                      <li :for={{id, models} <- Enum.sort(Map.drop(@model_groups, @provider_running))}>
-                        <code>{id}</code>
-                        <span class="muted">{length(models)} models · built-in</span>
-                      </li>
-                    </ul>
-                    <p class="muted">
-                      Stock endpoints and extension settings are not editable here.
-                    </p>
-                  </div>
                 </div>
               </section>
             </div>

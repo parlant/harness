@@ -499,10 +499,11 @@ defmodule Extensions.Analytics.ScannerAndQueryTest do
       index_path = Path.join([data_dir, "extensions_state", "analytics", "index.v1.etf"])
       assert File.regular?(index_path)
 
-      # Default window is "all"
-      assert Query.normalize_filters(%{}).window == "all"
+      # Default window is "7d"
+      assert Query.normalize_filters(%{}).window == "7d"
       assert Query.normalize_filters(%{"window" => "24h"}).window == "24h"
-      assert Query.normalize_filters(%{"window" => "invalid"}).window == "all"
+      assert Query.normalize_filters(%{"window" => "all"}).window == "all"
+      assert Query.normalize_filters(%{"window" => "invalid"}).window == "7d"
 
       # Full query across all 3 sessions
       res = Store.query(%{"window" => "30d"}, server: store_pid, now_ms: now)

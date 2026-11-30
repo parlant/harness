@@ -730,6 +730,14 @@ defmodule HWeb.Backend.HTTP do
     end
   end
 
+  @impl HWeb.Backend
+  def remove_provider(params, opts \\ []) do
+    case request(:post, "/api/v1/provider-catalog/remove", Keyword.put(opts, :json, params)) do
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
   # --- Supervised SSE subscriptions ---
 
   @impl HWeb.Backend

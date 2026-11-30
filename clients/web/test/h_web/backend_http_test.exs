@@ -513,7 +513,15 @@ defmodule HWeb.BackendHTTPTest do
                ctx.http_opts
              )
 
-    assert {:ok, %{pending?: true}} = HTTP.provider_catalog(ctx.http_opts)
+    assert {:ok, %{pending?: true, revision: rev2}} = HTTP.provider_catalog(ctx.http_opts)
+
+    assert :ok =
+             HTTP.remove_provider(
+               %{"id" => "custom-http", "revision" => rev2},
+               ctx.http_opts
+             )
+
+    assert {:ok, %{providers: %{}, pending?: false}} = HTTP.provider_catalog(ctx.http_opts)
 
     # Commands, triage, stop, archive, fork, deliver_signal
     assert {:ok, %{session: sess}} =

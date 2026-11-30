@@ -94,6 +94,12 @@ defmodule H.Accounts do
          do: call(server, {:stage_provider, edit})
   end
 
+  @doc "Removes one named provider from the staged catalog for the next daemon boot."
+  def remove_provider(server, params) do
+    with {:ok, removal} <- Compatible.parse_remove(params),
+         do: call(server, {:remove_provider, removal})
+  end
+
   def put_api_key(
         server,
         %{"provider" => provider, "source" => source, "api_key" => key} = params
@@ -330,6 +336,10 @@ defmodule H.Accounts do
       Compatible.stage(state.dir, edit, state.compatible_providers, Map.has_key?(state.keys, id))
 
     {:reply, result, state}
+  end
+
+  def handle_call({:remove_provider, removal}, _from, state) do
+    {:reply, Compatible.remove(state.dir, removal), state}
   end
 
   def handle_call(:api_keys, _from, state) do

@@ -7,20 +7,21 @@ defmodule HWeb.ProvidersLiveTest do
   @catalog Path.expand("../../../../../examples/providers/openai-compatible.json", __DIR__)
   @provider "example-router"
 
-  test "owner can stage a provider without changing the running registry or key profiles", ctx do
+  test "owner can stage and remove a custom provider from Settings without changing the running registry or key profiles",
+       ctx do
     accounts = start_accounts(ctx, %{})
-    assert {:error, {:redirect, %{to: "/login"}}} = live(ctx.conn, "/settings/providers")
+    assert {:error, {:redirect, %{to: "/login"}}} = live(ctx.conn, "/settings/providers/new")
 
     conn = log_in_owner(ctx.conn, ctx.owner_token)
-    page = get(conn, "/settings/providers")
-    assert page.resp_body =~ "No named providers configured yet"
+    page = get(conn, "/settings/providers/new")
+    assert page.resp_body =~ "Add custom provider"
 
     body = provider_params(page)
     assert redirected_to(post(ctx.conn, "/settings/providers", body)) == "/login"
     refute File.exists?(Path.join(ctx.data_dir, "openai-compatible.json"))
 
     out = post(enforce_csrf(page), "/settings/providers", body)
-    assert redirected_to(out) == "/settings/providers?provider=example-router"
+    assert redirected_to(out) == "/settings"
 
     assert Bitwise.band(File.stat!(Path.join(ctx.data_dir, "openai-compatible.json")).mode, 0o777) ==
              0o600
@@ -29,6 +30,9 @@ defmodule HWeb.ProvidersLiveTest do
     updated = get(recycle(out), redirected_to(out))
     assert updated.resp_body =~ "Restart the daemon when idle"
     assert updated.resp_body =~ "Example Model Router"
+    assert updated.resp_body =~ ~s(id="catalog-example-router")
+    assert updated.resp_body =~ ~s(/settings/providers/example-router/edit)
+    assert updated.resp_body =~ ~s(id="remove-provider-example-router")
     refute updated.resp_body =~ "Active key alias:"
 
     assert {:ok, %{providers: providers}} =
@@ -44,9 +48,21 @@ defmodule HWeb.ProvidersLiveTest do
     assert {:ok, %{pending?: false}} = Accounts.provider_catalog(accounts)
     assert {:ok, %{providers: providers}} = Accounts.api_keys(accounts)
     assert %{provider: @provider, active: nil, sources: []} in providers
+
+    # Owner can remove the custom provider directly from the Settings grid card.
+    settings_page = get(conn, "/settings")
+    remove_body = remove_params(settings_page, @provider)
+    removed = post(enforce_csrf(settings_page), "/settings/providers/remove", remove_body)
+    assert redirected_to(removed) == "/settings"
+
+    assert {:ok, %{"providers" => %{}}, %{}} = Compatible.read(ctx.data_dir)
+    assert {:ok, %{pending?: true}} = Accounts.provider_catalog(accounts)
+    after_remove = get(recycle(removed), redirected_to(removed))
+    assert after_remove.resp_body =~ "Removing on restart"
+    refute after_remove.resp_body =~ ~s(id="remove-provider-example-router")
   end
 
-  test "existing config is editable with stale-write and endpoint protection; keys are never rendered",
+  test "existing config is editable on dedicated edit page with stale-write and endpoint protection; keys are never rendered",
        ctx do
     path = Path.join(ctx.data_dir, "openai-compatible.json")
     File.cp!(@catalog, path)
@@ -63,7 +79,7 @@ defmodule HWeb.ProvidersLiveTest do
              })
 
     conn = log_in_owner(ctx.conn, ctx.owner_token)
-    page = get(conn, "/settings/providers?provider=#{@provider}")
+    page = get(conn, "/settings/providers/#{@provider}/edit")
     assert page.resp_body =~ "Edit example-router"
     assert page.resp_body =~ "Active key alias: work"
     refute page.resp_body =~ key
@@ -84,7 +100,7 @@ defmodule HWeb.ProvidersLiveTest do
 
     params = put_in(params["provider"]["name"], "New display name")
     out = post(recycle(page), "/settings/providers", params)
-    assert redirected_to(out) == "/settings/providers?provider=example-router"
+    assert redirected_to(out) == "/settings"
     assert {:ok, %{pending?: true}} = Accounts.provider_catalog(accounts)
 
     out =
@@ -103,7 +119,7 @@ defmodule HWeb.ProvidersLiveTest do
   test "invalid forms are not saved or echoed in diagnostics", ctx do
     start_accounts(ctx, %{})
     conn = log_in_owner(ctx.conn, ctx.owner_token)
-    page = get(conn, "/settings/providers")
+    page = get(conn, "/settings/providers/new")
     params = provider_params(page)
     fixture = "fixture-secrets-must-not-be-echoed"
 
@@ -171,5 +187,21 @@ defmodule HWeb.ProvidersLiveTest do
         "revision" => revision
       }
     }
+  end
+
+  defp remove_params(page, provider_id) do
+    doc = LazyHTML.from_document(page.resp_body)
+    form_sel = "#catalog-#{provider_id} form[action='/settings/providers/remove']"
+
+    [csrf] =
+      doc |> LazyHTML.query("#{form_sel} [name=_csrf_token]") |> LazyHTML.attribute("value")
+
+    [provider_id] =
+      doc |> LazyHTML.query("#{form_sel} [name=provider_id]") |> LazyHTML.attribute("value")
+
+    [revision] =
+      doc |> LazyHTML.query("#{form_sel} [name=revision]") |> LazyHTML.attribute("value")
+
+    %{"_csrf_token" => csrf, "provider_id" => provider_id, "revision" => revision}
   end
 end

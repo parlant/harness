@@ -35,6 +35,7 @@ defmodule HWeb.Router do
     pipe_through([:browser, :owner_auth])
 
     post("/settings/providers", ProviderConfigController, :create)
+    post("/settings/providers/remove", ProviderConfigController, :remove)
     post("/settings/accounts/keys", AccountKeyController, :create)
     post("/settings/accounts/keys/use", AccountKeyController, :use)
     post("/settings/accounts/keys/remove", AccountKeyController, :remove)
@@ -44,7 +45,9 @@ defmodule HWeb.Router do
       live("/workspaces", WorkspaceLive, :index)
       live("/inbox", InboxLive, :index)
       live("/settings", AccountsLive, :index)
-      live("/settings/providers", AccountsLive, :providers)
+      live("/settings/providers", ProviderEditLive, :new)
+      live("/settings/providers/new", ProviderEditLive, :new)
+      live("/settings/providers/:id/edit", ProviderEditLive, :edit)
       live("/settings/accounts", AccountsLive, :index)
       live("/sessions/:session_id/review", ReviewLive, :show)
       live("/sessions/:session_id", SessionLive, :show)

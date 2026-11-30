@@ -55,6 +55,7 @@ defmodule HWeb.Backend do
   @callback set_codex_credits(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback provider_catalog(keyword()) :: {:ok, map()} | {:error, term()}
   @callback stage_provider(map(), keyword()) :: :ok | {:error, term()}
+  @callback remove_provider(map(), keyword()) :: :ok | {:error, term()}
   @callback subscribe_sessions(pid(), keyword()) ::
               {:ok, {:snapshot, non_neg_integer(), binary()}} | {:error, term()}
   @callback unsubscribe_sessions(keyword()) :: :ok
@@ -196,6 +197,8 @@ defmodule HWeb.Backend do
   def provider_catalog(opts \\ []), do: impl().provider_catalog(opts)
 
   def stage_provider(params, opts \\ []), do: impl().stage_provider(params, opts)
+
+  def remove_provider(params, opts \\ []), do: impl().remove_provider(params, opts)
 
   def subscribe_sessions(subscriber_pid, opts \\ []),
     do: impl().subscribe_sessions(subscriber_pid, opts)

@@ -190,7 +190,7 @@ defmodule Extensions.Analytics.LiveTest do
     assert get_resp_header(js_conn, "x-content-type-options") == ["nosniff"]
     assert js_conn.resp_body =~ "AnalyticsVegaChart"
 
-    # LiveView mount & KPI verification across all 3 session classes
+    # LiveView mount & KPI verification: defaults to 7d window (excludes 20d-old archived session)
     {:ok, view, rendered} = live(conn, "/ext/analytics")
 
     assert has_element?(
@@ -199,9 +199,10 @@ defmodule Extensions.Analytics.LiveTest do
              "Analytics"
            )
 
+    assert has_element?(view, "#analytics-window-7d.is-active")
     assert has_element?(view, "#analytics-index-badge", "Indexed 3 sessions")
-    assert has_element?(view, "#analytics-kpis", "3")
-    assert has_element?(view, "#analytics-kpis", "1 active · 1 archived · 1 imported")
+    assert has_element?(view, "#analytics-kpis", "2")
+    assert has_element?(view, "#analytics-kpis", "1 active · 0 archived · 1 imported")
 
     # Verify all 4 Vega-Lite chart hosts carry valid inline JSON specs
     for chart_id <- ~w(chart-daily-spend chart-model-speed chart-context-band chart-tool-volume) do
@@ -212,9 +213,9 @@ defmodule Extensions.Analytics.LiveTest do
       refute Map.has_key?(spec["data"], "url")
     end
 
-    # Sessions table shows all 3 sessions + Open links
+    # Sessions table shows the 2 recent sessions in 7d window + Open links
     assert has_element?(view, "#analytics-sessions-table", "Active Alpha")
-    assert has_element?(view, "#analytics-sessions-table", "Archived Alpha")
+    refute has_element?(view, "#analytics-sessions-table", "Archived Alpha")
     assert has_element?(view, "#analytics-sessions-table", archive_sid)
     assert has_element?(view, ~s(a[href="/sessions/sess-active-1"]), "Open →")
 
@@ -223,10 +224,10 @@ defmodule Extensions.Analytics.LiveTest do
     sort_path = assert_patch(view)
     assert_same_query(sort_path, "/ext/analytics?sort_by=cost")
 
-    # Reset filters
+    # Reset filters returns to default 7d window
     view |> element("#analytics-reset-filters-btn") |> render_click()
     assert_patch(view, "/ext/analytics")
-    assert has_element?(view, "#analytics-kpis", "1 active · 1 archived · 1 imported")
+    assert has_element?(view, "#analytics-kpis", "1 active · 0 archived · 1 imported")
 
     # Refresh button works
     view |> element("#analytics-refresh-btn") |> render_click()
@@ -242,10 +243,11 @@ defmodule Extensions.Analytics.LiveTest do
     conn = log_in_owner(conn, owner_token)
     {:ok, view, _html} = live(conn, "/ext/analytics")
 
-    # Switch window to 7d (excludes 20d-old archived session, leaves 2 sessions)
-    view |> element("#analytics-window-7d") |> render_click()
-    assert_patch(view, "/ext/analytics?window=7d")
-    assert has_element?(view, "#analytics-kpis", "1 active · 0 archived · 1 imported")
+    # Switch window to all (includes 20d-old archived session, showing all 3 sessions)
+    view |> element("#analytics-window-all") |> render_click()
+    assert_patch(view, "/ext/analytics?window=all")
+    assert has_element?(view, "#analytics-kpis", "1 active · 1 archived · 1 imported")
+    assert has_element?(view, "#analytics-sessions-table", "Archived Alpha")
 
     # Filter source to imported_archive + cache=hit
     view
@@ -253,7 +255,7 @@ defmodule Extensions.Analytics.LiveTest do
     |> render_change(%{"source" => "imported_archive", "cache" => "hit"})
 
     patched_path = assert_patch(view)
-    assert_same_query(patched_path, "/ext/analytics?cache=hit&source=imported_archive&window=7d")
+    assert_same_query(patched_path, "/ext/analytics?cache=hit&source=imported_archive&window=all")
     assert has_element?(view, "#analytics-kpis", "0 active · 0 archived · 1 imported")
     assert has_element?(view, "#analytics-sessions-table", archive_sid)
     refute has_element?(view, "#analytics-sessions-table", "Active Alpha")
@@ -272,14 +274,14 @@ defmodule Extensions.Analytics.LiveTest do
           {"cwd", proj_beta},
           {"cache", "hit"},
           {"source", "imported_archive"},
-          {"window", "7d"}
+          {"window", "all"}
         ])
     )
 
-    # Reset filters
+    # Reset filters returns to default 7d window
     view |> element("#analytics-reset-filters-btn") |> render_click()
     assert_patch(view, "/ext/analytics")
-    assert has_element?(view, "#analytics-kpis", "1 active · 1 archived · 1 imported")
+    assert has_element?(view, "#analytics-kpis", "1 active · 0 archived · 1 imported")
   end
 
   test "navigates Models, Tools, Workspaces, and Session Waterfall drill-downs", %{

@@ -223,11 +223,7 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, "#session-agent .session-agent-summary .session-agent-provider")
     assert has_element?(view, "#session-agent .session-agent-summary strong")
     assert has_element?(view, "#session-agent .session-agent-summary .session-agent-effort")
-
-    assert has_element?(
-             view,
-             ~s(aside#session-details header a#sidebar-settings-link[href="/settings"])
-           )
+    refute has_element?(view, "#sidebar-settings-link")
 
     assert has_element?(view, ~s(#app-menu a[href="/settings"]), "Settings")
     refute has_element?(view, ~s(#app-menu a[href="/settings/providers"]))
@@ -1219,7 +1215,7 @@ defmodule HWeb.SessionLiveTest do
     assert html =~ ~s(id="app-loading-bar")
     refute html =~ ~s(app-loading-pill)
 
-    # Even though the 50-entry window contains only tool calls, running context auto-appears in the full-width pane and sidebar with the last user ask
+    # Even though the 50-entry window contains only tool calls, running context auto-appears in the full-width pane (and not duplicated in the sidebar)
     assert has_element?(
              view,
              "#running-context-pane:not([hidden])",
@@ -1232,7 +1228,7 @@ defmodule HWeb.SessionLiveTest do
              "30 tool steps since last message"
            )
 
-    assert has_element?(view, "#sidebar-running-context", "Refactor the storage engine safely")
+    refute has_element?(view, "#sidebar-running-context")
     assert has_element?(view, ~s(#app-bar-title-toggle[aria-expanded="true"]))
 
     # Clicking the session title toggles the running context pane client-side without a server roundtrip

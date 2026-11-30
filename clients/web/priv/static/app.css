@@ -371,7 +371,6 @@ body {
 .icon-sm { width: 16px; height: 16px; }
 .icon-xs { width: 13px; height: 13px; }
 .icon-stop-fill { fill: currentColor; stroke: currentColor; }
-.sidebar-header-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 :where(button, a, summary, input, textarea, select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .app-menu {
@@ -2805,9 +2804,41 @@ html.inspect-picking * { cursor: crosshair !important; }
 }
 .account-provider-header { display: flex; align-items: center; gap: 12px; }
 .account-provider-title { display: grid; gap: 2px; min-width: 0; }
+.account-provider-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .account-provider-header h3 { margin: 0; font-size: 15px; }
 .account-provider-desc { font-size: 14px; }
 .account-provider-eval { font-size: 13px; }
+.account-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.account-provider-actions form { display: contents; }
+.provider-edit-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.provider-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.provider-edit-danger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.provider-edit-danger p { margin: 4px 0 0; font-size: 13px; }
 .provider-mark {
   display: grid;
   place-items: center;
@@ -3093,5 +3124,5 @@ html[data-nav-loading="true"] body { cursor: progress; }
   width: min(100%, 48rem);
   margin-inline: auto;
 }
-.running-context-body, .running-context-sidebar-body { font-size: 13px; line-height: 1.5; }
-.running-context-body p, .running-context-sidebar-body p { margin: 0; }
+.running-context-body { font-size: 13px; line-height: 1.5; }
+.running-context-body p { margin: 0; }

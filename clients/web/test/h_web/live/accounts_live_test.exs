@@ -508,13 +508,10 @@ defmodule HWeb.AccountsLiveTest do
     view |> element("#accounts-tab-keys") |> render_click()
     assert has_element?(view, ~s(#accounts-tab-keys[aria-selected="true"]))
     assert has_element?(view, "#save-api-key")
-
-    view |> element("#accounts-tab-providers") |> render_click()
-    assert has_element?(view, ~s(#accounts-tab-providers[aria-selected="true"]))
-    assert has_element?(view, "#provider-settings")
+    refute has_element?(view, "#accounts-tab-providers")
   end
 
-  test "/settings unified screen opens Settings with Providers integrated and no standalone Providers nav link",
+  test "/settings unified screen integrates custom providers into Providers & models with Add custom provider link",
        ctx do
     accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: ["work"]})
 
@@ -530,15 +527,20 @@ defmodule HWeb.AccountsLiveTest do
     assert has_element?(view, ".app-bar h1", "Settings")
     assert has_element?(view, ~s(#app-menu a[href="/settings"][aria-current="page"]), "Settings")
     refute has_element?(view, ~s(#app-menu a[href="/settings/providers"]))
-    assert has_element?(view, "#accounts-tab-catalogue")
+    assert has_element?(view, "#accounts-tab-catalogue", "Providers & models")
     assert has_element?(view, "#accounts-tab-keys")
     assert has_element?(view, "#accounts-tab-codex")
-    assert has_element?(view, "#accounts-tab-providers")
+    refute has_element?(view, "#accounts-tab-providers")
 
-    # Navigating directly to /settings/providers opens the Providers tab inside Settings
-    {:ok, providers_view, _html} = live(conn, "/settings/providers")
-    assert has_element?(providers_view, ".app-bar h1", "Settings")
-    assert has_element?(providers_view, ~s(#accounts-tab-providers[aria-selected="true"]))
-    assert has_element?(providers_view, "#accounts-pane-providers:not([hidden])")
+    assert has_element?(
+             view,
+             ~s(a#add-custom-provider-link[href="/settings/providers/new"]),
+             "Add custom provider"
+           )
+
+    # Opening the dedicated custom provider page renders the editor form
+    {:ok, edit_view, _html} = live(conn, "/settings/providers/new")
+    assert has_element?(edit_view, ".app-bar h1", "Add custom provider")
+    assert has_element?(edit_view, "#provider-config-form")
   end
 end

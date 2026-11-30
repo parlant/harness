@@ -1110,7 +1110,6 @@ defmodule HWeb.SessionLive do
     builtins = [
       %{id: "session-agent", kind: :builtin},
       %{id: "session-meta", kind: :builtin},
-      %{id: "session-context", kind: :builtin},
       %{id: "session-lineage", kind: :builtin},
       %{id: "session-tags", kind: :builtin},
       %{id: "session-conversations", kind: :builtin},
@@ -1250,7 +1249,7 @@ defmodule HWeb.SessionLive do
         "openai" -> "OpenAI"
         "openai_codex" -> "OpenAI Codex"
         "anthropic" -> "Anthropic"
-        "google" -> "Google Gemini"
+        "google" -> "Google AI"
         "google_vertex" -> "Google Vertex AI"
         "deepseek" -> "DeepSeek"
         "openrouter" -> "OpenRouter"

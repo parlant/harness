@@ -251,6 +251,15 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def remove_provider(params, opts \\ []) do
+    resolved = daemon_opts(opts)
+
+    H.Daemon.Maintenance.admit(resolved, fn ->
+      H.Accounts.remove_provider(resolved[:accounts], params)
+    end)
+  end
+
+  @impl HWeb.Backend
   def subscribe_sessions(subscriber_pid, opts \\ []) do
     resolved = daemon_opts(opts)
 

@@ -11,7 +11,7 @@ defmodule Extensions.Analytics.Query do
   @context_band_order %{"0-50k" => 0, "50k-250k" => 1, "250k-400k" => 2, "400k+" => 3}
 
   @default_filters %{
-    window: "all",
+    window: "7d",
     source: "all",
     subsessions: "all",
     provider: nil,
