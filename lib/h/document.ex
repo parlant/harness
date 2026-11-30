@@ -32,6 +32,13 @@ defmodule H.Document do
       scope: :conversation,
       history: :latest,
       fork: :initial
+    },
+    "summary" => %{
+      kind: "summary",
+      version: 1,
+      scope: :conversation,
+      history: :latest,
+      fork: :initial
     }
   }
 
@@ -75,6 +82,8 @@ defmodule H.Document do
       "cost" => 0.0
     }
   end
+
+  def initial("summary", _opts), do: %{}
 
   @doc "Wraps a document value in a storage record map."
   @spec wrap(String.t(), term()) :: map()
@@ -253,7 +262,8 @@ defmodule H.Document do
           "agent" => unwrap(agent_record, "agent", opts),
           "live" => initial("live", opts),
           "inbox" => initial("inbox", opts),
-          "usage" => initial("usage", opts)
+          "usage" => initial("usage", opts),
+          "summary" => initial("summary", opts)
         }
 
         {:ok, docs, next_store}

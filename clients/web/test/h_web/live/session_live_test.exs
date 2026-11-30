@@ -1161,4 +1161,64 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, ~s(#session-codex-credits-btn[aria-checked="true"]), "Allowed")
     assert H.Accounts.codex_allow_credits(accounts) == true
   end
+
+  test "surfaces running context with last user ask on tool-heavy sessions, and includes global loading bar",
+       ctx do
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+    sid = session.session_id
+    server = {:via, Registry, {ctx.daemon_opts[:registry], {:session, sid}}}
+
+    entries =
+      [
+        %{
+          kind: "user",
+          data: %{
+            "content" => [%{"type" => "text", "text" => "Refactor the storage engine safely"}]
+          }
+        }
+      ] ++
+        Enum.flat_map(1..30, fn i ->
+          call_id = "call-#{i}"
+
+          [
+            %{
+              kind: "assistant",
+              data: %{
+                "content" => [],
+                "tool_calls" => [%{"id" => call_id, "name" => "read", "arguments" => "{}"}]
+              }
+            },
+            %{
+              kind: "tool_result",
+              data: %{
+                "tool_call_id" => call_id,
+                "name" => "read",
+                "content" => "ok",
+                "is_error" => false
+              }
+            }
+          ]
+        end)
+
+    assert {:ok, %{seeded: 61}} = H.Session.Server.seed_entries(server, entries, 1)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, html} = live(conn, "/sessions/#{sid}")
+
+    # Global navigation loading bar exists in root layout
+    assert html =~ ~s(id="app-loading-bar")
+
+    # Even though the 50-entry window contains only tool calls, running context auto-appears in chat and sidebar with the last user ask
+    assert has_element?(view, "#running-context-card", "Refactor the storage engine safely")
+    assert has_element?(view, "#running-context-card", "30 tool steps since last message")
+    assert has_element?(view, "#sidebar-running-context", "Refactor the storage engine safely")
+
+    # User can hide and re-show running context in the chat view
+    view |> element("#hide-running-context-btn") |> render_click()
+    refute has_element?(view, "#running-context-card")
+    assert has_element?(view, "#show-running-context-btn")
+
+    view |> element("#show-running-context-btn") |> render_click()
+    assert has_element?(view, "#running-context-card", "Refactor the storage engine safely")
+  end
 end

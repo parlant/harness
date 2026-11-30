@@ -414,10 +414,16 @@ defmodule H.Storage.Engine do
   end
 
   defp apply_write({:put_doc, address, doc_record}, batch_seq, state) when is_map(doc_record) do
+    rev = %{seq: batch_seq, value: doc_record}
+
     revisions =
-      state.doc_histories
-      |> Map.get(address, [])
-      |> put_revision(%{seq: batch_seq, value: doc_record})
+      if latest_only_doc?(address) do
+        [rev]
+      else
+        state.doc_histories
+        |> Map.get(address, [])
+        |> put_revision(rev)
+      end
 
     {:ok, %{state | doc_histories: Map.put(state.doc_histories, address, revisions)}}
   end
@@ -430,6 +436,12 @@ defmodule H.Storage.Engine do
 
     {:ok, %{state | doc_histories: Map.put(state.doc_histories, address, revisions)}}
   end
+
+  defp latest_only_doc?({:conversation, _cid, kind})
+       when kind in ["live", "inbox", "usage", "summary"],
+       do: true
+
+  defp latest_only_doc?(_), do: false
 
   defp put_revision([%{seq: seq} | rest], %{seq: seq} = rev), do: [rev | rest]
   defp put_revision(revisions, rev), do: [rev | revisions]

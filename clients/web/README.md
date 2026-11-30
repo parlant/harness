@@ -187,6 +187,12 @@ subsession that updates in place with its current status. **Copy** copies the fu
 prompt; **Open subsession** opens the child's transcript. The daemon and `hi`
 transcript are unchanged.
 
+### Navigation loading state and running context
+
+Navigating across views displays a delayed top progress bar (`#app-loading-bar`, wired to LiveView's `phx:page-loading-start`/`stop` events) whenever a transition takes longer than 120 ms, avoiding flicker on instant hops while signaling heavier loads.
+
+Each conversation maintains a bounded `summary` document (`H.Session.ContextSummary`) updated alongside committed entries. It always appears in the **Session details** sidebar and automatically displays at the top of the transcript (with **Hide context** / **Show running context** controls) whenever the loaded tail window contains only tool activity and no visible user/assistant message.
+
 ## Keys, accounts, and Codex credits
 
 `/settings/accounts` uses a two-pane tabbed layout (**Model catalogue**, **API key profiles**, and **Codex device accounts**). Official local SVG marks under `priv/static/images/catalog/` identify stock providers without external requests. The **Allow Codex workspace credits** switch is available under **Codex device accounts** and inside the **Agent settings** / **New session** dialog whenever Codex is selected; it persists in `accounts.json` and updates an active `MultiCodex` pool immediately.

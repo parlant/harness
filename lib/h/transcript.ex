@@ -20,13 +20,15 @@ defmodule H.Transcript do
               "live" => %{},
               "inbox" => [],
               "agent" => %{},
-              "usage" => %{}
+              "usage" => %{},
+              "summary" => %{}
             },
             docs: %{
               "live" => %{},
               "inbox" => [],
               "agent" => %{},
-              "usage" => %{}
+              "usage" => %{},
+              "summary" => %{}
             }
 
   @type t :: %__MODULE__{
@@ -316,7 +318,7 @@ defmodule H.Transcript do
         MapSet.member?(@unsafe_doc_keys, key) ->
           acc
 
-        key in ["live", "agent", "usage"] ->
+        key in ["live", "agent", "usage", "summary"] ->
           Map.put(acc, key, if(is_map(v), do: v, else: %{}))
 
         key == "inbox" ->
@@ -335,7 +337,8 @@ defmodule H.Transcript do
       "live" => %{},
       "inbox" => [],
       "agent" => %{},
-      "usage" => %{}
+      "usage" => %{},
+      "summary" => %{}
     }
   end
 

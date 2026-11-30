@@ -17,7 +17,8 @@ defmodule HWeb.Transcript do
     subagent_events: [],
     subagent_rows: %{},
     turn_metrics: [],
-    last_entry_at: nil
+    last_entry_at: nil,
+    has_visible_message?: false
   ]
 
   @type turn_metric :: %{
@@ -36,7 +37,8 @@ defmodule HWeb.Transcript do
           subagent_events: [map()],
           subagent_rows: map(),
           turn_metrics: [turn_metric()],
-          last_entry_at: integer() | nil
+          last_entry_at: integer() | nil,
+          has_visible_message?: boolean()
         }
 
   @doc "Creates a new empty `HWeb.Transcript`."
@@ -58,7 +60,8 @@ defmodule HWeb.Transcript do
           head_activity: head,
           tail_activity: tail,
           turn_metrics: metrics,
-          last_entry_at: last_at
+          last_entry_at: last_at,
+          has_visible_message?: Enum.any?(next.entries, &ConversationComponents.message?/1)
         }
 
         {rows, wrapper} = with_subagent_rows(wrapper, rows, nil, :append)
@@ -101,7 +104,10 @@ defmodule HWeb.Transcript do
             head_activity: head,
             tail_activity: tail,
             turn_metrics: merge_turn_metrics(wrapper.turn_metrics, new_metrics, :append),
-            last_entry_at: last_at || wrapper.last_entry_at
+            last_entry_at: last_at || wrapper.last_entry_at,
+            has_visible_message?:
+              wrapper.has_visible_message? or
+                Enum.any?(appended, &ConversationComponents.message?/1)
         }
 
         {rows, wrapper} = with_subagent_rows(wrapper, rows, previous_live, :append)
@@ -179,7 +185,10 @@ defmodule HWeb.Transcript do
       | reducer: %{next | entries: []},
         head_activity: head,
         tail_activity: tail,
-        turn_metrics: merge_turn_metrics(wrapper.turn_metrics, older_metrics, :prepend)
+        turn_metrics: merge_turn_metrics(wrapper.turn_metrics, older_metrics, :prepend),
+        has_visible_message?:
+          wrapper.has_visible_message? or
+            Enum.any?(next.entries, &ConversationComponents.message?/1)
     }
 
     with_subagent_rows(wrapper, rows, nil, :prepend)
@@ -267,7 +276,12 @@ defmodule HWeb.Transcript do
 
   @doc "Extracts compact Phoenix assigns from the underlying `H.Transcript`."
   @spec compact_assigns(t()) :: map()
-  def compact_assigns(%__MODULE__{reducer: r, tail_activity: tail, turn_metrics: turn_metrics}) do
+  def compact_assigns(%__MODULE__{
+        reducer: r,
+        tail_activity: tail,
+        turn_metrics: turn_metrics,
+        has_visible_message?: has_visible_message?
+      }) do
     docs = r.docs || %{}
     committed = r.committed_docs || %{}
     live = Map.get(docs, "live") || %{}
@@ -280,6 +294,8 @@ defmodule HWeb.Transcript do
       inbox: Map.get(docs, "inbox") || [],
       agent: Map.get(committed, "agent") || %{},
       usage: Map.get(committed, "usage") || %{},
+      running_context: Map.get(committed, "summary") || %{},
+      has_visible_message?: has_visible_message?,
       turn_metrics: turn_metrics,
       before_entry_id: r.before_entry_id,
       has_more: r.has_more,

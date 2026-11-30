@@ -410,4 +410,40 @@ defmodule H.Storage.FileTest do
   defp unique_dir do
     Path.join(System.tmp_dir!(), "h-storage-file-test-#{System.unique_integer([:positive])}")
   end
+
+  test "latest-only conversation docs keep only latest revision while agent keeps as_of_seq history" do
+    dir = Path.join(System.tmp_dir!(), "h-sf-latest-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, store} = Storage.open(H.Storage.File, dir: dir, sync: :none)
+
+    {:ok, %{seqs: [1, 2, 3]}, store} =
+      Storage.commit(store, [
+        [
+          {:put_doc, {:conversation, 1, "agent"}, H.Document.wrap("agent", %{"model" => "m1"})},
+          {:put_doc, {:conversation, 1, "live"}, H.Document.wrap("live", %{"step" => 1})}
+        ],
+        [
+          {:put_doc, {:conversation, 1, "agent"}, H.Document.wrap("agent", %{"model" => "m2"})},
+          {:put_doc, {:conversation, 1, "live"}, H.Document.wrap("live", %{"step" => 2})}
+        ],
+        [
+          {:put_doc, {:conversation, 1, "live"}, H.Document.wrap("live", %{"step" => 3})}
+        ]
+      ])
+
+    assert {:ok, %{"value" => %{"model" => "m1"}}, store} =
+             Storage.get_doc(store, {:conversation, 1, "agent"}, as_of_seq: 1)
+
+    assert {:ok, %{"value" => %{"model" => "m2"}}, store} =
+             Storage.get_doc(store, {:conversation, 1, "agent"}, as_of_seq: 3)
+
+    assert {:ok, %{"value" => %{"step" => 3}}, store} =
+             Storage.get_doc(store, {:conversation, 1, "live"})
+
+    {H.Storage.File, inner} = store
+    assert length(inner.doc_histories[{:conversation, 1, "live"}]) == 1
+    assert length(inner.doc_histories[{:conversation, 1, "agent"}]) == 2
+    :ok = Storage.close(store)
+  end
 end

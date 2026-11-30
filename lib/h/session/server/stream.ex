@@ -6,6 +6,7 @@ defmodule H.Session.Server.Stream do
   """
 
   alias H.{Document, Storage}
+  alias H.Session.ContextSummary
   alias H.Session.Server.{State, Submissions}
 
   @max_replay_ring 64
@@ -474,6 +475,16 @@ defmodule H.Session.Server.Stream do
           |> Enum.map(&State.wire_entry(&1, &1.seq))
 
         conv_docs = state.docs[cid]
+
+        {summary, next_store} =
+          resolve_summary_doc(
+            conv_docs["summary"],
+            next_store,
+            cid,
+            newest_first,
+            next_cursor
+          )
+
         waits = subagent_waits(state, cid)
 
         live =
@@ -492,7 +503,8 @@ defmodule H.Session.Server.Stream do
             "live" => live,
             "inbox" => conv_docs["inbox"],
             "agent" => conv_docs["agent"],
-            "usage" => conv_docs["usage"]
+            "usage" => conv_docs["usage"],
+            "summary" => summary
           }
         }
 
@@ -500,6 +512,52 @@ defmodule H.Session.Server.Stream do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp resolve_summary_doc(stored, store, _cid, _newest_first, _next_cursor)
+       when is_map(stored) and map_size(stored) > 0 do
+    {stored, store}
+  end
+
+  defp resolve_summary_doc(_stored, store, cid, newest_first, next_cursor) do
+    {scanned_newest_first, next_store} =
+      scan_for_summary_fallback(store, cid, newest_first, next_cursor, 4)
+
+    {ContextSummary.from_entries(Enum.reverse(scanned_newest_first)), next_store}
+  end
+
+  defp scan_for_summary_fallback(store, _cid, newest_first, nil, _remaining),
+    do: {newest_first, store}
+
+  defp scan_for_summary_fallback(store, _cid, newest_first, _cursor, 0),
+    do: {newest_first, store}
+
+  defp scan_for_summary_fallback(store, cid, newest_first, cursor, remaining) do
+    if Enum.any?(newest_first, &ContextSummary.visible_message?/1) do
+      {newest_first, store}
+    else
+      case Storage.scan_entries(store, %{
+             conversation_id: cid,
+             order: :desc,
+             cursor: cursor,
+             limit: 50
+           }) do
+        {:ok, %{items: [], next_cursor: _}, next_store} ->
+          {newest_first, next_store}
+
+        {:ok, %{items: more, next_cursor: next_cursor}, next_store} ->
+          scan_for_summary_fallback(
+            next_store,
+            cid,
+            newest_first ++ more,
+            next_cursor,
+            remaining - 1
+          )
+
+        _ ->
+          {newest_first, store}
+      end
     end
   end
 

@@ -12,8 +12,8 @@ defmodule H.Session.Server do
 
   require Logger
 
-  alias H.Storage
-  alias H.Session.{Signals, Subagents, UserShell}
+  alias H.{Document, Storage}
+  alias H.Session.{ContextSummary, Signals, Subagents, UserShell}
 
   alias H.Session.Server.{
     Commands,
@@ -542,6 +542,42 @@ defmodule H.Session.Server do
     end
   end
 
+  defp attach_context_summaries(staged_items, state) do
+    Enum.map_reduce(staged_items, state, fn staged, acc_state ->
+      Enum.reduce(staged.conv_events, {staged, acc_state}, fn {cid, ev},
+                                                              {cur_staged, cur_state} ->
+        case ev.entries do
+          [] ->
+            {cur_staged, cur_state}
+
+          appended ->
+            prev_summary = get_in(cur_state.docs, [cid, "summary"]) || %{}
+            next_summary = ContextSummary.build(appended, prev_summary)
+
+            if next_summary == prev_summary do
+              {cur_staged, cur_state}
+            else
+              next_state = State.put_doc(cur_state, cid, "summary", next_summary)
+
+              doc_write =
+                {:put_doc, {:conversation, cid, "summary"},
+                 Document.wrap("summary", next_summary)}
+
+              next_ev =
+                update_in(ev, [:doc_ops], &Map.put(&1, "summary", [["replace", next_summary]]))
+
+              next_staged =
+                cur_staged
+                |> Map.update!(:writes, &(&1 ++ [doc_write]))
+                |> Map.update!(:conv_events, &Map.put(&1, cid, next_ev))
+
+              {next_staged, next_state}
+            end
+        end
+      end)
+    end)
+  end
+
   defp drain_mailbox(0, acc), do: Enum.reverse(acc)
 
   defp drain_mailbox(remaining, acc) do
@@ -581,6 +617,7 @@ defmodule H.Session.Server do
     {staged_items, immediate_replies, post_effects, working_state, deferred_items} =
       stage_items(items, state, [], [], [])
 
+    {staged_items, working_state} = attach_context_summaries(staged_items, working_state)
     batches = Enum.map(staged_items, & &1.writes)
 
     if batches == [] do

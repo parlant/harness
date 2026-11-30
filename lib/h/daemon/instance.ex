@@ -146,6 +146,19 @@ defmodule H.Daemon.Runtime do
       type: :supervisor
     }
 
+    if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
+      _ =
+        spawn(fn ->
+          try do
+            LLMDB.models(:openai)
+          rescue
+            _ -> :ok
+          catch
+            _, _ -> :ok
+          end
+        end)
+    end
+
     Supervisor.init(
       account_services ++
         [

@@ -2973,3 +2973,70 @@ html.inspect-picking * { cursor: crosshair !important; }
   .api-key-form-grid { grid-template-columns: minmax(0, 1fr); }
   .codex-credits-row { flex-wrap: wrap; }
 }
+
+/* Global LiveView navigation loading bar */
+.app-loading-bar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 9999;
+  pointer-events: none;
+}
+.app-loading-bar[hidden] { display: none !important; }
+.app-loading-bar-track {
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 45%, transparent 100%);
+  background-size: 40% 100%;
+  animation: app-loading-slide 0.9s ease-in-out infinite;
+}
+.app-loading-bar[data-loading="done"] .app-loading-bar-track {
+  width: 100%;
+  background: var(--accent);
+  animation: none;
+}
+.app-loading-pill {
+  position: fixed;
+  top: 10px;
+  right: 14px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+}
+html[data-nav-loading="true"] body { cursor: progress; }
+@keyframes app-loading-slide {
+  0% { background-position: -40% 0; }
+  100% { background-position: 140% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-loading-bar-track {
+    animation: none;
+    background: var(--accent);
+    opacity: 0.75;
+  }
+}
+
+/* Conversation running context card & sidebar section */
+.running-context-wrap { margin-bottom: 8px; }
+.running-context-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.running-context-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.running-context-body, .running-context-sidebar-body { font-size: 13px; line-height: 1.5; }
+.running-context-body p, .running-context-sidebar-body p { margin: 0; }
+.running-context-collapsed { display: flex; justify-content: flex-end; }

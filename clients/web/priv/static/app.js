@@ -455,5 +455,52 @@ import {Completer, DirectoryComplete} from "./completion.js";
     connectLiveSocket({ ...window.HWebExtensionHooks, ...extHooks, ...Hooks });
   }
 
+  // Global navigation loading indicator (delayed slightly to avoid flicker on instant hops).
+  (() => {
+    const bar = document.getElementById("app-loading-bar");
+    if (!bar) return;
+    let showTimer = null;
+    let hideTimer = null;
+    let inflight = 0;
+
+    const startLoading = () => {
+      inflight += 1;
+      if (hideTimer) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      if (showTimer || !bar.hidden) return;
+      showTimer = window.setTimeout(() => {
+        showTimer = null;
+        if (inflight > 0) {
+          bar.hidden = false;
+          bar.dataset.loading = "true";
+          document.documentElement.dataset.navLoading = "true";
+        }
+      }, 120);
+    };
+
+    const stopLoading = () => {
+      inflight = Math.max(0, inflight - 1);
+      if (inflight > 0) return;
+      if (showTimer) {
+        window.clearTimeout(showTimer);
+        showTimer = null;
+      }
+      if (!bar.hidden) {
+        bar.dataset.loading = "done";
+        document.documentElement.removeAttribute("data-nav-loading");
+        hideTimer = window.setTimeout(() => {
+          bar.hidden = true;
+          delete bar.dataset.loading;
+          hideTimer = null;
+        }, 160);
+      }
+    };
+
+    window.addEventListener("phx:page-loading-start", startLoading);
+    window.addEventListener("phx:page-loading-stop", stopLoading);
+  })();
+
   bootLiveSocket();
 })();

@@ -20,6 +20,7 @@ defmodule HWeb.SessionLive do
     InboxComponents,
     InboxFilter,
     Layouts,
+    Markdown,
     ReviewPath,
     SessionTree,
     SlashCommands,
@@ -57,7 +58,11 @@ defmodule HWeb.SessionLive do
         session_parent: nil,
         conversations: [],
         tasks: [],
-        model_groups: Backend.list_models() |> Enum.group_by(& &1.provider),
+        model_groups:
+          if(connected?(socket),
+            do: Backend.list_models() |> Enum.group_by(& &1.provider),
+            else: %{}
+          ),
         provider_filter: nil,
         agent_settings_tab: "agent",
         agents_file: nil,
@@ -72,6 +77,9 @@ defmodule HWeb.SessionLive do
         inbox: [],
         agent: %{},
         usage: %{},
+        running_context: %{},
+        has_visible_message?: false,
+        show_running_context_override: nil,
         turn_metrics: [],
         before_entry_id: nil,
         has_more: false,
@@ -132,6 +140,9 @@ defmodule HWeb.SessionLive do
            agent_settings_tab: "agent",
            agents_file: nil,
            codex_credits: nil,
+           running_context: %{},
+           has_visible_message?: false,
+           show_running_context_override: nil,
            cwd_missing?: false,
            show_fork_picker?: false,
            picker_error: nil,
@@ -157,6 +168,9 @@ defmodule HWeb.SessionLive do
            provider_filter: nil,
            info_banner: nil,
            extension_status: nil,
+           running_context: %{},
+           has_visible_message?: false,
+           show_running_context_override: nil,
            fork_edit: nil
          )
          |> recompute_tree_view()
@@ -241,6 +255,11 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_event("toggle_running_context", _params, socket) do
+    currently_shown? = show_running_context_in_chat?(socket.assigns)
+    {:noreply, assign(socket, :show_running_context_override, not currently_shown?)}
+  end
+
   def handle_event("toggle_folder_subsessions", _params, socket) do
     {:noreply,
      socket
@@ -994,7 +1013,7 @@ defmodule HWeb.SessionLive do
           load_catalog_disconnected(socket)
       end
     else
-      load_catalog_disconnected(socket)
+      socket
     end
   end
 
@@ -1064,6 +1083,7 @@ defmodule HWeb.SessionLive do
   defp ordered_sidebar_items do
     builtins = [
       %{id: "session-meta", kind: :builtin},
+      %{id: "session-context", kind: :builtin},
       %{id: "session-lineage", kind: :builtin},
       %{id: "session-tags", kind: :builtin},
       %{id: "session-agent", kind: :builtin},
@@ -1142,7 +1162,7 @@ defmodule HWeb.SessionLive do
 
     socket = socket |> assign(:transcript, transcript) |> assign(assigns)
 
-    if model_changed? or is_nil(socket.assigns.extension_status) do
+    if connected?(socket) and (model_changed? or is_nil(socket.assigns.extension_status)) do
       refresh_extension_status(socket)
     else
       socket
@@ -2625,6 +2645,25 @@ defmodule HWeb.SessionLive do
     case Integer.parse(to_string(val)) do
       {n, ""} when n > 0 -> Integer.to_string(n)
       _ -> "1"
+    end
+  end
+
+  defp running_context_markdown(%{running_context: %{"markdown" => md}})
+       when is_binary(md) and md != "",
+       do: md
+
+  defp running_context_markdown(_), do: nil
+
+  defp show_running_context_in_chat?(assigns) do
+    case running_context_markdown(assigns) do
+      nil ->
+        false
+
+      _ ->
+        case assigns.show_running_context_override do
+          val when is_boolean(val) -> val
+          nil -> not assigns.has_visible_message?
+        end
     end
   end
 

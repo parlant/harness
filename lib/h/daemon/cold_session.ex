@@ -8,7 +8,7 @@ defmodule H.Daemon.ColdSession do
   `H.Catalog` archive state.
   """
 
-  alias H.{Document, Session.Tree, Storage, Task}
+  alias H.{Document, Session.ContextSummary, Session.Tree, Storage, Task}
   alias H.Session.Server.{Recovery, State}
 
   def detail(entry, opts, wire_session_fn, wire_conversation_fn) do
@@ -108,7 +108,7 @@ defmodule H.Daemon.ColdSession do
             %{1 => %{id: 1, parent: nil, owner: :ownerless, entry_ids: []}}
 
         if Map.has_key?(conversations, cid) do
-          with {:ok, %{items: newest_first, next_cursor: next_cursor}, _store} <-
+          with {:ok, %{items: newest_first, next_cursor: next_cursor}, store} <-
                  Storage.scan_entries(store, %{conversation_id: cid, order: :desc, limit: 50}) do
             seq = bootstrap.seq || 0
 
@@ -119,6 +119,18 @@ defmodule H.Daemon.ColdSession do
 
             docs = Recovery.build_docs_map(conversations, bootstrap.docs || %{}, default_model)
             conv_docs = docs[cid]
+
+            summary =
+              case conv_docs["summary"] do
+                %{} = s when map_size(s) > 0 ->
+                  s
+
+                _ ->
+                  {scanned_newest_first, _store} =
+                    ensure_visible_message_in_window(store, cid, newest_first, next_cursor, 4)
+
+                  ContextSummary.from_entries(Enum.reverse(scanned_newest_first))
+              end
 
             payload = %{
               "version" => 1,
@@ -131,7 +143,8 @@ defmodule H.Daemon.ColdSession do
                 "live" => conv_docs["live"],
                 "inbox" => conv_docs["inbox"],
                 "agent" => conv_docs["agent"],
-                "usage" => conv_docs["usage"]
+                "usage" => conv_docs["usage"],
+                "summary" => summary
               }
             }
 
@@ -195,6 +208,40 @@ defmodule H.Daemon.ColdSession do
         {:ok, %{items: combined}, next_store}
       else
         load_all_visible_asc(next_store, cid, next_cursor, combined)
+      end
+    end
+  end
+
+  defp ensure_visible_message_in_window(store, _cid, newest_first, nil, _remaining),
+    do: {newest_first, store}
+
+  defp ensure_visible_message_in_window(store, _cid, newest_first, _cursor, 0),
+    do: {newest_first, store}
+
+  defp ensure_visible_message_in_window(store, cid, newest_first, cursor, remaining) do
+    if Enum.any?(newest_first, &ContextSummary.visible_message?/1) do
+      {newest_first, store}
+    else
+      case Storage.scan_entries(store, %{
+             conversation_id: cid,
+             order: :desc,
+             cursor: cursor,
+             limit: 50
+           }) do
+        {:ok, %{items: [], next_cursor: _}, next_store} ->
+          {newest_first, next_store}
+
+        {:ok, %{items: more, next_cursor: next_cursor}, next_store} ->
+          ensure_visible_message_in_window(
+            next_store,
+            cid,
+            newest_first ++ more,
+            next_cursor,
+            remaining - 1
+          )
+
+        _ ->
+          {newest_first, store}
       end
     end
   end

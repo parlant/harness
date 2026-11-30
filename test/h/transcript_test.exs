@@ -15,7 +15,14 @@ defmodule H.TranscriptTest do
       assert t.has_more == false
       assert t.before_entry_id == nil
 
-      expected_docs = %{"live" => %{}, "inbox" => [], "agent" => %{}, "usage" => %{}}
+      expected_docs = %{
+        "live" => %{},
+        "inbox" => [],
+        "agent" => %{},
+        "usage" => %{},
+        "summary" => %{}
+      }
+
       assert t.committed_docs == expected_docs
       assert t.docs == expected_docs
     end

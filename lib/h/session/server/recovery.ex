@@ -650,7 +650,9 @@ defmodule H.Session.Server.Recovery do
           ),
         "live" => Document.unwrap(Map.get(raw_docs, {:conversation, cid, "live"}), "live"),
         "inbox" => Document.unwrap(Map.get(raw_docs, {:conversation, cid, "inbox"}), "inbox"),
-        "usage" => Document.unwrap(Map.get(raw_docs, {:conversation, cid, "usage"}), "usage")
+        "usage" => Document.unwrap(Map.get(raw_docs, {:conversation, cid, "usage"}), "usage"),
+        "summary" =>
+          Document.unwrap(Map.get(raw_docs, {:conversation, cid, "summary"}), "summary")
       }
 
       Map.put(acc, cid, conv_docs)

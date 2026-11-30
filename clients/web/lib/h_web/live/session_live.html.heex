@@ -127,6 +127,36 @@
       phx-hook="FollowTranscript"
     >
       <div id="transcript-content" class="transcript-content">
+        <% context_md = running_context_markdown(assigns) %>
+        <% show_context_card? = show_running_context_in_chat?(assigns) %>
+        <div :if={context_md} id="running-context-bar" class="running-context-wrap">
+          <div :if={show_context_card?} id="running-context-card" class="running-context-card">
+            <div class="running-context-head">
+              <span class="section-title">Running context</span>
+              <button
+                id="hide-running-context-btn"
+                type="button"
+                class="btn btn-sm btn-ghost"
+                phx-click="toggle_running_context"
+              >
+                Hide context
+              </button>
+            </div>
+            <div class="markdown running-context-body">
+              {Markdown.render(context_md, @session_id)}
+            </div>
+          </div>
+          <div :if={!show_context_card? && @has_more} class="running-context-collapsed">
+            <button
+              id="show-running-context-btn"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              phx-click="toggle_running_context"
+            >
+              Show running context
+            </button>
+          </div>
+        </div>
         <div :if={@has_more} class="load-earlier-wrap">
           <button
             id="load-earlier-btn"
@@ -726,6 +756,18 @@
               </div>
             </div>
           </div>
+        <% %{kind: :builtin, id: "session-context"} -> %>
+          <section
+            :if={context_md = running_context_markdown(assigns)}
+            id="sidebar-running-context"
+            class="sidebar-section sidebar-divider"
+            aria-labelledby="sidebar-running-context-title"
+          >
+            <h3 id="sidebar-running-context-title" class="section-title">Running context</h3>
+            <div class="markdown running-context-sidebar-body">
+              {Markdown.render(context_md, @session_id)}
+            </div>
+          </section>
         <% %{kind: :builtin, id: "session-lineage"} -> %>
           <div
             :if={@session_parent}
