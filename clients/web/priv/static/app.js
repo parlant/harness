@@ -456,33 +456,41 @@ import {Completer, DirectoryComplete} from "./completion.js";
   }
 
   // Global navigation loading indicator (delayed slightly to avoid flicker on instant hops).
+  // Phoenix LiveView can emit unmatched `phx:page-loading-start` events (e.g. a superseded
+  // redirect, a cancelled navigation, or a `kind: "error"` disconnect before rejoin), so do not
+  // reference-count starts against stops: any `phx:page-loading-stop` ends loading.
   (() => {
     const bar = document.getElementById("app-loading-bar");
     if (!bar) return;
     let showTimer = null;
     let hideTimer = null;
-    let inflight = 0;
+    let loading = false;
+
+    const showBar = () => {
+      bar.hidden = false;
+      bar.dataset.loading = "true";
+      document.documentElement.dataset.navLoading = "true";
+    };
 
     const startLoading = () => {
-      inflight += 1;
+      loading = true;
       if (hideTimer) {
         window.clearTimeout(hideTimer);
         hideTimer = null;
       }
-      if (showTimer || !bar.hidden) return;
+      if (!bar.hidden) {
+        showBar();
+        return;
+      }
+      if (showTimer) return;
       showTimer = window.setTimeout(() => {
         showTimer = null;
-        if (inflight > 0) {
-          bar.hidden = false;
-          bar.dataset.loading = "true";
-          document.documentElement.dataset.navLoading = "true";
-        }
+        if (loading) showBar();
       }, 120);
     };
 
     const stopLoading = () => {
-      inflight = Math.max(0, inflight - 1);
-      if (inflight > 0) return;
+      loading = false;
       if (showTimer) {
         window.clearTimeout(showTimer);
         showTimer = null;
