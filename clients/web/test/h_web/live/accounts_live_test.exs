@@ -480,4 +480,33 @@ defmodule HWeb.AccountsLiveTest do
     assert has_element?(view, "#account-work")
     assert H.Accounts.Config.read(ctx.data_dir) == {:ok, ["work"], "work"}
   end
+
+  test "renders two-pane tabs and toggles Codex workspace credits live", ctx do
+    accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: ["work"]})
+
+    Application.put_env(
+      :harness_web,
+      :daemon_opts,
+      Keyword.put(ctx.daemon_opts, :accounts, accounts)
+    )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _html} = live(conn, "/settings/accounts")
+
+    assert has_element?(view, ~s(#accounts-tab-catalogue[aria-selected="true"]))
+    assert has_element?(view, "#accounts-tab-keys")
+    assert has_element?(view, "#accounts-tab-codex")
+
+    view |> element("#accounts-tab-codex") |> render_click()
+    assert has_element?(view, ~s(#accounts-tab-codex[aria-selected="true"]))
+    assert has_element?(view, ~s(#accounts-codex-credits-btn[aria-checked="false"]), "Disabled")
+
+    view |> element("#accounts-codex-credits-btn") |> render_click()
+    assert has_element?(view, ~s(#accounts-codex-credits-btn[aria-checked="true"]), "Allowed")
+    assert H.Accounts.codex_allow_credits(accounts) == true
+
+    view |> element("#accounts-tab-keys") |> render_click()
+    assert has_element?(view, ~s(#accounts-tab-keys[aria-selected="true"]))
+    assert has_element?(view, "#save-api-key")
+  end
 end

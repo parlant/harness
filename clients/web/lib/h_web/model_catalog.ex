@@ -49,10 +49,13 @@ defmodule HWeb.ModelCatalog do
   end
 
   defp icon("openai_codex"), do: "/assets/images/catalog/openai.svg"
-  defp icon("google_vertex"), do: "/assets/images/catalog/google.svg"
+  defp icon("google_vertex"), do: "/assets/images/catalog/google_vertex.svg"
+  defp icon("meta-llama"), do: "/assets/images/catalog/meta.svg"
+  defp icon("mistralai"), do: "/assets/images/catalog/mistral.svg"
 
-  defp icon(id) when id in ~w(openai anthropic google deepseek openrouter ollama),
-    do: "/assets/images/catalog/#{id}.svg"
+  defp icon(id)
+       when id in ~w(openai anthropic google deepseek openrouter ollama meta mistral qwen x-ai),
+       do: "/assets/images/catalog/#{id}.svg"
 
   defp icon(_), do: nil
 

@@ -22,7 +22,8 @@ defmodule H.Provider.AccountPolicy do
 
   @type status_projection :: %{
           optional(:status_note) => String.t() | nil,
-          optional(:sources) => %{optional(String.t()) => String.t()}
+          optional(:sources) => %{optional(String.t()) => String.t()},
+          optional(:allow_credits) => boolean()
         }
 
   @callback order(model_id :: String.t(), eligible_aliases :: [String.t()]) :: [String.t()]
@@ -34,5 +35,6 @@ defmodule H.Provider.AccountPolicy do
   @callback unavailable(model_id :: String.t(), eligible_aliases :: [String.t()]) ::
               unavailability() | nil
   @callback status(sources :: [String.t()]) :: status_projection()
-  @optional_callbacks unavailable: 2, status: 1
+  @callback set_allow_credits(allow_credits :: boolean()) :: :ok | {:error, term()}
+  @optional_callbacks unavailable: 2, status: 1, set_allow_credits: 1
 end

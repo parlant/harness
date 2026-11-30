@@ -406,4 +406,67 @@ defmodule Extensions.MultiCodexTest do
       assert_order(candidates, expected, tries - 1)
     end
   end
+
+  test "set_allow_credits/1 updates eligibility live and wakes waiting runs" do
+    dir =
+      Path.join(System.tmp_dir!(), "h-multicodex-credits-#{System.unique_integer([:positive])}")
+
+    File.mkdir!(dir)
+    File.chmod!(dir, 0o700)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    test = self()
+    sources = ~w(first second)
+    {:ok, vault, _} = H.Accounts.Vault.open(dir, sources)
+
+    for source <- sources do
+      :ok =
+        H.Accounts.Vault.write(vault, source, %{
+          "account_id" => source,
+          "subject" => "sub-#{source}",
+          "access_token" => "access-#{source}",
+          "refresh_token" => "refresh-#{source}",
+          "expires_at_ms" => System.system_time(:millisecond) + 120_000
+        })
+    end
+
+    accounts =
+      start_supervised!(
+        {H.Accounts,
+         sources: sources, data_dir: dir, http: fn _ -> flunk("unexpected authentication") end}
+      )
+
+    pubsub = :"MultiCodexCreditsPubSub_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: pubsub})
+    {:ok, _} = Registry.register(pubsub, {:wait_signal, "account_policy:openai_codex"}, :ok)
+
+    fetch = fn %{account_id: source} ->
+      send(test, {:probe_credits_toggle, source})
+      {:ok, :credits, 30_000, %{reset_ms: 60_000}}
+    end
+
+    start_supervised!(
+      {MultiCodex,
+       sources: sources,
+       accounts: accounts,
+       poll_ms: 30_000,
+       allow_credits: false,
+       wait_when_exhausted: true,
+       pubsub: pubsub,
+       fetch: fetch}
+    )
+
+    assert_receive {:probe_credits_toggle, "second"}, 1_000
+    assert MultiCodex.order("openai_codex:gpt-5", sources) == []
+    assert MultiCodex.status(sources).allow_credits == false
+
+    assert :ok = MultiCodex.set_allow_credits(true)
+    assert_receive {:wait_signal, "account_policy:openai_codex"}, 1_000
+    assert MultiCodex.status(sources).allow_credits == true
+    assert MultiCodex.order("openai_codex:gpt-5", sources) == ["first", "second"]
+
+    assert :ok = MultiCodex.set_allow_credits(false)
+    assert MultiCodex.status(sources).allow_credits == false
+    assert MultiCodex.order("openai_codex:gpt-5", sources) == []
+  end
 end

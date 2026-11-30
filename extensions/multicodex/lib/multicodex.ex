@@ -62,6 +62,10 @@ defmodule Extensions.MultiCodex do
   def status(sources),
     do: GenServer.call(__MODULE__, {:status, sources}, 500)
 
+  @impl H.Provider.AccountPolicy
+  def set_allow_credits(allow_credits) when is_boolean(allow_credits),
+    do: GenServer.call(__MODULE__, {:set_allow_credits, allow_credits}, 500)
+
   @impl H.Extension.StatusProjection
   def project(scope) when is_map(scope) do
     if Process.whereis(__MODULE__) do
@@ -83,12 +87,20 @@ defmodule Extensions.MultiCodex do
   def init(opts) do
     Process.flag(:trap_exit, true)
     send(self(), :tick)
+    accounts = Keyword.get(opts, :accounts, H.Accounts)
+    configured_credits = Keyword.fetch!(opts, :allow_credits)
+
+    allow_credits =
+      case persisted_allow_credits(accounts) do
+        val when is_boolean(val) -> val
+        _ -> configured_credits
+      end
 
     {:ok,
      %{
        sources: Keyword.fetch!(opts, :sources),
        poll_ms: Keyword.fetch!(opts, :poll_ms),
-       allow_credits: Keyword.fetch!(opts, :allow_credits),
+       allow_credits: allow_credits,
        wait_when_exhausted: Keyword.get(opts, :wait_when_exhausted, true),
        pubsub: Keyword.get(opts, :pubsub, H.PubSub),
        accounts: Keyword.get(opts, :accounts, H.Accounts),
@@ -205,8 +217,16 @@ defmodule Extensions.MultiCodex do
     {:reply,
      %{
        status_note: format_provider_status_note(state),
-       sources: source_notes
+       sources: source_notes,
+       allow_credits: state.allow_credits
      }, state}
+  end
+
+  def handle_call({:set_allow_credits, allow_credits}, _from, state)
+      when is_boolean(allow_credits) do
+    next_state = %{state | allow_credits: allow_credits}
+    if allow_credits and any_eligible?(next_state), do: broadcast_available(next_state)
+    {:reply, :ok, next_state}
   end
 
   def handle_call({:project_status, _scope}, _from, state) do
@@ -395,7 +415,7 @@ defmodule Extensions.MultiCodex do
     suffix = format_wait_suffix("resets in", resumes_at_ms, now_sys)
 
     {"codex_pool_credits_disabled",
-     "Included Codex quota is exhausted on all pooled accounts#{suffix}; workspace credits are available, but allow_credits is false in extensions.json.",
+     "Included Codex quota is exhausted on all pooled accounts#{suffix}; workspace credits are available, but Codex credits are disabled (allow_credits is false).",
      "Codex pool included quota exhausted (allow_credits: false)"}
   end
 
@@ -516,6 +536,20 @@ defmodule Extensions.MultiCodex do
   end
 
   defp format_wait_suffix(_verb, _wait_until_ms, _now_sys), do: ""
+
+  defp persisted_allow_credits(accounts) do
+    if Code.ensure_loaded?(H.Accounts) and function_exported?(H.Accounts, :codex_allow_credits, 1) do
+      try do
+        H.Accounts.codex_allow_credits(accounts)
+      rescue
+        _ -> nil
+      catch
+        _, _ -> nil
+      end
+    else
+      nil
+    end
+  end
 
   defp format_duration_ms(ms) when ms > 0 do
     total_seconds = max(1, ceil(ms / 1_000))

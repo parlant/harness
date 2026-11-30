@@ -888,6 +888,19 @@
       <p :if={profile.unavailable_reason} id="model-unavailable-note" class="muted agent-note">
         {profile.unavailable_reason}
       </p>
+      <AgentSettingsComponents.codex_credits_toggle
+        :if={
+          @codex_credits &&
+            (profile.provider == "openai_codex" ||
+               String.starts_with?(@agent["model"] || "", "openai_codex:"))
+        }
+        id="session-codex-credits"
+        allow_credits={@codex_credits.allow_credits}
+        status_note={@codex_credits.status_note}
+        error={@codex_credits.error}
+        event="toggle_codex_credits"
+        compact
+      />
       <p :if={@error_banner} role="alert" class="flash-banner flash-error">{@error_banner}</p>
     </:agent>
     <:policy>

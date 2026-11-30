@@ -61,6 +61,7 @@ defmodule HWeb.SessionLive do
         provider_filter: nil,
         agent_settings_tab: "agent",
         agents_file: nil,
+        codex_credits: nil,
         thinking_levels: @thinking_levels,
         transcript: Transcript.new(session_id: session_id, conversation_id: cid),
         cursor_seq: nil,
@@ -130,6 +131,7 @@ defmodule HWeb.SessionLive do
            provider_filter: nil,
            agent_settings_tab: "agent",
            agents_file: nil,
+           codex_credits: nil,
            cwd_missing?: false,
            show_fork_picker?: false,
            picker_error: nil,
@@ -744,10 +746,37 @@ defmodule HWeb.SessionLive do
         _ -> nil
       end
 
+    codex_credits =
+      case socket.assigns.session do
+        %{status: "archived"} -> nil
+        _ -> AgentSettings.load_codex_credits()
+      end
+
     {:noreply,
      socket
-     |> assign(agent_settings_tab: "agent", agents_file: agents)
+     |> assign(agent_settings_tab: "agent", agents_file: agents, codex_credits: codex_credits)
      |> push_event("open_panel", %{id: "agent-options"})}
+  end
+
+  def handle_event("toggle_codex_credits", %{"allow_credits" => raw}, socket)
+      when raw in ["true", "false"] do
+    case socket.assigns.session do
+      %{status: "archived"} ->
+        {:noreply, socket}
+
+      _ ->
+        case AgentSettings.toggle_codex_credits(socket.assigns.codex_credits, raw == "true") do
+          {:ok, next} ->
+            {:noreply,
+             assign(socket,
+               codex_credits: next,
+               model_groups: Backend.list_models() |> Enum.group_by(& &1.provider)
+             )}
+
+          {:error, next} ->
+            {:noreply, assign(socket, :codex_credits, next)}
+        end
+    end
   end
 
   def handle_event("select_agent_settings_tab", %{"tab" => tab}, socket)

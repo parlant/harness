@@ -93,6 +93,18 @@
           use_defaults={true}
           thinking_levels={HWeb.AgentSettings.thinking_levels()}
         />
+        <AgentSettingsComponents.codex_credits_toggle
+          :if={
+            @new_session[:codex_credits] &&
+              @new_session.fields["provider"] in ["", "openai_codex"]
+          }
+          id="inbox-new-session-codex-credits"
+          allow_credits={@new_session.codex_credits.allow_credits}
+          status_note={@new_session.codex_credits.status_note}
+          error={@new_session.codex_credits.error}
+          event="toggle_session_codex_credits"
+          compact
+        />
         <label class="field-group">
           <span class="field-label">Session ID (optional)</span>
           <input

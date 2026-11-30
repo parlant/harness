@@ -307,6 +307,43 @@ defmodule HWeb.AgentSettingsComponents do
     """
   end
 
+  attr :id, :string, default: "codex-credits-toggle"
+  attr :allow_credits, :boolean, required: true
+  attr :status_note, :string, default: nil
+  attr :error, :string, default: nil
+  attr :event, :string, required: true
+  attr :compact, :boolean, default: false
+
+  def codex_credits_toggle(assigns) do
+    ~H"""
+    <div id={@id} class={["codex-credits-box", @compact && "is-compact"]}>
+      <div class="codex-credits-row">
+        <div class="codex-credits-copy">
+          <strong>Allow Codex workspace credits</strong>
+          <small class="muted">
+            When included Codex quota is exhausted, allow pooled or managed runs to spend workspace credits.
+            Applies daemon-wide across clients.
+          </small>
+        </div>
+        <button
+          id={@id <> "-btn"}
+          type="button"
+          role="switch"
+          aria-checked={to_string(@allow_credits)}
+          class={["switch-toggle", @allow_credits && "is-on"]}
+          phx-click={@event}
+          phx-value-allow_credits={to_string(not @allow_credits)}
+        >
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          <span class="switch-label">{if @allow_credits, do: "Allowed", else: "Disabled"}</span>
+        </button>
+      </div>
+      <p :if={@status_note} class="muted codex-credits-note">{@status_note}</p>
+      <p :if={@error} role="alert" class="flash-banner flash-error">{@error}</p>
+    </div>
+    """
+  end
+
   attr :id_prefix, :string, required: true
   attr :agents, :map, required: true
   attr :change_event, :string, required: true

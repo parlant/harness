@@ -19,13 +19,15 @@ defmodule H.Accounts do
   def boot(opts) do
     dir = Keyword.fetch!(opts, :data_dir)
 
-    with {:ok, sources, active} <- Config.read(dir) do
+    with {:ok, %{sources: sources, active: active, allow_credits: allow_credits}} <-
+           Config.read_all(dir) do
       {:ok, Keyword.put(opts, :accounts, __MODULE__),
        [
          {__MODULE__,
           data_dir: dir,
           sources: sources,
           active: active,
+          allow_credits: allow_credits,
           name: __MODULE__,
           compatible_providers: opts[:compatible_providers] || %{}}
        ]}
@@ -186,6 +188,27 @@ defmodule H.Accounts do
 
   def remove(_server, _params), do: {:error, :invalid_login_request}
 
+  @doc "Updates whether Codex workspace credits are allowed, persisting the preference and applying it to an active policy."
+  def set_codex_credits(server, params, policy \\ nil)
+
+  def set_codex_credits(server, %{"allow_credits" => allow_credits} = params, policy)
+      when map_size(params) == 1 and is_boolean(allow_credits) do
+    with {:ok, payload} <- call(server, {:set_codex_credits, allow_credits}) do
+      _ = apply_policy_allow_credits(policy, allow_credits)
+      {:ok, payload}
+    end
+  end
+
+  def set_codex_credits(_server, _params, _policy), do: {:error, :invalid_login_request}
+
+  @doc "Returns the persisted Codex `allow_credits` override (`true`, `false`, or `nil` when unset)."
+  def codex_allow_credits(server) do
+    case call(server, :codex_allow_credits) do
+      val when is_boolean(val) -> val
+      _ -> nil
+    end
+  end
+
   @doc "Resolves one named Codex credential (or the active stock account); never falls through."
   def resolve_codex(
         server,
@@ -234,6 +257,7 @@ defmodule H.Accounts do
            table: table,
            sources: sources,
            active: Keyword.get(opts, :active, List.first(sources)),
+           allow_credits: Keyword.get(opts, :allow_credits),
            vault: vault,
            credentials: credentials,
            keys: keys,
@@ -419,10 +443,29 @@ defmodule H.Accounts do
         %{id: source, state: status, active: source == state.active}
       end)
 
-    {:reply,
-     {:ok,
-      %{providers: [%{id: "openai_codex", interaction: "device_code_v1", sources: sources}]}},
-     state}
+    codex =
+      %{id: "openai_codex", interaction: "device_code_v1", sources: sources}
+      |> then(fn provider ->
+        if is_boolean(state.allow_credits),
+          do: Map.put(provider, :allow_credits, state.allow_credits),
+          else: provider
+      end)
+
+    {:reply, {:ok, %{providers: [codex]}}, state}
+  end
+
+  def handle_call(:codex_allow_credits, _from, state) do
+    {:reply, state.allow_credits, state}
+  end
+
+  def handle_call({:set_codex_credits, allow_credits}, _from, state) do
+    case Config.write(state.dir, state.sources, state.active, allow_credits: allow_credits) do
+      :ok ->
+        {:reply, {:ok, %{allow_credits: allow_credits}}, %{state | allow_credits: allow_credits}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
   end
 
   def handle_call({:activate, source}, _from, state) do
@@ -434,7 +477,7 @@ defmodule H.Accounts do
         {:reply, {:error, :credential_unavailable}, state}
 
       true ->
-        case Config.write(state.dir, state.sources, source) do
+        case Config.write(state.dir, state.sources, source, allow_credits: state.allow_credits) do
           :ok -> {:reply, {:ok, %{active: source}}, %{state | active: source}}
           {:error, reason} -> {:reply, {:error, reason}, state}
         end
@@ -460,7 +503,13 @@ defmodule H.Accounts do
           end
 
         with :ok <- Vault.delete(state.vault, source),
-             :ok <- write_or_delete_config(state.dir, remaining_sources, next_active) do
+             :ok <-
+               write_or_delete_config(
+                 state.dir,
+                 remaining_sources,
+                 next_active,
+                 state.allow_credits
+               ) do
           if state.table, do: :ets.insert(state.table, {:configured, remaining_sources != []})
 
           next_state = %{
@@ -601,8 +650,10 @@ defmodule H.Accounts do
     end
   end
 
-  defp write_or_delete_config(dir, [], nil), do: Config.delete(dir)
-  defp write_or_delete_config(dir, sources, active), do: Config.write(dir, sources, active)
+  defp write_or_delete_config(dir, [], nil, nil), do: Config.delete(dir)
+
+  defp write_or_delete_config(dir, sources, active, allow_credits),
+    do: Config.write(dir, sources, active, allow_credits: allow_credits)
 
   defp persist_keys(state, provider, profile) do
     all = Map.put(state.keys, provider, profile)
@@ -630,7 +681,7 @@ defmodule H.Accounts do
         active = state.active || source
 
         with {:ok, vault, records} <- Vault.open(state.dir, [source]),
-             :ok <- Config.write(state.dir, sources, active) do
+             :ok <- Config.write(state.dir, sources, active, allow_credits: state.allow_credits) do
           if state.table, do: :ets.insert(state.table, {:configured, true})
 
           {:ok,
@@ -858,7 +909,12 @@ defmodule H.Accounts do
         %{} = status ->
           %{
             status_note: sanitize_status_note(Map.get(status, :status_note), 240),
-            sources: sanitize_source_notes(Map.get(status, :sources))
+            sources: sanitize_source_notes(Map.get(status, :sources)),
+            allow_credits:
+              if(is_boolean(Map.get(status, :allow_credits)),
+                do: Map.get(status, :allow_credits),
+                else: nil
+              )
           }
 
         _ ->
@@ -884,11 +940,34 @@ defmodule H.Accounts do
 
     provider = %{provider | sources: sources}
 
-    case status.status_note do
-      note when is_binary(note) -> Map.put(provider, :status_note, note)
+    provider =
+      case status.status_note do
+        note when is_binary(note) -> Map.put(provider, :status_note, note)
+        _ -> provider
+      end
+
+    case status.allow_credits do
+      val when is_boolean(val) -> Map.put(provider, :allow_credits, val)
       _ -> provider
     end
   end
+
+  defp apply_policy_allow_credits(%{module: mod}, allow_credits)
+       when is_atom(mod) and is_boolean(allow_credits) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :set_allow_credits, 1) do
+      try do
+        mod.set_allow_credits(allow_credits)
+      rescue
+        _ -> :ok
+      catch
+        _, _ -> :ok
+      end
+    else
+      :ok
+    end
+  end
+
+  defp apply_policy_allow_credits(_, _), do: :ok
 
   defp safe_policy_status(mod, policy_sources) do
     mod.status(policy_sources)

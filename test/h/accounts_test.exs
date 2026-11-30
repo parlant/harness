@@ -599,4 +599,69 @@ defmodule H.AccountsTest do
     refute res.resp_body =~ "fixture-refresh-credential"
     JSON.decode!(res.resp_body)
   end
+
+  describe "set_codex_credits/3" do
+    defmodule FakeCreditsPolicy do
+      @behaviour H.Provider.AccountPolicy
+
+      @impl true
+      def order(_model, candidates), do: candidates
+
+      @impl true
+      def rejected(_model, _source, _reason), do: :ok
+
+      @impl true
+      def status(_sources) do
+        %{
+          status_note: "Fake policy",
+          sources: %{},
+          allow_credits: :persistent_term.get({__MODULE__, :allow_credits}, false)
+        }
+      end
+
+      @impl true
+      def set_allow_credits(allow) when is_boolean(allow) do
+        :persistent_term.put({__MODULE__, :allow_credits}, allow)
+        :ok
+      end
+    end
+
+    test "persists allow_credits in accounts.json, surfaces via discover, and updates active policy" do
+      dir =
+        Path.join(System.tmp_dir!(), "h-accounts-credits-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(dir)
+      File.chmod!(dir, 0o700)
+      :persistent_term.put({FakeCreditsPolicy, :allow_credits}, false)
+
+      on_exit(fn ->
+        :persistent_term.erase({FakeCreditsPolicy, :allow_credits})
+        File.rm_rf!(dir)
+      end)
+
+      accounts = start_supervised!({H.Accounts, data_dir: dir, sources: []})
+      policy = %{module: FakeCreditsPolicy, sources: ["work"]}
+
+      assert {:ok, %{allow_credits: true}} =
+               H.Accounts.set_codex_credits(accounts, %{"allow_credits" => true}, policy)
+
+      assert {:ok, %{sources: [], active: nil, allow_credits: true}} =
+               H.Accounts.Config.read_all(dir)
+
+      assert :persistent_term.get({FakeCreditsPolicy, :allow_credits}) == true
+      assert H.Accounts.codex_allow_credits(accounts) == true
+
+      assert {:ok, %{providers: [%{id: "openai_codex", allow_credits: true}]}} =
+               H.Accounts.discover(accounts, policy)
+
+      assert {:ok, %{allow_credits: false}} =
+               H.Accounts.set_codex_credits(accounts, %{"allow_credits" => false}, policy)
+
+      assert H.Accounts.codex_allow_credits(accounts) == false
+      assert :persistent_term.get({FakeCreditsPolicy, :allow_credits}) == false
+
+      assert {:error, :invalid_login_request} =
+               H.Accounts.set_codex_credits(accounts, %{"allow_credits" => "yes"}, policy)
+    end
+  end
 end

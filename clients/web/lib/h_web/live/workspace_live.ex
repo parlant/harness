@@ -212,6 +212,7 @@ defmodule HWeb.WorkspaceLive do
           socket.assigns.models
         )
         |> Map.put(:agents, HWeb.AgentSettings.load_agents(env_id, cwd))
+        |> Map.put(:codex_credits, HWeb.AgentSettings.load_codex_credits())
 
       {:noreply,
        socket
@@ -250,6 +251,27 @@ defmodule HWeb.WorkspaceLive do
       {:noreply, assign(socket, :new_session, %{draft | agents: %{draft.agents | text: text}})}
     else
       {:noreply, socket}
+    end
+  end
+
+  def handle_event("toggle_session_codex_credits", %{"allow_credits" => raw}, socket)
+      when raw in ["true", "false"] do
+    case socket.assigns.new_session do
+      nil ->
+        {:noreply, socket}
+
+      draft ->
+        case HWeb.AgentSettings.toggle_codex_credits(draft[:codex_credits], raw == "true") do
+          {:ok, next} ->
+            {:noreply,
+             assign(socket,
+               new_session: Map.put(draft, :codex_credits, next),
+               models: Backend.list_models()
+             )}
+
+          {:error, next} ->
+            {:noreply, assign(socket, :new_session, Map.put(draft, :codex_credits, next))}
+        end
     end
   end
 

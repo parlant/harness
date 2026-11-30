@@ -702,6 +702,14 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def set_codex_credits(params, opts \\ []) do
+    with {:ok, body} <-
+           request(:post, "/api/v1/provider-accounts/credits", Keyword.put(opts, :json, params)) do
+      {:ok, %{allow_credits: body["allow_credits"] == true}}
+    end
+  end
+
+  @impl HWeb.Backend
   def provider_catalog(opts \\ []) do
     with {:ok, body} <- request(:get, "/api/v1/provider-catalog", opts) do
       {:ok,
@@ -1440,8 +1448,13 @@ defmodule HWeb.Backend.HTTP do
       sources: sources
     }
 
-    if is_binary(p["status_note"]),
-      do: Map.put(base, :status_note, p["status_note"]),
+    base =
+      if is_binary(p["status_note"]),
+        do: Map.put(base, :status_note, p["status_note"]),
+        else: base
+
+    if is_boolean(p["allow_credits"]),
+      do: Map.put(base, :allow_credits, p["allow_credits"]),
       else: base
   end
 

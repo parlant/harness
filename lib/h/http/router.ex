@@ -264,6 +264,21 @@ defmodule H.HTTP.Router do
     send_login(conn, result)
   end
 
+  post "/api/v1/provider-accounts/credits" do
+    {_daemon, opts} = daemon_config(conn)
+
+    result =
+      H.Daemon.Maintenance.admit(opts, fn ->
+        H.Accounts.set_codex_credits(
+          opts[:accounts],
+          conn.body_params,
+          opts[:codex_account_policy]
+        )
+      end)
+
+    send_login(conn, result)
+  end
+
   get "/api/v1/provider-catalog" do
     {_daemon, opts} = daemon_config(conn)
 

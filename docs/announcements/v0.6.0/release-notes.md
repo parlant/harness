@@ -12,7 +12,7 @@ This release also upgrades the browser session workflow and file review workbenc
 
 - Stream local Workspace folders in bounded batches and render the first useful rows before metadata enrichment completes.
 - Use Scandir 0.2.0's short-lived, bounded listing cache for repeated local scans while H retains scan policy and capacity limits.
-- Browse the independent stock model catalog, configure providers, and choose models in hiweb.
+- Reworked `/settings/accounts` into a two-pane tabbed view (Model catalogue with official local provider logos, structured API-key profiles, and Codex device accounts) and added a live daemon-wide **Allow Codex workspace credits** switch both there and inside the Agent settings / New session dialogs.
 - Select OpenRouter Auto explicitly, retain validated reasoning details across supported tool turns, and record valid provider-reported model and charge metadata.
 - Load optional hiweb extension routes and slots at startup; bundle turn metrics and local multi-source analytics views.
 - Filter Inbox sessions by working directory, tag or text, start a new session directly from a filtered empty existing folder, and reuse the same session presentation in Workspace.

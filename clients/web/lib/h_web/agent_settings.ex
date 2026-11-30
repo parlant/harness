@@ -50,7 +50,10 @@ defmodule HWeb.AgentSettings do
   def provider_options(models) do
     models
     |> Enum.group_by(& &1.provider)
-    |> Enum.map(fn {id, [model | _]} -> {id, model[:provider_name] || id} end)
+    |> Enum.map(fn {id, group} ->
+      label = HWeb.ModelCatalog.provider(id, group).name
+      {id, label}
+    end)
     |> Enum.sort_by(&elem(&1, 1))
   end
 
@@ -77,6 +80,38 @@ defmodule HWeb.AgentSettings do
 
       {:error, _reason} ->
         nil
+    end
+  end
+
+  def load_codex_credits do
+    case HWeb.Backend.discover_logins() do
+      {:ok, %{providers: providers}} ->
+        case Enum.find(providers, &(&1.id == "openai_codex")) do
+          nil ->
+            nil
+
+          provider ->
+            %{
+              allow_credits: Map.get(provider, :allow_credits, false) == true,
+              status_note: provider[:status_note],
+              error: nil
+            }
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  def toggle_codex_credits(codex_credits, allow_credits) when is_boolean(allow_credits) do
+    case HWeb.Backend.set_codex_credits(%{"allow_credits" => allow_credits}) do
+      {:ok, %{allow_credits: saved}} ->
+        next = load_codex_credits() || codex_credits || %{}
+        {:ok, Map.merge(next, %{allow_credits: saved, error: nil})}
+
+      {:error, reason} ->
+        base = codex_credits || %{allow_credits: not allow_credits, status_note: nil}
+        {:error, Map.put(base, :error, format_error(reason))}
     end
   end
 

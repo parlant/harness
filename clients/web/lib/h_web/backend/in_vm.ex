@@ -223,6 +223,15 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def set_codex_credits(params, opts \\ []) do
+    resolved = daemon_opts(opts)
+
+    H.Daemon.Maintenance.admit(resolved, fn ->
+      H.Accounts.set_codex_credits(resolved[:accounts], params, resolved[:codex_account_policy])
+    end)
+  end
+
+  @impl HWeb.Backend
   def provider_catalog(opts \\ []) do
     resolved = daemon_opts(opts)
 

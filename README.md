@@ -150,6 +150,10 @@ To include the Phoenix/Rust sync test, build `hi` first and run `HI_BIN=/absolut
 
 ## Documentation
 
+- **User-facing manual & guides**: published on **[hiness.dev](https://hiness.dev)** and **[hiness.app](https://hiness.app)** (sourced from `websites/`).
+- **Elixir API reference (HexDocs)**: generated locally with `MIX_ENV=dev mix docs` (outputs into ignored `doc/`, never committed to Git) and published to **[hiness.hexdocs.pm](https://hiness.hexdocs.pm/)**.
+- **Repository internal architecture, specs & contributor guides**: kept in `docs/`.
+
 - [**hiness.dev**](https://hiness.dev) — operator manual, setup guides, and walkthroughs
 - [**hiness.app**](https://hiness.app) — macOS `H.app` bundle showcase and download guide
 - [**HexDocs (`hiness`)**](https://hiness.hexdocs.pm/) — Elixir API reference and embedding guide

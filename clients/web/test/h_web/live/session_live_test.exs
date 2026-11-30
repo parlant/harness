@@ -1133,4 +1133,32 @@ defmodule HWeb.SessionLiveTest do
       wait_until(fun, attempts - 1)
     end
   end
+
+  test "Agent settings dialog allows toggling Codex workspace credits when Codex is selected",
+       ctx do
+    accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: ["work"]})
+
+    opts =
+      ctx.daemon_opts
+      |> Keyword.put(:accounts, accounts)
+      |> Keyword.update!(:provider_config, fn cfg ->
+        Map.put(cfg, :models, [
+          %{id: "openai_codex:gpt-5.4", provider: "openai_codex", name: "GPT-5.4"}
+        ])
+      end)
+      |> Keyword.put(:default_model, "openai_codex:gpt-5.4")
+
+    Application.put_env(:harness_web, :daemon_opts, opts)
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, "/sessions/#{session.session_id}")
+
+    view |> element("#session-agent-settings") |> render_click()
+    assert has_element?(view, ~s(#session-codex-credits-btn[aria-checked="false"]), "Disabled")
+
+    view |> element("#session-codex-credits-btn") |> render_click()
+    assert has_element?(view, ~s(#session-codex-credits-btn[aria-checked="true"]), "Allowed")
+    assert H.Accounts.codex_allow_credits(accounts) == true
+  end
 end

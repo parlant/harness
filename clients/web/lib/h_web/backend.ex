@@ -52,6 +52,7 @@ defmodule HWeb.Backend do
   @callback add_account(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback activate_account(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback remove_account(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback set_codex_credits(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback provider_catalog(keyword()) :: {:ok, map()} | {:error, term()}
   @callback stage_provider(map(), keyword()) :: :ok | {:error, term()}
   @callback subscribe_sessions(pid(), keyword()) ::
@@ -70,6 +71,7 @@ defmodule HWeb.Backend do
   @callback verify_browser_session(String.t(), keyword()) :: boolean()
 
   @optional_callbacks [
+    set_codex_credits: 2,
     create_browser_session: 2,
     redeem_sign_in_code: 2,
     verify_browser_session: 2,
@@ -180,6 +182,16 @@ defmodule HWeb.Backend do
   def activate_account(params, opts \\ []), do: impl().activate_account(params, opts)
 
   def remove_account(params, opts \\ []), do: impl().remove_account(params, opts)
+
+  def set_codex_credits(params, opts \\ []) do
+    mod = impl()
+
+    if function_exported?(mod, :set_codex_credits, 2) do
+      mod.set_codex_credits(params, opts)
+    else
+      {:error, :accounts_unavailable}
+    end
+  end
 
   def provider_catalog(opts \\ []), do: impl().provider_catalog(opts)
 

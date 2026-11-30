@@ -187,6 +187,10 @@ subsession that updates in place with its current status. **Copy** copies the fu
 prompt; **Open subsession** opens the child's transcript. The daemon and `hi`
 transcript are unchanged.
 
+## Keys, accounts, and Codex credits
+
+`/settings/accounts` uses a two-pane tabbed layout (**Model catalogue**, **API key profiles**, and **Codex device accounts**). Official local SVG marks under `priv/static/images/catalog/` identify stock providers without external requests. The **Allow Codex workspace credits** switch is available under **Codex device accounts** and inside the **Agent settings** / **New session** dialog whenever Codex is selected; it persists in `accounts.json` and updates an active `MultiCodex` pool immediately.
+
 ## Check a change
 
 Run `mix format`, `mix compile --warnings-as-errors`, and `mix test` here.

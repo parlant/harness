@@ -23,6 +23,7 @@
 | `POST /provider-accounts/add` | Add a local Codex alias (idempotent, no provider I/O). |
 | `POST /provider-accounts/activate` | Persist selection of the stock Codex alias for new requests; independent of a session, no effect on a loaded pool. |
 | `POST /provider-accounts/remove` | Body `{source}` removes a Codex account alias and its vault credential file (`409` if a login flow is active for that alias). |
+| `POST /provider-accounts/credits` | Body `{"allow_credits": true | false}` persists whether Codex workspace credits are allowed in `accounts.json` and updates an active `H.Provider.AccountPolicy` (such as `MultiCodex`) immediately. |
 | `GET /provider-catalog`; `POST /provider-catalog` | Owner read and staged update for named OpenAI-compatible provider catalogs (`openai-compatible.json`). |
 | `GET /provider-logins`; `POST /provider-logins/{start,status,cancel}` | [Owner device login](extensions/clients.md#implemented-device-login), independent of session state. Providers and individual source entries may include an optional sanitized `status_note` string when an active policy supplies one. |
 | `GET /extensions` | Owner read-only summary of startup-loaded extensions (`no_extensions` bypass flag and per-extension module/harness/environment/observer/status-projection counts). |
