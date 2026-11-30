@@ -119,5 +119,82 @@ defmodule HWeb.ReviewFileControllerTest do
                  json_response(get(conn, url, %{"path" => path, "cwd" => root}), 404)
       end
     end
+
+    test "returns too_large code on oversized text files and validates explicit byte offsets",
+         ctx do
+      %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+      File.write!(Path.join(cwd, "big.txt"), String.duplicate("x", 513 * 1024))
+      {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+      url = "/sessions/#{session.session_id}/review/file"
+      conn = log_in_owner(conn, token)
+
+      assert %{"code" => "too_large", "error" => _} =
+               json_response(get(conn, url, %{"path" => "big.txt"}), 404)
+
+      for bad_offset <- ["-1", "abc", "12x"] do
+        assert %{"code" => "invalid_offset"} =
+                 json_response(
+                   get(conn, url, %{"path" => "big.txt", "offset" => bad_offset}),
+                   400
+                 )
+      end
+    end
+
+    test "serializes text_page responses from Backend.read_review_file/4", ctx do
+      defmodule TextPageBackend do
+        def read_review_file(_sid, "paged.txt", "working", offset: 0) do
+          {:ok,
+           %{
+             kind: :text_page,
+             text: "chunk-1",
+             offset: 0,
+             next_offset: 7,
+             total_bytes: 14,
+             archived: false
+           }}
+        end
+
+        def read_review_file(_sid, "paged.txt", "working", offset: 7) do
+          {:ok,
+           %{
+             kind: :text_page,
+             text: "chunk-2",
+             offset: 7,
+             next_offset: nil,
+             total_bytes: 14,
+             archived: false
+           }}
+        end
+      end
+
+      %{conn: conn, owner_token: token} = ctx
+      conn = log_in_owner(conn, token)
+      prev = Application.get_env(:harness_web, :backend)
+      Application.put_env(:harness_web, :backend, TextPageBackend)
+
+      on_exit(fn ->
+        if is_nil(prev),
+          do: Application.delete_env(:harness_web, :backend),
+          else: Application.put_env(:harness_web, :backend, prev)
+      end)
+
+      url = "/sessions/fake-session/review/file"
+
+      assert %{
+               "kind" => "text_page",
+               "text" => "chunk-1",
+               "offset" => 0,
+               "next_offset" => 7,
+               "total_bytes" => 14
+             } = json_response(get(conn, url, %{"path" => "paged.txt", "offset" => "0"}), 200)
+
+      assert %{
+               "kind" => "text_page",
+               "text" => "chunk-2",
+               "offset" => 7,
+               "next_offset" => nil,
+               "total_bytes" => 14
+             } = json_response(get(conn, url, %{"path" => "paged.txt", "offset" => "7"}), 200)
+    end
   end
 end

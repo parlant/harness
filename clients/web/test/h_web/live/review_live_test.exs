@@ -32,7 +32,11 @@ defmodule HWeb.ReviewLiveTest do
       assert html =~ ~s(id="review-files")
       refute html =~ ~s(id="review-changes")
       render_click(view, "review_open", %{path: "notes.txt"})
-      render_hook(view, "review_comment", comment("notes.txt", "abc\n"))
+
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_comment", comment("notes.txt", "abc\n"))
+
       assert_reply view, %{ok: true}
 
       {:ok, %{session: next}} = Daemon.open_workspace_review(%{cwd: cwd}, opts)
@@ -96,12 +100,24 @@ defmodule HWeb.ReviewLiveTest do
              )
 
       render_click(view, "review_open", %{path: "notes.txt"})
-      render_hook(view, "review_comment", %{comment("notes.txt", text) | range: [2, 3, 2, 4]})
+
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_comment", %{comment("notes.txt", text) | range: [2, 3, 2, 4]})
+
       assert_reply view, %{ok: false}
       payload = %{comment("notes.txt", text) | range: [2, 2, 2, 4]}
-      render_hook(view, "review_comment", payload)
+
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_comment", payload)
+
       assert_reply view, %{ok: true}
-      render_hook(view, "review_comment", payload)
+
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_comment", payload)
+
       assert_reply view, %{ok: true}
 
       assert {:ok,
@@ -117,7 +133,9 @@ defmodule HWeb.ReviewLiveTest do
 
       File.write!(Path.join(cwd, "notes.txt"), "different")
 
-      render_hook(view, "review_comment", %{
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_comment", %{
         payload
         | request_id: "00000000-0000-0000-0000-000000000002"
       })
@@ -166,7 +184,7 @@ defmodule HWeb.ReviewLiveTest do
     view |> element(src) |> render_click()
     refute has_element?(view, nested)
     assert has_element?(view, guide)
-    assert has_element?(view, ~s(#review-editor[data-path="src/deep/nested.txt"]))
+    assert has_element?(view, ~s(#review-file-pane-editor[data-path="src/deep/nested.txt"]))
     view |> element(src) |> render_click()
     assert has_element?(view, deep <> ~s([aria-expanded="false"]))
   end
@@ -206,9 +224,15 @@ defmodule HWeb.ReviewLiveTest do
            )
 
     view |> element(~s(#review-changes button[phx-value-path="#{path}"])) |> render_click()
-    assert has_element?(view, ~s(#review-editor[data-commit="#{hash}"][data-base="#{parent}"]))
 
-    render_hook(view, "review_save", %{
+    assert has_element?(
+             view,
+             ~s(#review-file-pane-editor[data-source="#{hash}"][data-alternate="#{parent}"])
+           )
+
+    view
+    |> element("#review-file-pane-editor")
+    |> render_hook("file_pane_save", %{
       path: path,
       revision: Review.revision("third\n"),
       text: "edited\n"
@@ -218,12 +242,22 @@ defmodule HWeb.ReviewLiveTest do
     assert File.read!(Path.join(cwd, path)) == "third\n"
 
     payload = comment(path, "second\n")
-    render_hook(view, "review_comment", payload)
+
+    view
+    |> element("#review-file-pane-editor")
+    |> render_hook("file_pane_comment", payload)
+
     assert_reply view, %{ok: false}
-    render_hook(view, "review_comment", %{payload | source: hash})
+
+    view
+    |> element("#review-file-pane-editor")
+    |> render_hook("file_pane_comment", %{payload | source: hash})
+
     assert_reply view, %{ok: true}
 
-    render_hook(view, "review_comment", %{
+    view
+    |> element("#review-file-pane-editor")
+    |> render_hook("file_pane_comment", %{
       comment(path, "first\n")
       | source: parent,
         request_id: "00000000-0000-0000-0000-000000000002"
@@ -253,6 +287,8 @@ defmodule HWeb.ReviewLiveTest do
     refute has_element?(view, ~s(#review-files button[phx-value-path="removed.txt"]))
     view |> element(~s(button[phx-click="review_working"])) |> render_click()
     refute has_element?(view, "#review-selected-commit")
+    assert has_element?(view, "#review-files")
+    view |> element(~s(button[phx-value-tab="changes"])) |> render_click()
     assert has_element?(view, "#review-changes", "No git changes.")
   end
 
@@ -275,7 +311,7 @@ defmodule HWeb.ReviewLiveTest do
       assert :ok =
                WorkspaceLease.acquire(opts[:workspace_lease], key, {:agent, 1}, self())
 
-      render_hook(view, "review_save", payload)
+      view |> element("#review-file-pane-editor") |> render_hook("file_pane_save", payload)
 
       assert_reply view, %{
         ok: false,
@@ -284,20 +320,73 @@ defmodule HWeb.ReviewLiveTest do
 
       WorkspaceLease.release(opts[:workspace_lease], key, {:agent, 1})
 
-      render_hook(view, "review_save", %{payload | path: "other.txt"})
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_save", %{payload | path: "other.txt"})
+
       assert_reply view, %{ok: false}
       File.write!(path, "changed by agent\n")
-      render_hook(view, "review_save", payload)
+      view |> element("#review-file-pane-editor") |> render_hook("file_pane_save", payload)
       assert_reply view, %{ok: false, code: "file_changed"}
       assert File.read!(path) == "changed by agent\n"
 
-      render_hook(view, "review_save", %{
+      view
+      |> element("#review-file-pane-editor")
+      |> render_hook("file_pane_save", %{
         payload
         | revision: Review.revision("changed by agent\n")
       })
 
       assert_reply view, %{ok: true}
       assert File.read!(path) == "edited\n"
+    end
+
+    test "opens Files immediately in a Git repo, preserves expanded folders across Git changes/History, and deep-links ?path=",
+         ctx do
+      %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+      git(cwd, ~w(init --quiet))
+      File.mkdir_p!(Path.join(cwd, "docs/sub"))
+      File.write!(Path.join(cwd, "docs/sub/guide.md"), "# Guide\n")
+      git(cwd, ~w(add .))
+      git(cwd, ~w(commit -qm initial))
+      File.write!(Path.join(cwd, "docs/sub/guide.md"), "# Guide updated\n")
+
+      {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+      conn = log_in_owner(conn, token)
+
+      {:ok, view, html} = live(conn, "/sessions/#{session.session_id}/review")
+      assert html =~ ~s(id="review-files")
+      assert html =~ "Files"
+      assert html =~ "Git changes"
+
+      view |> element(~s(button[phx-value-dir="docs"])) |> render_click()
+      view |> element(~s(button[phx-value-dir="docs/sub"])) |> render_click()
+      assert has_element?(view, ~s(button[phx-value-path="docs/sub/guide.md"]))
+
+      view |> element(~s(button[phx-value-tab="changes"])) |> render_click()
+      assert has_element?(view, ~s(#review-changes button[phx-value-path="docs/sub/guide.md"]))
+
+      view |> element(~s(button[phx-value-tab="files"])) |> render_click()
+      assert has_element?(view, ~s(button[phx-value-path="docs/sub/guide.md"]))
+
+      view |> element(~s(button[phx-click="review_history"])) |> render_click()
+      assert has_element?(view, "#review-history")
+
+      view |> element(~s(button[phx-click="review_working"])) |> render_click()
+      assert has_element?(view, ~s(button[phx-value-path="docs/sub/guide.md"]))
+
+      {:ok, deep, _} =
+        live(conn, "/sessions/#{session.session_id}/review?path=docs/sub/guide.md")
+
+      assert has_element?(deep, ~s(#review-file-pane-editor[data-path="docs/sub/guide.md"]))
+      assert has_element?(deep, ~s(#review-file-pane-editor[data-source="working"]))
+      assert has_element?(deep, ~s(button[phx-value-dir="docs"][aria-expanded="true"]))
+      assert has_element?(deep, ~s(button[phx-value-dir="docs/sub"][aria-expanded="true"]))
+
+      {:ok, invalid_path, _} =
+        live(conn, "/sessions/#{session.session_id}/review?path=../escape.txt")
+
+      refute has_element?(invalid_path, "#review-file-pane-editor")
     end
   end
 

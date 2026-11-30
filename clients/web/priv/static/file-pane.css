@@ -1,0 +1,65 @@
+/* Reusable FilePane styles (isolated from app.css for full review and SessionLive embedding) */
+.file-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.file-pane-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.file-pane-view-tabs {
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.file-pane-source {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.file-pane-source[hidden] {
+  display: none !important;
+}
+
+.file-pane-representation {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.file-pane-markdown {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.review-page-controls {
+  justify-content: flex-start;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .file-pane-markdown {
+    padding: 10px 12px;
+  }
+}

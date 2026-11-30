@@ -29,13 +29,15 @@ const lineColumn = (text, offset) => {
 };
 const normalize = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?|\n/g, "\n");
 const POLL_MS = 1500;
+const MAX_PAGE_HISTORY = 256;
 
 export const ReviewEditor = {
   mounted() {
     const find = (attr) => this.el.querySelector(`[data-review-${attr}]`);
     this.fields = {
       path: find("path"), status: find("status"), text: find("text"), monaco: find("monaco"),
-      media: find("media"), comment: find("comment"), range: find("range")
+      media: find("media"), comment: find("comment"), range: find("range"),
+      pages: find("pages"), page: find("page")
     };
     this.buttons = Object.fromEntries([...this.el.querySelectorAll("[data-review]")]
       .map((button) => [button.dataset.review, button]));
@@ -46,6 +48,9 @@ export const ReviewEditor = {
       if (action === "save") this.save();
       else if (action === "select") this.captureSelection();
       else if (action === "reload") this.switchView(this.view, true);
+      else if (action === "wrap") this.toggleWrap();
+      else if (action === "page-prev") this.page(-1);
+      else if (action === "page-next") this.page(1);
       else if (["working", "head", "diff", "preview"].includes(action)) this.switchView(action);
     });
     this.beforeUnload = (event) => {
@@ -63,11 +68,10 @@ export const ReviewEditor = {
     };
     window.addEventListener("click", this.onNavigate, true);
     this.files = {};
+    this.pageHistory = [];
+    this.wrap = true;
     this.generation = 0;
-    this.path = this.el.dataset.path;
-    this.url = this.el.dataset.url;
-    this.commit = this.el.dataset.commit;
-    this.sources = {working: this.commit || "working", head: this.commit ? this.el.dataset.base : "head"};
+    this.configure();
     this.switchView(this.initialView(), true);
     loadMonaco().then((api) => {
       if (this.dead) return;
@@ -78,7 +82,11 @@ export const ReviewEditor = {
   },
 
   updated() {
-    if (this.path !== this.el.dataset.path) {
+    const nextPath = this.el.dataset.path;
+    const nextSource = this.el.dataset.source;
+    const changedFile = this.path !== nextPath || this.sources.working !== nextSource;
+
+    if (changedFile) {
       if (this.dirty || this.fields.comment.elements.note.value.trim()) {
         // LiveView tracks which file is authoritative for mutations. If the
         // browser retains the old draft, it must first re-select that file.
@@ -89,11 +97,13 @@ export const ReviewEditor = {
         }
       }
       this.pending = false;
-      this.path = this.el.dataset.path;
-      this.url = this.el.dataset.url;
+      this.configure();
       this.files = {};
+      this.pageHistory = [];
       this.fields.comment.reset();
       this.switchView(this.initialView(), true);
+    } else {
+      this.configure();
     }
     this.updateControls();
   },
@@ -114,13 +124,24 @@ export const ReviewEditor = {
     window.removeEventListener("click", this.onNavigate, true);
   },
 
+  configure() {
+    this.path = this.el.dataset.path;
+    this.url = this.el.dataset.url;
+    this.target = this.el.dataset.target;
+    this.sources = {working: this.el.dataset.source, head: this.el.dataset.alternate || null};
+    this.pinned = this.sources.working !== "working";
+    this.polling = this.el.dataset.poll === "true";
+    this.buttons.working.textContent = this.el.dataset.sourceLabel || "Source";
+    this.buttons.head.textContent = this.el.dataset.alternateLabel || "Base";
+  },
+
   message(text) { this.fields.status.textContent = text; },
 
   initialView() {
     this.deleted = this.el.dataset.deleted === "true";
     this.fromChanges = this.el.dataset.changed === "true";
     if (this.deleted && this.sources.head) return "head";
-    return this.commit && this.sources.head && this.fromChanges ? "diff" : "working";
+    return this.pinned && this.sources.head && this.fromChanges ? "diff" : "working";
   },
 
   async switchView(view, discard = false) {
@@ -137,6 +158,7 @@ export const ReviewEditor = {
     this.anchor = null;
     this.current = null;
     this.files = {};
+    this.pageHistory = [];
     this.fields.path.textContent = this.path;
     this.disposeEditor();
     this.hideDocument();
@@ -151,11 +173,18 @@ export const ReviewEditor = {
     const url = new URL(this.url, location.href);
     url.searchParams.set("source", source);
     const previous = this.files[side];
-    const headers = previous ? {"If-None-Match": `"${previous.revision}"`} : {};
+    const headers = previous?.revision ? {"If-None-Match": `"${previous.revision}"`} : {};
     const response = await fetch(url, {headers, signal, credentials: "same-origin", cache: "no-store"});
     if (response.status === 304) return previous;
     if (response.redirected) throw new Error("Sign in again to continue reviewing files.");
-    const file = await response.json();
+    let file = await response.json();
+    if (file.code === "too_large" && this.view !== "diff" && this.view !== "preview") {
+      url.searchParams.set("offset", "0");
+      const pageResponse = await fetch(url, {signal, credentials: "same-origin", cache: "no-store"});
+      if (pageResponse.redirected) throw new Error("Sign in again to continue reviewing files.");
+      const paged = await pageResponse.json();
+      if (paged.kind === "text_page") file = paged;
+    }
     return file;
   },
 
@@ -170,7 +199,7 @@ export const ReviewEditor = {
       if (generation !== this.generation || this.dead || this.pending) return;
       const [first, second] = files;
       const current = second || first;
-      const key = JSON.stringify(files.map((file) => file.revision || file.error));
+      const key = JSON.stringify(files.map((file) => file.revision || `${file.kind}:${file.offset}:${file.next_offset}` || file.error));
       const changed = this.currentKey !== key || !this.current;
       if (this.dirty) {
         const conflict = current.revision !== this.base?.revision;
@@ -192,7 +221,7 @@ export const ReviewEditor = {
         this.message(error.message || "Could not load file. Retrying…");
       }
     } finally {
-      if (generation === this.generation && !this.dead && (!this.commit || !this.current)) {
+      if (generation === this.generation && !this.dead && this.polling && this.current?.kind !== "text_page" && !this.current?.error) {
         this.timer = setTimeout(() => this.poll(generation), POLL_MS);
       }
     }
@@ -226,20 +255,26 @@ export const ReviewEditor = {
       const head = this.files.head;
       if ((head.kind === "text" && (file.kind === "text" || file.code === "missing")) ||
           (head.code === "missing" && file.kind === "text")) this.displayDiff(file);
-      else this.message(head.code === "unavailable" ? head.error :
-        file.code === "unavailable" ? file.error : "Diffs are available for text files only.");
+      else this.message(head.code === "unavailable" || head.code === "too_large" ? head.error :
+        file.code === "unavailable" || file.code === "too_large" ? file.error : "Diffs are available for text files only.");
     } else if (file.error) {
       this.message(file.error);
     } else if (this.view === "preview" || file.kind === "media") {
       if (file.preview) this.preview(file);
       else this.message("No preview is available for this file.");
-    } else if (file.kind === "text") {
-      this.base = file;
+    } else if (file.kind === "text" || file.kind === "text_page") {
+      const paged = file.kind === "text_page";
+      this.base = paged ? null : file;
+      if (paged) {
+        this.recordPageOffset(file.offset);
+        this.message("Large file shown in read-only chunks.");
+      }
       if (this.api) {
         this.fields.monaco.hidden = false;
         const model = this.model(file.text);
         this.editor = this.api.editor.create(this.fields.monaco, {
           model, readOnly: !this.editable(), automaticLayout: true, minimap: {enabled: false},
+          wordWrap: this.wrap ? "on" : "off",
           theme: this.theme(), ariaLabel: `File text: ${this.path}`, links: false
         });
         if (previousView) this.editor.restoreViewState(previousView);
@@ -251,6 +286,7 @@ export const ReviewEditor = {
         const {selectionStart, selectionEnd, scrollTop, scrollLeft} = text;
         text.value = normalize(file.text);
         text.readOnly = !this.editable();
+        text.wrap = this.wrap ? "soft" : "off";
         text.hidden = false;
         text.setSelectionRange(selectionStart, selectionEnd);
         text.scrollTop = scrollTop;
@@ -258,6 +294,19 @@ export const ReviewEditor = {
       }
     }
     this.updateControls();
+  },
+
+  recordPageOffset(offset) {
+    if (typeof offset !== "number") return;
+    const index = this.pageHistory.indexOf(offset);
+    if (index >= 0) {
+      this.pageHistory = this.pageHistory.slice(0, index + 1);
+      return;
+    }
+    this.pageHistory.push(offset);
+    if (this.pageHistory.length > MAX_PAGE_HISTORY) {
+      this.pageHistory = this.pageHistory.slice(-MAX_PAGE_HISTORY);
+    }
   },
 
   model(text, name = this.path) {
@@ -273,7 +322,7 @@ export const ReviewEditor = {
     const original = head?.text || "";
     const modified = file.text || "";
     if (!this.api) {
-      this.message(this.commit ? "The diff viewer needs Monaco. Open Commit file or Parent file instead." :
+      this.message(this.pinned ? "The diff viewer needs Monaco. Open Source or Base instead." :
         "The diff viewer needs Monaco. Working file and HEAD can still be viewed separately.");
       return;
     }
@@ -282,13 +331,15 @@ export const ReviewEditor = {
       renderSideBySide: false,
       hideUnchangedRegions: {enabled: true, contextLineCount: 3},
       ignoreTrimWhitespace: false,
+      wordWrap: this.wrap ? "on" : "off",
+      diffWordWrap: this.wrap ? "on" : "off",
       readOnly: true, originalEditable: false, automaticLayout: true,
       minimap: {enabled: false}, theme: this.theme(), links: false
     });
     this.editor.setModel({original: this.model(original, `base/${this.path}`), modified: this.model(modified)});
     const comparison = this.sources.head === "empty" ? "Compare empty tree → initial commit." :
-      this.commit ? "Compare first parent → selected commit." : "Compare HEAD → working file.";
-    this.message(`${comparison} To comment, select text in ${this.commit ? "a file view" : "Working file or HEAD"}.`);
+      this.pinned ? "Compare first parent → selected commit." : "Compare HEAD → working file.";
+    this.message(`${comparison} To comment, select text in ${this.pinned ? "a file view" : "Working file or HEAD"}.`);
   },
 
   fileSide() {
@@ -313,7 +364,10 @@ export const ReviewEditor = {
     this.fields.media.hidden = false;
   },
 
-  editable() { return this.view === "working" && !this.commit && this.el.dataset.readonly !== "true"; },
+  editable() {
+    return this.view === "working" && !this.pinned && this.el.dataset.readonly !== "true" &&
+      this.base?.kind === "text";
+  },
 
   text() {
     if (this.editor) return this.editor.getModel().getValue(undefined, true);
@@ -334,18 +388,80 @@ export const ReviewEditor = {
     this.updateControls();
   },
 
+  toggleWrap() {
+    this.wrap = !this.wrap;
+    const mode = this.wrap ? "on" : "off";
+    this.editor?.updateOptions({wordWrap: mode, diffWordWrap: mode});
+    this.fields.text.wrap = this.wrap ? "soft" : "off";
+    this.updateControls();
+  },
+
+  async page(direction) {
+    if (this.pending || this.current?.kind !== "text_page") return;
+    const currentIndex = this.pageHistory.indexOf(this.current.offset);
+    const offset = direction > 0
+      ? this.current.next_offset
+      : (currentIndex > 0 ? this.pageHistory[currentIndex - 1] : null);
+    if (offset == null) return;
+    const generation = this.generation;
+    this.pending = true;
+    this.updateControls();
+    const controller = new AbortController();
+    this.fetchController?.abort();
+    this.fetchController = controller;
+    try {
+      const url = new URL(this.url, location.href);
+      url.searchParams.set("source", this.sources[this.fileSide()]);
+      url.searchParams.set("offset", String(offset));
+      const response = await fetch(url, {signal: controller.signal, credentials: "same-origin", cache: "no-store"});
+      if (response.redirected) throw new Error("Sign in again to continue reviewing files.");
+      const file = await response.json();
+      if (generation !== this.generation || this.dead) return;
+      if (file.kind !== "text_page") throw new Error(file.error || "Could not load this chunk.");
+      this.current = file;
+      this.currentKey = JSON.stringify([`${file.kind}:${file.offset}:${file.next_offset}`]);
+      this.display(file);
+    } catch (error) {
+      if (error.name !== "AbortError" && generation === this.generation && !this.dead) {
+        this.message(error.message || "Could not load this chunk.");
+      }
+    } finally {
+      if (generation === this.generation && !this.dead) {
+        this.pending = false;
+        this.updateControls();
+      }
+    }
+  },
+
   updateControls() {
     const matched = this.path === this.el.dataset.path;
     if (this.base && !this.pending) {
       if (this.editor) this.editor.updateOptions({readOnly: !this.editable()});
       else this.fields.text.readOnly = !this.editable();
     }
+    this.buttons.working.hidden = !this.sources.head || this.el.dataset.git === "false";
     this.buttons.save.disabled = !matched || !this.editable() || !this.dirty || this.conflict || this.pending;
-    this.buttons.save.hidden = Boolean(this.commit);
+    this.buttons.save.hidden = this.pinned || this.el.dataset.readonly === "true";
     this.buttons.reload.hidden = !this.dirty;
     this.buttons.head.hidden = this.el.dataset.git === "false" || !this.sources.head || this.sources.head === "empty";
     this.buttons.diff.hidden = this.el.dataset.git === "false" || !this.sources.head;
     this.buttons.preview.hidden = this.view === "diff" || !this.current?.preview;
+    this.buttons.wrap.hidden = this.view === "preview" || this.current?.kind === "media";
+    this.buttons.wrap.setAttribute("aria-pressed", String(this.wrap));
+
+    const paged = this.current?.kind === "text_page";
+    this.fields.pages.hidden = !paged;
+    if (paged) {
+      const length = new TextEncoder().encode(this.current.text).length;
+      const start = length > 0 ? this.current.offset + 1 : this.current.offset;
+      const finish = this.current.offset + length;
+      const total = typeof this.current.total_bytes === "number" ? ` / ${this.current.total_bytes}` : "";
+      this.fields.page.textContent = `Bytes ${start}–${finish}${total}`;
+      const currentIndex = this.pageHistory.indexOf(this.current.offset);
+      this.buttons["page-prev"].disabled = currentIndex <= 0 || this.pending;
+      this.buttons["page-next"].disabled = this.current.next_offset == null || this.pending;
+    }
+
     const comment = this.fields.comment;
     comment.hidden = !this.base || this.el.dataset.readonly === "true";
     comment.classList.toggle("has-selection", Boolean(this.anchor || comment.elements.note.value.trim()));
@@ -388,7 +504,15 @@ export const ReviewEditor = {
     const generation = this.generation;
     this.pending = true;
     this.updateControls();
-    this.pushEvent(event, {...data, path}).then((reply) => {
+    const request = this.target
+      ? this.pushEventTo(this.target, event, {...data, path}).then((results) => {
+          const settled = results.find((result) => result.status === "fulfilled");
+          if (!settled) throw new Error("disconnected");
+          return settled.value.reply;
+        })
+      : this.pushEvent(event, {...data, path});
+
+    request.then((reply) => {
       if (this.dead || generation !== this.generation || this.path !== path) return;
       this.pending = false;
       if (reply?.ok) onSuccess(reply.result);
@@ -409,7 +533,7 @@ export const ReviewEditor = {
       this.message("File exceeds the 512 KiB edit limit.");
       return;
     }
-    this.send("review_save", {revision: this.base.revision, text}, (revision) => {
+    this.send("file_pane_save", {revision: this.base.revision, text}, (revision) => {
       this.base = {...this.base, text, revision};
       this.files.working = this.base;
       this.current = this.base;
@@ -423,7 +547,7 @@ export const ReviewEditor = {
     event.preventDefault();
     if (!this.anchor || this.dirty || this.pending || this.path !== this.el.dataset.path) return;
     const action = event.submitter?.value || "save";
-    this.send("review_comment", {...this.anchor, note: this.fields.comment.elements.note.value, action}, () => {
+    this.send("file_pane_comment", {...this.anchor, note: this.fields.comment.elements.note.value, action}, () => {
       this.fields.comment.reset();
       this.anchor = null;
       this.highlight?.clear();

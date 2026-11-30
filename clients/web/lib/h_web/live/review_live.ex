@@ -1,12 +1,10 @@
 defmodule HWeb.ReviewLive do
   use HWeb, :live_view
 
-  alias HWeb.{Backend, InboxFilter, Layouts, Workbench}
+  alias HWeb.{Backend, FilePane, InboxFilter, Layouts, Workbench}
 
   @refresh_ms 2500
   @max_open_dirs 48
-  @max_excerpt 12_000
-  @max_line 524_289
 
   @impl true
   def mount(%{"session_id" => sid} = params, _session, socket) do
@@ -25,18 +23,20 @@ defmodule HWeb.ReviewLive do
          session: session,
          inbox_filter: InboxFilter.from_params(params),
          from_inbox?: params["from"] == "inbox",
-         tab: "changes",
+         tab: "files",
          git_available?: true,
          dirs: %{},
+         working_dirs: %{},
          refresh_offset: 0,
          history: nil,
          history_page: 0,
          commit: nil,
-         file: nil,
+         file: initial_file(params["path"]),
          browser: nil,
          browser_error: nil
        )
-       |> refresh()}
+       |> refresh_initial()
+       |> reveal_initial_file()}
     else
       _ ->
         {:ok,
@@ -57,17 +57,21 @@ defmodule HWeb.ReviewLive do
     {:noreply, refresh(assign(socket, tab: tab))}
   end
 
-  def handle_event("review_history", _, socket) do
+  def handle_event("review_history", _, %{assigns: a} = socket) do
+    working_dirs = if is_nil(a.commit), do: a.dirs, else: a.working_dirs
+
     {:noreply,
      socket
-     |> assign(tab: "history", commit: nil, file: nil, dirs: %{}, browser: nil)
-     |> load_history(socket.assigns.history_page)}
+     |> assign(tab: "history", commit: nil, file: nil, browser: nil, working_dirs: working_dirs)
+     |> load_history(a.history_page)}
   end
 
-  def handle_event("review_working", _, socket) do
+  def handle_event("review_working", _, %{assigns: a} = socket) do
+    dirs = if is_nil(a.commit) and a.tab != "history", do: a.dirs, else: a.working_dirs
+
     {:noreply,
      socket
-     |> assign(tab: "changes", commit: nil, file: nil, dirs: %{}, browser_error: nil)
+     |> assign(tab: "files", commit: nil, file: nil, dirs: dirs, browser_error: nil)
      |> refresh()}
   end
 
@@ -92,6 +96,7 @@ defmodule HWeb.ReviewLive do
            commit: commit,
            tab: "changes",
            browser: browser,
+           dirs: %{},
            browser_error: nil,
            session: %{a.session | archived: browser.archived}
          )}
@@ -164,24 +169,31 @@ defmodule HWeb.ReviewLive do
     end
   end
 
-  def handle_event("review_save", %{"path" => path, "revision" => rev, "text" => text}, socket) do
-    case socket.assigns do
-      %{session: %{archived: false}, commit: nil, file: %{path: ^path}} ->
-        reply(socket, Backend.save_review_file(socket.assigns.session_id, path, rev, text))
+  def handle_event(_, _, socket), do: {:noreply, socket}
 
-      %{commit: %{}, file: %{path: ^path}} ->
-        reply(socket, {:error, :historical_file})
+  defp refresh_initial(%{assigns: a} = socket) do
+    case Backend.review_workspace(a.session_id, %{dir: "", page: 0, changes?: true}) do
+      {:ok, %{git: :not_git} = browser} ->
+        socket
+        |> assign(git_available?: false, browser: nil, browser_error: nil)
+        |> put_dir("", 0, {:ok, browser})
 
-      _ ->
-        reply(socket, {:error, :read_only})
+      {:ok, browser} ->
+        socket
+        |> assign(
+          git_available?: true,
+          browser: browser,
+          browser_error: nil,
+          session: %{a.session | archived: browser.archived}
+        )
+        |> put_dir("", 0, {:ok, browser})
+
+      {:error, reason} ->
+        socket
+        |> assign(browser: nil, browser_error: error_message(reason))
+        |> put_dir("", 0, {:error, reason})
     end
   end
-
-  def handle_event("review_comment", params, socket) do
-    reply(socket, comment(socket.assigns, params))
-  end
-
-  def handle_event(_, _, socket), do: {:noreply, socket}
 
   defp refresh(%{assigns: %{tab: "files", dirs: dirs}} = socket) when map_size(dirs) == 0,
     do: load_dir(socket, "", 0)
@@ -364,132 +376,45 @@ defmodule HWeb.ReviewLive do
   defp deleted?(entry),
     do: entry[:working] == "D" || (entry[:staged] == "D" && !entry[:untracked])
 
-  defp comment(
-         %{
-           session: %{archived: false},
-           session_id: sid,
-           conversation_id: cid,
-           commit: commit,
-           file: %{path: path}
-         },
-         %{
-           "note" => note,
-           "path" => submitted_path,
-           "revision" => rev,
-           "range" => range,
-           "request_id" => id,
-           "action" => action,
-           "source" => source
-         }
-       )
-       when path == submitted_path and action in ["save", "ask"] and is_binary(note) and
-              byte_size(note) in 1..8000 and is_binary(id) and byte_size(id) == 36 do
-    with true <- comment_source?(commit, source) || {:error, :invalid_comment},
-         true <- (String.valid?(note) and String.trim(note) != "") || {:error, :empty_comment},
-         {:ok, %{kind: :text, revision: ^rev, text: text, archived: false}} <-
-           Backend.read_review_file(sid, path, source),
-         {:ok, location, excerpt} <- extract(text, range) do
-      context = if commit && source != commit.id, do: " · parent of #{commit.id}", else: ""
-
-      content =
-        "File review · #{path}:#{location} (#{source}, sha256 #{rev})#{context}\n\n#{String.trim(note)}\n\nSelected text:\n#{excerpt}"
-
-      Backend.execute_command(sid, %{
-        "version" => 1,
-        "command" => "submit",
-        "conversation_id" => cid,
-        "request_id" => "review-" <> id,
-        "args" => %{
-          "type" => if(action == "ask", do: "input", else: "write"),
-          "content" => content
-        }
-      })
-    else
-      {:ok, %{archived: true}} -> {:error, :read_only}
-      {:ok, _} -> {:error, :file_changed}
-      {:error, _} = error -> error
-    end
+  defp initial_file(path) do
+    if valid_initial_path?(path),
+      do: %{path: path, deleted?: false, changed?: false},
+      else: nil
   end
 
-  defp comment(_, _), do: {:error, :invalid_comment}
+  defp valid_initial_path?(path) when is_binary(path) and byte_size(path) in 1..4096 do
+    String.valid?(path) and not String.contains?(path, [<<0>>, <<10>>, <<13>>, "\\"]) and
+      Enum.all?(
+        String.split(path, "/"),
+        &(&1 not in ["", ".", ".."] and String.downcase(&1) != ".git")
+      )
+  end
 
-  defp comment_source?(nil, source), do: source in ["working", "head"]
+  defp valid_initial_path?(_), do: false
 
-  defp comment_source?(%{id: id, base: base}, source),
-    do: source == id or (base not in [nil, "empty"] and source == base)
+  defp reveal_initial_file(%{assigns: %{file: %{path: path}}} = socket) do
+    path
+    |> Path.dirname()
+    |> case do
+      "." -> []
+      dir -> dir |> Path.split() |> Enum.scan(&Path.join(&2, &1))
+    end
+    |> Enum.reduce(socket, fn dir, acc ->
+      parent = Path.dirname(dir)
+      parent = if parent == ".", do: "", else: parent
 
-  # Monaco and browsers return 1-based lines and UTF-16 columns. Extract from
-  # the verified file on the server rather than trusting a client excerpt.
-  defp extract(text, [sl, sc, el, ec])
-       when is_integer(sl) and is_integer(el) and is_integer(sc) and is_integer(ec) and
-              sl in 1..@max_line and el in sl..@max_line//1 and sc in 1..@max_line and
-              ec in 1..@max_line and
-              (el > sl or ec > sc) and el - sl <= @max_excerpt do
-    text =
-      case text do
-        <<0xEF, 0xBB, 0xBF, rest::binary>> -> rest
-        _ -> text
+      if Enum.any?(
+           get_in(acc.assigns.dirs, [parent, :listing, :entries]) || [],
+           &(&1.path == dir && &1.type == "dir")
+         ) do
+        load_dir(acc, dir, 0)
+      else
+        acc
       end
-
-    lines = Regex.split(~r/\r\n|\n|\r/, text)
-    selected = lines |> Enum.drop(sl - 1) |> Enum.take(el - sl + 1)
-
-    with true <- length(selected) == el - sl + 1,
-         bytes =
-           selected |> Enum.join("\n") |> :unicode.characters_to_binary(:utf8, {:utf16, :little}),
-         last_bytes = utf16_bytes(List.last(selected)),
-         first_bytes = utf16_bytes(hd(selected)),
-         start = (sc - 1) * 2,
-         finish = byte_size(bytes) - last_bytes + (ec - 1) * 2,
-         true <- start <= first_bytes and finish <= byte_size(bytes) and finish > start,
-         excerpt when is_binary(excerpt) <-
-           :unicode.characters_to_binary(
-             binary_part(bytes, start, finish - start),
-             {:utf16, :little}
-           ),
-         true <- byte_size(excerpt) <= @max_excerpt do
-      {:ok, "#{sl}:#{sc}–#{el}:#{ec}", excerpt}
-    else
-      _ -> {:error, :invalid_selection}
-    end
+    end)
   end
 
-  defp extract(_, _), do: {:error, :invalid_selection}
+  defp reveal_initial_file(socket), do: socket
 
-  defp utf16_bytes(text),
-    do: byte_size(:unicode.characters_to_binary(text, :utf8, {:utf16, :little}))
-
-  defp reply(socket, {:ok, result}), do: {:reply, %{ok: true, result: result}, socket}
-
-  defp reply(socket, {:error, :file_changed}),
-    do: {:reply, %{ok: false, code: "file_changed", error: error_message(:file_changed)}, socket}
-
-  defp reply(socket, {:error, reason}),
-    do: {:reply, %{ok: false, error: error_message(reason)}, socket}
-
-  def error_message(:enoent), do: "File or directory no longer exists."
-  def error_message(:not_in_head), do: "This file does not exist in HEAD."
-  def error_message(:not_in_commit), do: "This file does not exist in the selected revision."
-  def error_message(:invalid_commit), do: "Enter a full or abbreviated commit hash."
-  def error_message(:commit_unavailable), do: "Commit not found or the hash is ambiguous."
-  def error_message(:git_unavailable), do: "Git history is unavailable."
-  def error_message(:tree_too_large), do: "This directory exceeds the review listing limit."
-  def error_message(:file_too_large), do: "File exceeds the review size limit."
-  def error_message(:unsupported_binary), do: "This binary format cannot be previewed."
-  def error_message(:not_text), do: "Not a UTF-8 text file."
-
-  def error_message(:file_changed),
-    do: "The file changed on disk. Reload before saving or commenting."
-
-  def error_message(:workspace_busy),
-    do: "An agent is writing in this workspace. Try again when it is idle."
-
-  def error_message(:read_only), do: "This session is read-only."
-  def error_message(:historical_file), do: "Files from a commit are read-only."
-  def error_message(:empty_comment), do: "Enter a comment first."
-  def error_message(:invalid_selection), do: "Select a passage of up to 12 KB in the saved file."
-  def error_message(:invalid_comment), do: "Select a passage and enter a comment of up to 8 KB."
-  def error_message(:symlink_not_followed), do: "Symlinks cannot be opened in the review browser."
-  def error_message(:invalid_path), do: "Invalid workspace-relative file path."
-  def error_message(_), do: "The workspace operation could not be completed."
+  defdelegate error_message(reason), to: FilePane
 end

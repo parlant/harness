@@ -57,20 +57,20 @@
       </div>
       <div :if={@tab != "history"} class="review-toolbar" aria-label="File listing">
         <button
+          type="button"
+          class="btn btn-sm"
+          phx-click="review_tab"
+          phx-value-tab="files"
+          aria-pressed={to_string(@tab == "files")}
+        >Files</button>
+        <button
           :if={@git_available?}
           type="button"
           class="btn btn-sm"
           phx-click="review_tab"
           phx-value-tab="changes"
           aria-pressed={to_string(@tab == "changes")}
-        >Changes</button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          phx-click="review_tab"
-          phx-value-tab="files"
-          aria-pressed={to_string(@tab == "files")}
-        >All files</button>
+        >Git changes</button>
       </div>
       <p :if={@browser_error} class="review-hint muted" role="status">{@browser_error}</p>
       <div :if={@tab == "history"} id="review-history">
@@ -170,63 +170,24 @@
         </p>
         <button type="button" class="btn" data-open-review-browser>Browse files</button>
       </div>
-      <div
+      <.live_component
         :if={@file}
-        id="review-editor"
-        phx-hook="ReviewEditor"
-        phx-update="ignore"
-        class="review-editor"
-        data-path={@file.path}
-        data-url={~p"/sessions/#{@session_id}/review/file?#{%{path: @file.path}}"}
-        data-deleted={to_string(@file.deleted?)}
-        data-changed={to_string(@file.changed?)}
-        data-readonly={to_string(@session.archived)}
-        data-git={to_string(@git_available?)}
-        data-commit={@commit && @commit.id}
-        data-base={@commit && @commit.base}
-      >
-        <div class="review-toolbar">
-          <strong class="mono review-open-path" data-review-path></strong>
-          <button type="button" class="btn btn-sm" data-review="working">{if @commit,
-            do: "Commit file",
-            else: "Working file"}</button>
-          <button type="button" class="btn btn-sm" data-review="head">{if @commit,
-            do: "Parent file",
-            else: "HEAD"}</button>
-          <button type="button" class="btn btn-sm" data-review="diff">Diff</button>
-          <button type="button" class="btn btn-sm" data-review="preview" hidden>Preview</button>
-          <button type="button" class="btn btn-sm" data-review="reload" hidden>Discard draft &amp; reload</button>
-          <button type="button" class="btn btn-sm btn-primary" data-review="save" disabled>Save file</button>
-        </div>
-        <p class="review-hint muted" role="status" data-review-status>Loading file…</p>
-        <div class="review-document">
-          <textarea data-review-text spellcheck="false" aria-label="File text" hidden></textarea>
-          <div data-review-monaco hidden></div>
-          <div data-review-media hidden></div>
-        </div>
-        <form class="review-comment" data-review-comment hidden>
-          <button type="button" class="btn btn-sm" data-review="select">Use selected text</button>
-          <span class="mono muted" data-review-range></span>
-          <textarea
-            class="input"
-            name="note"
-            maxlength="8000"
-            placeholder="Comment for this session…"
-            aria-label="Review comment"
-            required
-          ></textarea>
-          <div class="review-toolbar">
-            <button type="submit" value="save" class="btn btn-sm btn-primary" disabled>Save comment</button>
-            <button
-              type="submit"
-              value="ask"
-              class="btn btn-sm"
-              disabled
-              title="Send this comment as agent input; may start or queue a run"
-            >Ask agent</button>
-          </div>
-        </form>
-      </div>
+        module={FilePane}
+        id="review-file-pane"
+        session_id={@session_id}
+        path={@file.path}
+        source={if @commit, do: @commit.id, else: "working"}
+        source_label={if @commit, do: "Commit file", else: "Working file"}
+        alternate_source={if @commit, do: @commit.base, else: if(@git_available?, do: "head")}
+        alternate_label={if @commit, do: "Parent file", else: "HEAD"}
+        conversation_id={@conversation_id}
+        commit={@commit}
+        deleted?={@file.deleted?}
+        changed?={@file.changed?}
+        git_available?={@git_available?}
+        archived?={@session.archived}
+        poll?={is_nil(@commit)}
+      />
     </:main>
   </Workbench.split>
 </div>

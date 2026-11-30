@@ -19,13 +19,22 @@ defmodule HWeb.ReviewFileController do
     source = Map.get(params, "source", "working")
     conn = put_resp_header(conn, "cache-control", "no-store")
 
-    case Backend.read_review_file(sid, path, source) do
-      {:ok, file} ->
-        respond(conn, file, params["preview"] == "1")
+    with {:ok, read_opts} <- parse_offset(params),
+         {:ok, file} <- Backend.read_review_file(sid, path, source, read_opts) do
+      respond(conn, file, params["preview"] == "1")
+    else
+      {:error, :invalid_offset} ->
+        conn
+        |> put_status(:bad_request)
+        |> json(%{code: "invalid_offset", error: "Invalid byte offset."})
 
       {:error, reason} ->
         code =
-          if reason in [:enoent, :not_in_head, :not_in_commit], do: "missing", else: "unavailable"
+          cond do
+            reason in [:enoent, :not_in_head, :not_in_commit] -> "missing"
+            reason == :file_too_large -> "too_large"
+            true -> "unavailable"
+          end
 
         conn
         |> put_status(:not_found)
@@ -34,6 +43,37 @@ defmodule HWeb.ReviewFileController do
   end
 
   def show(conn, _params), do: send_resp(conn, 400, "File path required")
+
+  defp parse_offset(%{"offset" => raw}) when is_binary(raw) do
+    case Integer.parse(raw) do
+      {offset, ""} when offset >= 0 -> {:ok, [offset: offset]}
+      _ -> {:error, :invalid_offset}
+    end
+  end
+
+  defp parse_offset(%{"offset" => _}), do: {:error, :invalid_offset}
+  defp parse_offset(_), do: {:ok, []}
+
+  defp respond(
+         conn,
+         %{kind: :text_page, text: text, offset: offset, next_offset: next_offset} = file,
+         false
+       ) do
+    payload = %{
+      kind: "text_page",
+      text: text,
+      offset: offset,
+      next_offset: next_offset
+    }
+
+    payload =
+      case Map.get(file, :total_bytes) do
+        total when is_integer(total) -> Map.put(payload, :total_bytes, total)
+        _ -> payload
+      end
+
+    json(conn, payload)
+  end
 
   defp respond(conn, %{revision: revision} = file, false) do
     etag = ~s("#{revision}")
