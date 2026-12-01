@@ -344,6 +344,7 @@ defmodule H.CatalogInboxTest do
                attention: "idle",
                activity_kind: nil,
                activity_label: nil,
+               branches: [],
                queued_count: 0,
                next_wake_at: nil
              } == State.derive_catalog_runtime(base)
@@ -545,6 +546,120 @@ defmodule H.CatalogInboxTest do
   end
 
   describe "live session attention transitions and GET /api/v1/sessions/events" do
+    test "reports branch attention independently and follows newer committed history" do
+      gate = make_ref()
+
+      ctx =
+        start_daemon_stack(
+          script: [
+            {:error, %{code: "bad_request", message: "root failed", retryable: false}},
+            {:gate, [], self(), gate, %{content: [%{type: "text", text: "branch reply"}]}}
+          ]
+        )
+
+      sid = "independent-branches"
+      opts = ctx.daemon_opts
+      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => ctx.cwd_a}, opts)
+      assert {:ok, {:snapshot, _, _}} = Daemon.subscribe_sessions(self(), opts)
+
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sid,
+                 cmd("root-input", "submit", "1", %{"type" => "input", "content" => "Try root"}),
+                 opts
+               )
+
+      assert {:ok, %{items: [%{id: entry_id}]}} = Daemon.scan_entries(sid, "1", %{}, opts)
+
+      wait_until(fn -> match?([%{attention: "error"}], Daemon.list_sessions(opts)) end)
+      assert_receive {:catalog_frame, _, _}
+      assert_receive {:catalog_frame, _, _}
+
+      assert {:ok, %{conversation_id: branch}} =
+               Daemon.execute_command(
+                 sid,
+                 cmd("fork", "fork", "1", %{"at_entry_id" => entry_id}),
+                 opts
+               )
+
+      assert_receive {:catalog_frame, _, bin}, 1_000
+      assert %{"session" => %{"resume_conversation_id" => ^branch}} = JSON.decode!(bin)
+
+      assert [%{resume_conversation_id: ^branch, root_conversation_id: "1", branches: branches}] =
+               Daemon.list_sessions(opts)
+
+      assert [
+               %{id: ^branch, attention: "idle", needs_attention: false},
+               %{id: "1", attention: "error", needs_attention: true}
+             ] = branches
+
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sid,
+                 cmd("branch-input", "submit", branch, %{
+                   "type" => "input",
+                   "content" => "Try fork"
+                 }),
+                 opts
+               )
+
+      assert_receive {:gate_entered, ^gate, worker}, 2_000
+
+      assert [%{active: true, attention: "running", branches: branches}] =
+               Daemon.list_sessions(opts)
+
+      assert [
+               %{id: ^branch, attention: "running", needs_attention: false},
+               %{
+                 id: "1",
+                 attention: "error",
+                 activity_label: "bad_request",
+                 needs_attention: true
+               }
+             ] = branches
+
+      send(worker, {:release, gate})
+
+      wait_until(fn ->
+        match?(
+          [
+            %{
+              active: false,
+              branches: [%{id: ^branch, attention: "idle", needs_attention: true}, _]
+            }
+          ],
+          Daemon.list_sessions(opts)
+        )
+      end)
+
+      assert {:ok, %{session: %{branches: branches}}} =
+               Daemon.triage_session(sid, %{"needs_attention" => false}, opts)
+
+      refute Enum.any?(branches, & &1.needs_attention)
+
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sid,
+                 cmd("root-write", "submit", "1", %{
+                   "type" => "write",
+                   "content" => "Back on root"
+                 }),
+                 opts
+               )
+
+      assert [%{resume_conversation_id: "1", branches: [%{id: "1"}, %{id: ^branch}]}] =
+               Daemon.list_sessions(opts)
+
+      assert {:ok, %{session: %{loaded: false, archived: true}}} =
+               Daemon.archive_session(sid, %{}, opts)
+
+      assert {:ok, %{session: %{loaded: false, resume_conversation_id: "1", branches: branches}}} =
+               Daemon.get_session_detail(sid, opts)
+
+      assert Enum.all?(branches, &(&1.attention == "archived" and not &1.needs_attention))
+      assert [] == Registry.lookup(ctx.registry, {:session, sid})
+    end
+
     test "tracks idle -> running (generation) -> running (tool: bash) -> idle, error (model_error), quarantined, and streams multi-cwd SSE without waking unloaded sessions" do
       gen_gate = make_ref()
       test_pid = self()

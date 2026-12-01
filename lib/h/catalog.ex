@@ -23,6 +23,7 @@ defmodule H.Catalog do
     :queued_count,
     :needs_attention,
     :next_wake_at,
+    :branches,
     :updated_at,
     :applied_edit_rev
   ]
@@ -37,11 +38,22 @@ defmodule H.Catalog do
     :needs_attention,
     :archived,
     :next_wake_at,
+    :branches,
     :applied_edit_rev
   ]
 
   @valid_attentions ["idle", "running", "sleeping", "retrying", "error", "quarantined"]
   @valid_activity_kinds ["generation", "tool", "user_shell", "compaction", "retry"]
+  @processing_attentions ~w(running sleeping retrying)
+  @branch_schema {:list,
+                  {:map,
+                   [
+                     {:id, :pos_int, required: true},
+                     {:attention, {:enum, ~w(idle running sleeping retrying error)},
+                      required: true},
+                     {:activity_label, :string, nullable: true, default: nil},
+                     {:needs_attention, :boolean, default: false}
+                   ]}}
   @max_activity_label_length 120
   @max_role_length 64
 
@@ -96,6 +108,16 @@ defmodule H.Catalog do
         end
       end
 
+    branches =
+      for branch <- entry[:branches] || [], status != "quarantined" do
+        %{
+          id: to_string(branch.id),
+          attention: if(archived, do: "archived", else: branch.attention),
+          activity_label: if(archived, do: nil, else: branch.activity_label),
+          needs_attention: not archived and branch.needs_attention
+        }
+      end
+
     %{
       session_id: entry.session_id,
       title: Map.get(entry, :title),
@@ -104,6 +126,8 @@ defmodule H.Catalog do
       harness_id: Map.get(entry, :harness_id) || "coding",
       cwd: entry.cwd,
       root_conversation_id: to_string(Map.get(entry, :root_conversation_id) || 1),
+      resume_conversation_id: (List.first(branches) || %{})[:id],
+      branches: branches,
       parent: wire_parent(Map.get(entry, :parent)),
       role: Map.get(entry, :role),
       created_at: entry.created_at,
@@ -346,6 +370,11 @@ defmodule H.Catalog do
     GenServer.call(server, {:report_runtime, session_id, runtime_fields})
   end
 
+  @doc false
+  def backfill_branches(server, summaries) when is_map(summaries) do
+    GenServer.call(server, {:backfill_branches, summaries}, :infinity)
+  end
+
   @doc """
   Marks a session as quarantined (`status: "quarantined"`, `active: false`).
   """
@@ -538,6 +567,7 @@ defmodule H.Catalog do
           |> Map.merge(updates)
           |> enforce_status_attention()
           |> apply_runtime_triage_transitions(existing, explicit_needs_attention?)
+          |> merge_branch_triage(existing, updates)
 
         changed? = runtime_changed?(existing, candidate)
 
@@ -559,6 +589,35 @@ defmodule H.Catalog do
         else
           {:reply, {:ok, existing}, state}
         end
+    end
+  end
+
+  def handle_call({:backfill_branches, summaries}, _from, state) do
+    updated =
+      for {sid, reported} <- summaries,
+          %{status: "ok", active: false, branches: nil} = entry <- [state.entries[sid]],
+          {:ok, branches} <- [validate_branches(reported)] do
+        # A concurrent coordinator report replaces the nil marker, so its live
+        # projection wins over this read-only bootstrap snapshot.
+        merge_branch_triage(entry, entry, %{branches: branches})
+      end
+
+    if updated == [] do
+      {:reply, :ok, state}
+    else
+      entries = Enum.reduce(updated, state.entries, &Map.put(&2, &1.session_id, &1))
+      persist_entries!(state.file_path, entries)
+      :ets.insert(state.table, Enum.map(updated, &{&1.session_id, &1}))
+
+      seq =
+        updated
+        |> Enum.reject(&(&1.branches == []))
+        |> Enum.reduce(state.seq, fn entry, seq ->
+          broadcast_upsert(state.pubsub, state.registry, seq + 1, entry)
+          seq + 1
+        end)
+
+      {:reply, :ok, %{state | entries: entries, seq: seq}}
     end
   end
 
@@ -603,6 +662,7 @@ defmodule H.Catalog do
       updated =
         existing
         |> Map.merge(updates)
+        |> set_branch_triage(updates[:needs_attention])
         |> then(fn entry ->
           if updates[:needs_attention] == true, do: %{entry | archived: false}, else: entry
         end)
@@ -639,6 +699,8 @@ defmodule H.Catalog do
 
         updated =
           if archived? do
+            existing = set_branch_triage(existing, false)
+
             {next_attention, next_kind, next_label} =
               if existing.attention in ["running", "sleeping", "retrying"] do
                 {"idle", nil, nil}
@@ -827,6 +889,7 @@ defmodule H.Catalog do
       cwd: validated.cwd,
       harness_id: Map.get(validated, :harness_id, "coding"),
       root_conversation_id: Map.get(validated, :root_conversation_id, 1),
+      branches: [],
       parent: Map.get(validated, :parent, nil),
       role: Map.get(validated, :role, nil),
       created_at: Map.get(validated, :created_at, now),
@@ -940,7 +1003,65 @@ defmodule H.Catalog do
   defp validate_runtime_field(:applied_edit_rev, val, _status) when is_integer(val),
     do: {:ok, val}
 
+  defp validate_runtime_field(:branches, branches, "ok"), do: validate_branches(branches)
   defp validate_runtime_field(_key, _val, _status), do: :ignore
+
+  defp validate_branches([]), do: {:ok, []}
+
+  defp validate_branches(branches) do
+    with {:ok, %{branches: branches}} <-
+           Schema.validate_map(%{branches: branches}, branches: @branch_schema),
+         [_, _ | _] <- branches,
+         true <- Enum.uniq_by(branches, & &1.id) == branches do
+      {:ok,
+       for(branch <- branches, do: Map.update!(branch, :activity_label, &sanitize_branch_label/1))}
+    else
+      _ -> :ignore
+    end
+  end
+
+  defp sanitize_branch_label(nil), do: nil
+
+  defp sanitize_branch_label(label) do
+    if String.valid?(label), do: label |> H.Credentials.sanitize() |> sanitize_activity_label()
+  end
+
+  defp merge_branch_triage(candidate, existing, %{branches: reported}) do
+    previous = Map.new(existing[:branches] || [], &{&1.id, &1})
+
+    branches =
+      Enum.map(reported, fn branch ->
+        # Root inherits the pre-fork triage state. Existing branch flags take precedence.
+        before =
+          Map.get(previous, branch.id) ||
+            if(branch.id == existing.root_conversation_id, do: existing)
+
+        needs_attention =
+          cond do
+            candidate.archived -> false
+            branch.needs_attention -> true
+            branch.attention in @processing_attentions -> false
+            before == nil -> branch.attention == "error"
+            before.attention in @processing_attentions -> true
+            branch.attention == "error" and before.attention != "error" -> true
+            true -> before.needs_attention
+          end
+
+        %{branch | needs_attention: needs_attention}
+      end)
+
+    %{candidate | branches: branches}
+  end
+
+  defp merge_branch_triage(candidate, _existing, _updates), do: candidate
+
+  defp set_branch_triage(entry, false) do
+    Map.update!(entry, :branches, fn branches ->
+      if branches, do: Enum.map(branches, &%{&1 | needs_attention: false})
+    end)
+  end
+
+  defp set_branch_triage(entry, _), do: entry
 
   defp runtime_changed?(existing, candidate) do
     Enum.any?(@runtime_change_fields, fn key ->
@@ -1120,6 +1241,11 @@ defmodule H.Catalog do
       cwd: Map.fetch!(raw, "cwd"),
       harness_id: non_empty_or_default(Map.get(raw, "harness_id"), "coding"),
       root_conversation_id: Map.get(raw, "root_conversation_id", 1),
+      branches:
+        case validate_branches(Map.get(raw, "branches")) do
+          {:ok, branches} -> branches
+          :ignore -> nil
+        end,
       parent: decode_parent(Map.get(raw, "parent")),
       role: decode_role(Map.get(raw, "role")),
       created_at: Map.fetch!(raw, "created_at"),

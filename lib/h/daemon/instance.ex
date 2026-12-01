@@ -243,7 +243,13 @@ defmodule H.Daemon.Boot do
     # (such as a parent subagent re-attaching/submitting to its child via
     # H.Daemon.Maintenance.admit/2) cannot deadlock calling back into Boot.
     opts = state.opts
-    {_pid, ref} = spawn_monitor(fn -> H.Daemon.recover_active_sessions(opts) end)
+
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        H.Daemon.recover_active_sessions(opts)
+        H.Daemon.backfill_catalog_branches(opts)
+      end)
+
     {:noreply, %{state | recovery_ref: ref}}
   end
 

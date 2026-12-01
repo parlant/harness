@@ -28,6 +28,8 @@ The engine is the root Mix application (`:harness`, `H.*`). It owns session stat
 
 `H.Storage.File` uses a CRC32-framed commit log and rename-based snapshots. It recovers a torn final frame. `H.Storage.Memory` implements the same interface without disk persistence. Domain records must be plain data: runtime handles and provider credentials do not belong in records or client views.
 
+For native multi-branch sessions, the coordinator projects per-branch status to the catalog after commits. The default resume target is ranked by committed entry and fork IDs, not client visits, ancestry depth, or task ownership. During upgrade, a background startup pass reads legacy inactive file-backed stores to populate missing summaries without starting coordinators. Opening a session can select the default; an already-open cursor or explicit conversation link is not retargeted.
+
 ### Idle session residency
 
 A supervised file-backed session in the standard local `host` environment unloads after five minutes without requests or unfinished work. The coordinator owns the timer and rechecks eligibility after all commits and effects for the current message. Nonterminal tasks (including sleeping retries and waits), queued inputs, worker and lease ownership, and unflushed output prevent unloading. Catalog lookups, maintenance probes, and an open conversation event stream do not keep it loaded. Memory-backed stores and custom or remote execution environments are excluded.

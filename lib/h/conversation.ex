@@ -14,4 +14,15 @@ defmodule H.Conversation do
           parent: nil | %{conversation_id: pos_integer(), at: pos_integer()},
           entry_ids: [pos_integer()]
         }
+
+  @doc "Ranks branches by newest own entry or fork creation, without scanning inherited history."
+  def resume_order(conversations) do
+    Enum.sort_by(conversations, &activity_id/1, :desc)
+  end
+
+  @doc "Gets the default conversation ID, or nil if there are no alternate branches."
+  def resume_id([_, _ | _] = conversations), do: Enum.max_by(conversations, &activity_id/1).id
+  def resume_id(_), do: nil
+
+  defp activity_id(conv), do: max(conv.id, List.first(conv.entry_ids) || 0)
 end

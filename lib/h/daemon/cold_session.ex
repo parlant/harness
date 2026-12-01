@@ -8,8 +8,25 @@ defmodule H.Daemon.ColdSession do
   `H.Catalog` archive state.
   """
 
-  alias H.{Document, Session.ContextSummary, Session.Tree, Storage, Task}
+  alias H.{Conversation, Document, Session.ContextSummary, Session.Tree, Storage, Task}
   alias H.Session.Server.{Recovery, State}
+
+  def branch_summaries(entry, opts) do
+    with_cold_store(entry, opts, fn store ->
+      with {:ok, bootstrap, _store} <- Storage.read_bootstrap(store) do
+        conversations = bootstrap.conversations || %{}
+
+        docs =
+          Map.new(conversations, fn {cid, _} ->
+            doc = Map.get(bootstrap.docs || %{}, {:conversation, cid, "live"})
+            {cid, %{"live" => Document.unwrap(doc, "live")}}
+          end)
+
+        # Only used to index inactive legacy sessions, never to recover work.
+        {:ok, State.summarize_branches(%{conversations: conversations, docs: docs}, [])}
+      end
+    end)
+  end
 
   def detail(entry, opts, wire_session_fn, wire_conversation_fn) do
     with_cold_store(entry, opts, fn store ->
@@ -34,10 +51,18 @@ defmodule H.Daemon.ColdSession do
           end
 
         sorted_convs = conversations |> Map.values() |> Enum.sort_by(& &1.id)
+        resume_id = Conversation.resume_id(sorted_convs)
+
+        session =
+          Map.put(
+            wire_session_fn.(session_entry),
+            :resume_conversation_id,
+            if(resume_id, do: to_string(resume_id))
+          )
 
         {:ok,
          %{
-           session: wire_session_fn.(session_entry),
+           session: session,
            conversations: Enum.map(sorted_convs, wire_conversation_fn),
            tasks: Enum.map(tasks, &Task.to_wire/1)
          }}

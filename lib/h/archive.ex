@@ -1,7 +1,7 @@
 defmodule H.Archive do
   @moduledoc "Read-only imported session snapshots, stored separately from live session WALs."
 
-  alias H.{Catalog, Schema, Session.Tree}
+  alias H.{Catalog, Conversation, Schema, Session.Tree}
 
   @kinds ~w(user assistant tool_result user_shell compaction system)
   @page_bytes 12 * 1024 * 1024
@@ -131,7 +131,19 @@ defmodule H.Archive do
           %{id: to_string(id), parent: parent, owner: "ownerless"}
         end)
 
-      {:ok, %{session: Catalog.wire_session(current, opts), conversations: branches, tasks: []}}
+      resume_id =
+        if map_size(conversations) > 1 do
+          conversations
+          |> Enum.map(fn {id, branch} -> %{id: id, entry_ids: List.wrap(branch.head)} end)
+          |> Conversation.resume_id()
+        end
+
+      session =
+        current
+        |> Catalog.wire_session(opts)
+        |> Map.put(:resume_conversation_id, if(resume_id, do: to_string(resume_id)))
+
+      {:ok, %{session: session, conversations: branches, tasks: []}}
     end)
   end
 

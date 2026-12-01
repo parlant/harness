@@ -70,6 +70,77 @@ defmodule H.SessionIdleUnloadTest do
     assert File.read!(catalog_path) == catalog_bytes
   end
 
+  test "backfills legacy branch summaries from disk without starting a session" do
+    %{opts: opts, cwd: cwd} = start_stack()
+    create_session(cwd, opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(@sid, submit("seed", "write", "Original note"), opts)
+
+    assert {:ok, %{items: [%{id: entry_id}]}} = Daemon.scan_entries(@sid, @root, %{}, opts)
+
+    assert {:ok, %{conversation_id: branch}} =
+             Daemon.execute_command(
+               @sid,
+               command("fork", "fork", @root, %{"at_entry_id" => entry_id}),
+               opts
+             )
+
+    await_unloaded(opts)
+
+    assert [%{resume_conversation_id: ^branch, loaded: false, branches: branches}] =
+             Daemon.list_sessions(opts)
+
+    stop_supervised!(Catalog)
+    catalog_path = Path.join(opts[:data_dir], "catalog/sessions.json")
+    catalog_data = catalog_path |> File.read!() |> JSON.decode!()
+
+    File.write!(
+      catalog_path,
+      JSON.encode!(update_in(catalog_data["sessions"], fn [s] -> [Map.delete(s, "branches")] end))
+    )
+
+    catalog_opts = [
+      data_dir: opts[:data_dir],
+      name: nil,
+      table: opts[:catalog_table],
+      registry: opts[:registry],
+      pubsub: opts[:pubsub]
+    ]
+
+    catalog = start_supervised!({Catalog, catalog_opts})
+    opts = Keyword.put(opts, :catalog, catalog)
+
+    assert [%{branches: [], resume_conversation_id: nil, updated_at: updated_at}] =
+             Daemon.list_sessions(opts)
+
+    assert {:ok, {:snapshot, seq, _}} = Daemon.subscribe_sessions(self(), opts)
+    assert :ok = Daemon.backfill_catalog_branches(opts)
+
+    assert_receive {:catalog_frame, next_seq, json}
+    assert next_seq == seq + 1
+
+    assert %{"session" => %{"loaded" => false, "resume_conversation_id" => ^branch}} =
+             JSON.decode!(json)
+
+    assert [
+             %{
+               resume_conversation_id: ^branch,
+               loaded: false,
+               branches: ^branches,
+               updated_at: ^updated_at
+             }
+           ] =
+             Daemon.list_sessions(opts)
+
+    assert [] == DynamicSupervisor.which_children(opts[:runtime_sup])
+    stop_supervised!(Catalog)
+    start_supervised!({Catalog, catalog_opts})
+
+    assert [%{resume_conversation_id: ^branch, loaded: false, branches: ^branches}] =
+             Daemon.list_sessions(opts)
+  end
+
   test "an SSE request wakes a cold session and its root cursor survives a branch advancing and unloading" do
     %{opts: opts, cwd: cwd} = start_stack()
     {url, token} = start_http(opts)

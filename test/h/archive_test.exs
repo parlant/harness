@@ -32,6 +32,11 @@ defmodule H.ArchiveTest do
             %{session: %{status: "archived", active: false}, tasks: [], conversations: [_, fork]}} =
              H.Daemon.get_session_detail(sid, ctx.opts)
 
+    assert fork.id == "7"
+
+    assert {:ok, %{session: %{resume_conversation_id: "7"}}} =
+             H.Daemon.get_session_detail(sid, ctx.opts)
+
     assert {:ok, %{items: items}} =
              H.Daemon.scan_entries(sid, fork.id, %{"order" => "asc"}, ctx.opts)
 
@@ -42,6 +47,9 @@ defmodule H.ArchiveTest do
 
     assert %{"status" => "updated", "session_id" => ^sid} =
              upload(ctx, 2, rows ++ [entry(4, "new")])
+
+    assert {:ok, %{session: %{resume_conversation_id: "1"}}} =
+             H.Daemon.get_session_detail(sid, ctx.opts)
 
     assert %{"status" => "stale"} = upload(ctx, 1, rows)
     assert request(ctx, 3, rows, ctx.token, false).status == 422

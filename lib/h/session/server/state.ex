@@ -5,7 +5,7 @@ defmodule H.Session.Server.State do
   runtime reporting.
   """
 
-  alias H.{Catalog, ExecutionEnv, Storage, WorkspaceLease}
+  alias H.{Catalog, Conversation, ExecutionEnv, Storage, WorkspaceLease}
 
   def put_task(state, task) do
     %{state | tasks: Map.put(state.tasks, task.id, task)}
@@ -190,14 +190,53 @@ defmodule H.Session.Server.State do
     |> Map.put(:title, Map.get(state, :session_meta, %{})[:title])
     |> Map.put(:active, nonterminal != [])
     |> Map.put(:queued_count, queued_count)
-    |> Map.update!(
-      :activity_label,
-      &(&1 |> H.Credentials.sanitize() |> Catalog.sanitize_activity_label())
-    )
+    |> Map.put(:branches, summarize_branches(state, nonterminal))
+    |> Map.update!(:activity_label, &sanitize_runtime_label/1)
   end
 
+  @doc false
+  def summarize_branches(state, tasks) when map_size(state.conversations) > 1 do
+    conversations = Map.values(state.conversations)
+
+    work_by_branch = Enum.group_by(tasks, &task_conversation_id(state, &1))
+
+    for conv <- Conversation.resume_order(conversations) do
+      work = Map.get(work_by_branch, conv.id, [])
+      {runtime, _} = summarize_work(work, state)
+
+      {attention, label} =
+        case if(work == [], do: conversation_failure(state.docs[conv.id] || %{})) do
+          {:ok, failure} -> {"error", failure}
+          _ -> {runtime.attention, runtime.activity_label}
+        end
+
+      %{
+        id: conv.id,
+        attention: attention,
+        activity_label: sanitize_runtime_label(label),
+        needs_attention: runtime[:needs_attention] == true
+      }
+    end
+  end
+
+  def summarize_branches(_state, _tasks), do: []
+
+  @doc false
+  def task_conversation_id(state, task) do
+    task.checkpoint["conversation_id"] ||
+      case task.owner do
+        {:conversation, cid} -> cid
+        {:task, tid} -> get_in(state.tasks, [tid, :checkpoint, "conversation_id"])
+        _ -> nil
+      end
+  end
+
+  defp sanitize_runtime_label(label),
+    do: label |> H.Credentials.sanitize() |> Catalog.sanitize_activity_label()
+
   def maybe_report_catalog_runtime(prev_state, next_state) do
-    if prev_state.tasks != next_state.tasks or prev_state.docs != next_state.docs or
+    if prev_state.conversations != next_state.conversations or
+         prev_state.tasks != next_state.tasks or prev_state.docs != next_state.docs or
          prev_state.subagent_watches != next_state.subagent_watches or
          prev_state.session_meta != next_state.session_meta do
       runtime = derive_catalog_runtime(next_state)
@@ -409,22 +448,20 @@ defmodule H.Session.Server.State do
   defp find_conversation_failure(docs) do
     docs
     |> Enum.sort_by(fn {cid, _} -> cid end)
-    |> Enum.find_value(:none, fn {_cid, conv_docs} ->
-      live = Map.get(conv_docs, "live") || %{}
+    |> Enum.find_value(:none, fn {_cid, conv_docs} -> conversation_failure(conv_docs) end)
+  end
 
-      case Map.get(live, "run_failure") || Map.get(live, "compaction_failure") do
-        failure when is_map(failure) ->
-          raw =
-            Map.get(failure, "code") ||
-              Map.get(failure, "reason") ||
-              "error"
+  defp conversation_failure(conv_docs) do
+    live = Map.get(conv_docs, "live") || %{}
 
-          {:ok, Catalog.sanitize_activity_label(to_string(raw)) || "error"}
+    case Map.get(live, "run_failure") || Map.get(live, "compaction_failure") do
+      failure when is_map(failure) ->
+        raw = Map.get(failure, "code") || Map.get(failure, "reason") || "error"
+        {:ok, sanitize_runtime_label(to_string(raw)) || "error"}
 
-        _ ->
-          nil
-      end
-    end)
+      _ ->
+        nil
+    end
   end
 
   # Worker management & JSON/tool helpers

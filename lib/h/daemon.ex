@@ -13,6 +13,7 @@ defmodule H.Daemon do
 
   alias H.{
     Catalog,
+    Conversation,
     Daemon.ColdSession,
     Daemon.Validation,
     Daemon.Workspace,
@@ -1081,9 +1082,12 @@ defmodule H.Daemon do
           end
         end)
 
+      resume_id = Conversation.resume_id(detail.conversations)
+
       wired_session =
         session_entry
         |> wire_session(opts)
+        |> Map.put(:resume_conversation_id, if(resume_id, do: to_string(resume_id)))
         |> Map.put(:cwd_exists, Map.get(detail, :cwd_exists, true))
 
       {:ok,
@@ -1585,6 +1589,30 @@ defmodule H.Daemon do
         end
       end
     end)
+
+    :ok
+  end
+
+  @doc false
+  def backfill_catalog_branches(opts) do
+    if Keyword.get(opts, :storage_mod, H.Storage.File) == H.Storage.File do
+      table = Keyword.get(opts, :catalog_table, @default_catalog_table)
+      catalog = Keyword.get(opts, :catalog, @default_catalog)
+
+      table
+      |> Catalog.list_sessions()
+      |> Stream.filter(&match?(%{status: "ok", active: false, branches: nil}, &1))
+      |> Stream.chunk_every(64)
+      |> Enum.each(fn entries ->
+        summaries =
+          for entry <- entries,
+              {:ok, branches} <- [ColdSession.branch_summaries(entry, opts)],
+              into: %{},
+              do: {entry.session_id, branches}
+
+        :ok = Catalog.backfill_branches(catalog, summaries)
+      end)
+    end
 
     :ok
   end

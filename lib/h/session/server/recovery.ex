@@ -333,7 +333,7 @@ defmodule H.Session.Server.Recovery do
   end
 
   def fail_task_restart_limit(task, state, now) do
-    cid = task_conv_id(task, state)
+    cid = State.task_conversation_id(state, task)
     failed_task = Task.complete(task, %{"status" => "failed", "reason" => "restart_limit"}, now)
     state = State.put_task(state, failed_task)
 
@@ -722,15 +722,6 @@ defmodule H.Session.Server.Recovery do
       true ->
         "openai:gpt-5.4"
     end
-  end
-
-  defp task_conv_id(task, state) do
-    Map.get(task.checkpoint, "conversation_id") ||
-      case task.owner do
-        {:conversation, cid} -> cid
-        {:task, pid} -> get_in(state.tasks, [pid, Access.key(:checkpoint), "conversation_id"])
-        _ -> nil
-      end
   end
 
   defp collect_run_submission_ids(task, state) do
