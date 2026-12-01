@@ -1,4 +1,4 @@
-current_version: "0.5.3"
+current_version: "0.6.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -10,6 +10,16 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-6-0-workspace-providers-analytics
+    date: "2026-12-01"
+    tag: "Release v0.6.0"
+    title: "H v0.6.0 ships streaming Workspace browsing, provider & review upgrades, and hiweb analytics"
+    summary: "Stream local directories via Scandir, inspect the stock model catalog and OpenRouter Auto routing, review files beside conversations, browse optional local analytics, and enjoy a Tailwind/DaisyUI web workbench refresh."
+    links:
+      - label: Download H v0.6.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.6.0"
+      - label: View hiness 0.6.0 on Hex
+        url: "https://hex.pm/packages/hiness/0.6.0"
   - id: v0-5-3-sparkle-auto-updates
     date: "2026-11-28"
     tag: "Release v0.5.3"
@@ -79,10 +89,44 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.6.0"
+    tag: "v0.6.0"
+    date: "2026-12-01"
+    status: "Current release"
+    title: "Streaming Workspace browsing, provider visibility, FilePane review, and optional hiweb analytics"
+    summary: "H v0.6.0 streams local Workspace directories through Scandir 0.2.0, upgrades provider settings and OpenRouter Auto support, introduces side-by-side FilePane code review, bundles optional hiweb turn-metrics and analytics extensions, and refreshes the web UI with Lucide icons and Tailwind CSS v4 + DaisyUI v5."
+    artifacts:
+      - name: "H-v0.6.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "macOS Disk Image (H.app)"
+      - name: "H-v0.6.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Zipped macOS Application Bundle"
+      - name: "harness-v0.6.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.6.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.6.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.6.0.ez"
+        platform: "Elixir 1.18+ / Mix"
+        kind: "Signed Mix Archive Installer"
+    highlights:
+      - "Stream local Workspace folders in bounded batches via Scandir 0.2.0 and paint rows before project-marker enrichment completes."
+      - "Merge Providers & models in `/settings/accounts` with official local SVG provider logos, custom OpenAI-compatible provider management, Codex device accounts, and a live Allow Codex workspace credits switch."
+      - "Support `openrouter/auto` with validated OpenRouter reasoning details across tool turns and provider-reported routed model and cost metadata."
+      - "Load optional startup web extensions in `hiweb`, bundling `turn_metrics` and local multi-source `analytics` (Vega-Lite charts, 7d default window)."
+      - "Filter Inbox by directory, tag, or text, start sessions directly in empty filtered folders, and configure agents via a shared vertical-tabbed dialog with conditional `AGENTS.md` editing."
+      - "Review repositories with `HWeb.FilePane` (Files tree default, wrap toggle, Markdown rendering, 64 KiB byte paging for oversized files) and open `workspace:` links or `/review <file>` beside the conversation."
+      - "Speed up session loads with async `LLMDB` warm-up, latest-only snapshot pruning, a calm global loading bar, persisted running context summaries, sanitized `bash` tool output by default, Lucide icons, and Tailwind CSS v4 + DaisyUI v5."
+
   - version: "0.5.3"
     tag: "v0.5.3"
     date: "2026-11-28"
-    status: "Current release"
+    status: "Previous release"
     title: "Native Sparkle 2 auto-updates for H.app"
     summary: "H.app integrates Sparkle 2 to check for signed macOS updates automatically, announce new releases gently in the menu bar, display release notes, and cleanly drain the daemon before relaunching."
     artifacts:

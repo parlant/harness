@@ -54,7 +54,7 @@ The bundled daemon also serves the owner-authenticated web workbench at `http://
 - **Embed `:harness` in an Elixir project** — With Elixir 1.20 / OTP 29, add the core daemon from [Hex](https://hex.pm/packages/hiness) to `mix.exs`:
 
   ```elixir
-  {:harness, "~> 0.5.1", hex: :hiness}
+  {:harness, "~> 0.6.0", hex: :hiness}
   ```
 
   `hiness` is the Hex package name; `:harness` is the OTP application and configuration key. See the [embedding guide](https://hiness.hexdocs.pm/overview.html#embed-harness-in-an-elixir-otp-application) and [Elixir API reference on HexDocs](https://hiness.hexdocs.pm/).

@@ -42,7 +42,7 @@ When a provider returns a retryable error, `H.Session.Server.Generation` commits
 Add [`hiness` from Hex](https://hex.pm/packages/hiness) to an Elixir 1.20 / Erlang/OTP 29 project. Put this entry in your `mix.exs` dependencies and run `mix deps.get`:
 
 ```elixir
-{:harness, "~> 0.4.0", hex: :hiness}
+{:harness, "~> 0.6.0", hex: :hiness}
 ```
 
 `hiness` is the package name. `:harness` is the OTP application and configuration key. Set `config :harness, data_dir: "/path/to/private/store"` in `config/runtime.exs` to start the supervised daemon without opening an HTTP port or API socket. Call `H.Daemon` in the same BEAM VM. Browse the [Elixir API reference on HexDocs](https://hiness.hexdocs.pm/), or inspect [the OTP application entry point](https://github.com/parlant/harness/blob/main/lib/h/application.ex) and [the Phoenix in-VM backend](https://github.com/parlant/harness/blob/main/clients/web/lib/h_web/backend/in_vm.ex).
