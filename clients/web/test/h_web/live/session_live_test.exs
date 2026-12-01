@@ -51,6 +51,30 @@ defmodule HWeb.SessionLiveTest do
     root_transcript = ~s(#transcript-scroll[data-conversation-id="1"])
 
     assert get(conn, bare_path).resp_body =~ "Fork-only note"
+
+    {:ok, workspace, _} = live(conn, ~p"/workspaces?#{%{path: ctx.projects_dir}}")
+
+    {:ok, resumed, _} =
+      workspace
+      |> element(~s(#folder-sessions-list a[data-session-id="#{sid}"]))
+      |> render_click()
+      |> follow_redirect(conn, bare_path)
+
+    assert has_element?(resumed, fork_transcript, "Fork-only note")
+
+    {:ok, inbox, _} = live(conn, "/inbox")
+
+    {:ok, explicit_root, _} =
+      inbox
+      |> element(~s(a[data-branch-session-id="#{sid}"][data-branch-id="1"]))
+      |> render_click()
+      |> follow_redirect(conn, root_path <> "?from=inbox")
+
+    assert has_element?(explicit_root, root_transcript, "Inherited note")
+    refute has_element?(explicit_root, "#entries-stream", "Fork-only note")
+    GenServer.stop(resumed.pid)
+    GenServer.stop(explicit_root.pid)
+
     {:ok, view, _} = live(conn, bare_path)
     assert has_element?(view, fork_transcript, "Fork-only note")
 

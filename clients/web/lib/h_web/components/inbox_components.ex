@@ -670,6 +670,7 @@ defmodule HWeb.InboxComponents do
         href: InboxFilter.session_path(session.session_id, filter, from_inbox, branch.id),
         label:
           if(branch.id == session.root_conversation_id, do: "Original branch", else: "Branch"),
+        resume?: branch.id == session.resume_conversation_id,
         detail: CatalogState.status_detail(branch),
         processing?: processing?,
         archived?: archived?,
@@ -704,6 +705,9 @@ defmodule HWeb.InboxComponents do
       <div class="inbox-row-main">
         <div class="inbox-row-top">
           <span class="inbox-row-name">{@label} <span class="mono">#{@branch.id}</span></span>
+          <span :if={@resume?} class="inbox-row-sid muted" title="Opens when you select the session">
+            Default
+          </span>
         </div>
       </div>
       <div class="inbox-row-tail">

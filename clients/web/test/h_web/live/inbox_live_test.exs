@@ -79,6 +79,8 @@ defmodule HWeb.InboxLiveTest do
              |> LazyHTML.attribute("data-inbox-row-id") ==
                Enum.map(5..1//-1, &"branch:#{sid}:#{&1}")
 
+      assert has_element?(view, branch.(5), "Default")
+      refute has_element?(view, branch.(1), "Default")
       assert has_element?(view, branch.(5) <> " .inbox-status-running")
       assert has_element?(view, branch.(4) <> " .inbox-ready-tag", "ready")
       assert has_element?(view, branch.(3) <> " .inbox-ready-tag", "Needs action")

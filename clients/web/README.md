@@ -100,9 +100,10 @@ unloaded while idle. Unloading doesn't move a session to **Archived**, which
 only lists archived sessions. **Attention** includes sessions with a branch that
 needs you to act, even when another branch is running. Counts are by session.
 Multi-branch sessions list each branch beneath the session row, including the
-original. Opening the session itself resumes its default branch; opening a
-branch row goes directly there. **Next** opens an actionable branch when there
-is one, preferring errors. **Done** clears attention for the whole session.
+original. Opening the session itself resumes the branch with the most recently
+committed entry or fork; opening a branch row goes directly there. **Next** opens
+an actionable branch when there is one, preferring errors. **Done** clears
+attention for the whole session.
 
 Working-directory, tag, and text filters are available from the Inbox filter panel.
 They travel in the URL: opening a row, using the session carets, switching branches,
