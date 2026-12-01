@@ -5284,6 +5284,7 @@ mod tests {
                         harness_id: Some("coding".into()),
                         cwd: "/tmp/proj".into(),
                         root_conversation_id: Some("1".into()),
+                        resume_conversation_id: None,
                         created_at: Some(1),
                         updated_at: Some(1),
                         active: false,
@@ -5307,6 +5308,7 @@ mod tests {
                         harness_id: Some("coding".into()),
                         cwd: "/tmp/proj".into(),
                         root_conversation_id: Some("1".into()),
+                        resume_conversation_id: None,
                         created_at: Some(2),
                         updated_at: Some(2),
                         active: true,
@@ -5330,6 +5332,7 @@ mod tests {
                         harness_id: Some("coding".into()),
                         cwd: "/tmp/proj".into(),
                         root_conversation_id: Some("1".into()),
+                        resume_conversation_id: None,
                         created_at: Some(3),
                         updated_at: Some(3),
                         active: false,
@@ -5353,6 +5356,7 @@ mod tests {
                         harness_id: Some("coding".into()),
                         cwd: "/tmp/proj".into(),
                         root_conversation_id: Some("1".into()),
+                        resume_conversation_id: None,
                         created_at: Some(4),
                         updated_at: Some(4),
                         active: false,
@@ -5447,7 +5451,7 @@ mod tests {
                         let _ = stream.set_nonblocking(false);
                         let (head, _body) = read_http_request(&mut stream);
                         if head.starts_with("GET /api/v1/sessions/parent-1 ") {
-                            let body = r#"{"session":{"session_id":"parent-1","title":"Parent Root","env_id":"host","cwd":"/tmp/proj","root_conversation_id":"1","active":false,"status":"ok"},"conversations":[{"id":"1"},{"id":"2"}],"tasks":[]}"#;
+                            let body = r#"{"session":{"session_id":"parent-1","title":"Parent Root","env_id":"host","cwd":"/tmp/proj","root_conversation_id":"1","resume_conversation_id":"3","active":false,"status":"ok"},"conversations":[{"id":"1"},{"id":"2"},{"id":"3"}],"tasks":[]}"#;
                             write_json_response(&mut stream, "200 OK", body);
                         } else {
                             write_json_response(&mut stream, "200 OK", r#"{"sessions":[]}"#);

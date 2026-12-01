@@ -544,10 +544,10 @@ fn attach_named_session(client: &DaemonClient, sid: &str) -> Result<AttachedTarg
     let detail = client.get_session_detail(sid)?;
     let cid = detail
         .session
-        .root_conversation_id
-        .clone()
-        .or_else(|| detail.conversations.first().map(|c| c.id.clone()))
-        .unwrap_or_else(|| "1".to_string());
+        .default_conversation_id()
+        .or_else(|| detail.conversations.first().map(|c| c.id.as_str()))
+        .unwrap_or("1")
+        .to_owned();
     Ok(target_from_detail(detail, cid))
 }
 
@@ -569,10 +569,7 @@ fn continue_or_create_session(
     opts: &SessionCreateOptions,
 ) -> Result<AttachedTarget, AppError> {
     if let Some(latest) = pick_latest_session(sorted_sessions) {
-        let cid = latest
-            .root_conversation_id
-            .clone()
-            .unwrap_or_else(|| "1".to_string());
+        let cid = latest.default_conversation_id().unwrap_or("1").to_owned();
         let target = AttachedTarget {
             labels: latest.into(),
             session_id: latest.session_id.clone(),
@@ -965,6 +962,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/p".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: Some(100),
                 updated_at: Some(100),
                 active: false,
@@ -988,6 +986,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/p".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: Some(200),
                 updated_at: Some(200),
                 active: false,
@@ -1011,6 +1010,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/p".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: Some(300),
                 updated_at: Some(300),
                 active: false,
@@ -1034,6 +1034,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/p".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: Some(400),
                 updated_at: Some(400),
                 active: false,
@@ -1359,7 +1360,7 @@ mod tests {
             let (mut s5, _) = listener.accept().unwrap();
             let (h5, _) = read_req(&mut s5);
             assert!(h5.starts_with("GET /api/v1/sessions/existing HTTP/1.1"));
-            let detail = r#"{"session":{"session_id":"existing","env_id":"host","cwd":"/tmp/wt-1","root_conversation_id":"1","active":false},"conversations":[{"id":"1"}],"tasks":[]}"#;
+            let detail = r#"{"session":{"session_id":"existing","env_id":"host","cwd":"/tmp/wt-1","root_conversation_id":"1","resume_conversation_id":"2","active":false},"conversations":[{"id":"1"},{"id":"2"}],"tasks":[]}"#;
             write!(
                 s5,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{detail}",
@@ -1459,6 +1460,7 @@ mod tests {
             resolve_session_for_run(&client, "host", "/tmp/wt-1", Some("existing"), false, &opts)
                 .unwrap();
         assert_eq!(t4.session_id, "existing");
+        assert_eq!(t4.conversation_id, "2");
 
         handle.join().unwrap();
         let _ = std::fs::remove_file(&sock_path);
@@ -1484,6 +1486,7 @@ mod tests {
             "POST /api/v1/sessions/existing/commands HTTP/1.1"
         );
         assert_eq!(reqs[2].1["command"], "configure");
+        assert_eq!(reqs[2].1["conversation_id"], 2);
         assert_eq!(reqs[2].1["args"]["model"], "google:gemini-4-neon");
         assert_eq!(reqs[2].1["args"]["thinking"], "high");
 
@@ -1492,6 +1495,7 @@ mod tests {
             "POST /api/v1/sessions/existing/commands HTTP/1.1"
         );
         assert_eq!(reqs[3].1["command"], "rename");
+        assert_eq!(reqs[3].1["conversation_id"], 2);
         assert_eq!(reqs[3].1["args"]["title"], "Worker");
     }
 }

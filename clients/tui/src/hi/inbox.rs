@@ -1199,6 +1199,7 @@ mod tests {
             harness_id: Some("coding".to_string()),
             cwd: cwd.to_string(),
             root_conversation_id: Some("1".to_string()),
+            resume_conversation_id: None,
             created_at: Some(created_at),
             updated_at: Some(created_at),
             active: matches!(attention, "running" | "sleeping" | "retrying"),

@@ -102,6 +102,7 @@ class FakeDaemon:
 
         self.recorded_commands: list[dict[str, Any]] = []
         self.entries_requests: list[dict[str, Any]] = []
+        self.sse_connections: list[tuple[str, str]] = []
         self.sse_connect_count = 0
         self.catalog_sse_connect_count = 0
         self.created_sessions: list[dict[str, Any]] = []
@@ -1523,6 +1524,7 @@ class FakeDaemon:
                 sub = _SseSubscriber(target_sid, cid)
                 with daemon._lock:
                     daemon._subscribers.append(sub)
+                    daemon.sse_connections.append((target_sid, cid))
                     daemon.sse_connect_count += 1
                     if target_sid == daemon.session_id:
                         all_entries = daemon._visible_entries_for_conv_locked(target_sid, cid)

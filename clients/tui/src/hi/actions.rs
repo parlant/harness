@@ -1180,12 +1180,12 @@ fn attach_session_target(
         .filter(|c| !c.is_empty())
         .filter(|c| {
             detail.conversations.is_empty() || detail.conversations.iter().any(|conv| conv.id == *c)
-        })
-        .map(str::to_string);
+        });
     let cid = preferred
-        .or_else(|| detail.session.root_conversation_id.clone())
-        .or_else(|| detail.conversations.first().map(|c| c.id.clone()))
-        .unwrap_or_else(|| "1".to_string());
+        .or_else(|| detail.session.default_conversation_id())
+        .or_else(|| detail.conversations.first().map(|c| c.id.as_str()))
+        .unwrap_or("1")
+        .to_owned();
     let env_id = detail
         .session
         .env_id
@@ -2190,6 +2190,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/proj".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: None,
                 updated_at: None,
                 active: false,
@@ -2222,6 +2223,7 @@ mod tests {
                 harness_id: None,
                 cwd: "/tmp/proj".to_string(),
                 root_conversation_id: Some("1".to_string()),
+                resume_conversation_id: None,
                 created_at: None,
                 updated_at: None,
                 active: false,

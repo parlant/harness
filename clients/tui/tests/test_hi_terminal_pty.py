@@ -60,6 +60,24 @@ class TerminalFakeDaemon(FakeDaemon):
         self.login_state: str | None = None
         self.login_requests: list[tuple[str, dict[str, Any]]] = []
         self.key_requests: list[tuple[str, dict[str, Any]]] = []
+        self.resume_conversation_id: str | None = None
+
+    def seed_resume_branch(self) -> None:
+        self.seed_history(2)
+        with self._lock:
+            self._conversations["2"] = {
+                "id": "2",
+                "parent": {"conversation_id": "1", "at": "1"},
+                "owner": "ownerless",
+            }
+            self._next_conv_id = 3
+            self.resume_conversation_id = "2"
+
+    def _wire_session(self) -> dict[str, Any]:
+        summary = super()._wire_session()
+        if self.resume_conversation_id is not None:
+            summary["resume_conversation_id"] = self.resume_conversation_id
+        return summary
 
     def seed_entry(self, kind: str, text: str) -> None:
         with self._lock:
@@ -300,8 +318,65 @@ class HiTerminalBothModesTests(unittest.TestCase):
             self.assertIn("HTTP 401", result.stderr)
             self.assertNotIn("not running", result.stderr)
 
+    def test_cli_attach_and_continue_resume_the_daemon_branch(self) -> None:
+        with TerminalFakeDaemon(cwd=self.workdir) as daemon:
+            daemon.seed_resume_branch()
+            for resume_id, expected in (("2", "2"), (None, "1")):
+                # With no hint, the same multi-branch session still opens at root.
+                daemon.resume_conversation_id = resume_id
+                for args in (["-s", "demo"], ["-c"]):
+                    with self.subTest(resume_id=resume_id, args=args):
+                        before = daemon.sse_connect_count
+                        with PtySession([self.hi_bin, *args], env=daemon.env(), cwd=self.workdir) as pty:
+                            daemon.wait_for_sse_connect(min_count=before + 1)
+                            self.assertEqual(daemon.sse_connections[before], ("demo", expected))
+                            pty.wait_for_output("Ready")
+                            pty.send_text("/quit")
+                            pty.send_enter()
+                            self.assertEqual(pty.wait(), 0)
+
+    def test_inbox_and_session_picker_open_the_daemon_branch(self) -> None:
+        with TerminalFakeDaemon(cwd=self.workdir) as daemon:
+            daemon.seed_resume_branch()
+            with PtySession([self.hi_bin, "inbox"], env=daemon.env(), cwd=self.workdir) as pty:
+                pty.wait_for_output("Demo Session")
+                pty.send_enter()
+                daemon.wait_for_sse_connect()
+                self.assertEqual(daemon.sse_connections[0], ("demo", "2"))
+                pty.wait_for_output("Ready")
+                pty.send_text("/quit")
+                pty.send_enter()
+                self.assertEqual(pty.wait(), 0)
+
+            before = daemon.sse_connect_count
+            with PtySession([self.hi_bin, "-s", "demo", "--conversation", "1"],
+                            env=daemon.env(), cwd=self.workdir) as pty:
+                daemon.wait_for_sse_connect(min_count=before + 1)
+                self.assertEqual(daemon.sse_connections[before], ("demo", "1"))
+                pty.wait_for_output("Ready")
+                pty.send_text("/resume")
+                pty.send_enter()
+                pty.wait_for_output("sessions · Search:")
+                pty.send_enter()
+                daemon.wait_for_sse_connect(min_count=before + 2)
+                self.assertEqual(daemon.sse_connections[before + 1], ("demo", "2"))
+                pty.wait_for_output("Ready")
+
+                # Explicit branch choices bypass the session's default.
+                pty.send_text("/branches")
+                pty.send_enter()
+                pty.wait_for_output("branches · Search:")
+                pty.send_enter()
+                daemon.wait_for_sse_connect(min_count=before + 3)
+                self.assertEqual(daemon.sse_connections[before + 2], ("demo", "1"))
+                pty.wait_for_output("Ready")
+                pty.send_text("/quit")
+                pty.send_enter()
+                self.assertEqual(pty.wait(), 0)
+
     def test_restart_ui_resubscribes_without_resubmitting_or_aborting(self) -> None:
         with TerminalFakeDaemon(cwd=self.workdir) as daemon:
+            daemon.seed_resume_branch()
             gate = daemon.arm_gated_stream(chunks=["still working"])
             with PtySession([self.hi_bin, "-s", "demo", "--conversation", "1"], env=daemon.env(),
                             cwd=self.workdir, rows=24, cols=100) as pty:
@@ -313,6 +388,7 @@ class HiTerminalBothModesTests(unittest.TestCase):
                 pty.send_text("/restart-ui " + self.hi_bin)
                 pty.send_enter()
                 daemon.wait_for_sse_connect(min_count=2)
+                self.assertEqual(daemon.sse_connections[:2], [("demo", "1"), ("demo", "1")])
                 pty.wait_for_output("still working")
                 self.assertEqual([cmd["command"] for cmd in daemon.recorded_commands], ["submit"])
                 gate.set()

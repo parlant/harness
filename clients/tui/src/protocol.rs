@@ -180,6 +180,8 @@ pub struct SessionSummary {
     #[serde(default, deserialize_with = "de_opt_string_or_u64")]
     pub root_conversation_id: Option<String>,
     #[serde(default)]
+    pub resume_conversation_id: Option<String>,
+    #[serde(default)]
     pub created_at: Option<i64>,
     #[serde(default)]
     pub updated_at: Option<i64>,
@@ -212,6 +214,13 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
+    /// Conversation to open when the user selected only a session.
+    pub fn default_conversation_id(&self) -> Option<&str> {
+        self.resume_conversation_id
+            .as_deref()
+            .or(self.root_conversation_id.as_deref())
+    }
+
     pub fn is_subsession(&self) -> bool {
         self.parent.is_some()
     }
@@ -1232,6 +1241,23 @@ mod tests {
                 ..
             }) => assert_eq!(session_id, "s1"),
             other => panic!("expected removed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_default_conversation_prefers_resume_id_and_accepts_null_or_omitted() {
+        for (resume, expected) in [
+            (None, "1"),
+            (Some(Value::Null), "1"),
+            (Some(Value::from("2")), "2"),
+        ] {
+            let mut wire =
+                serde_json::json!({"session_id":"s1", "cwd":"/tmp/a", "root_conversation_id":"1"});
+            if let Some(resume) = resume {
+                wire["resume_conversation_id"] = resume;
+            }
+            let summary: SessionSummary = serde_json::from_value(wire).unwrap();
+            assert_eq!(summary.default_conversation_id(), Some(expected));
         }
     }
 
