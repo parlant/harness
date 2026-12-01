@@ -2689,6 +2689,18 @@
     background: var(--accent);
   }
 
+  .inbox-branch-list {
+    list-style: none;
+    margin: 0 0 6px 18px;
+    padding: 0 0 0 8px;
+    border-left: 2px solid var(--h-border);
+  }
+
+  .inbox-row.is-branch {
+    height: 36px;
+    font-size: 13px;
+  }
+
   .inbox-subsession-list {
     list-style: none;
     margin: 0 0 6px 18px;

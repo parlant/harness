@@ -297,6 +297,37 @@ defmodule HWeb.BackendHTTPTest do
     end
   end
 
+  test "preserves the resume branch and branch summaries across the HTTP backend", ctx do
+    assert {:ok, %{session: %{session_id: sid}}} =
+             InVM.create_session(%{cwd: ctx.projects_dir})
+
+    assert {:ok, _} =
+             InVM.execute_command(sid, %{
+               version: 1,
+               conversation_id: 1,
+               request_id: "http-resume-note",
+               command: "submit",
+               args: %{type: "write", content: "Fork here"}
+             })
+
+    assert {:ok, %{items: [%{id: entry_id}]}} = InVM.scan_entries(sid, "1")
+
+    assert {:ok, %{conversation_id: fork}} =
+             InVM.execute_command(sid, %{
+               version: 1,
+               conversation_id: 1,
+               request_id: "http-resume-fork",
+               command: "fork",
+               args: %{at_entry_id: entry_id}
+             })
+
+    assert {:ok, %{session: session}} = HTTP.get_session_detail(sid, ctx.http_opts)
+    assert session.root_conversation_id == "1"
+    assert session.resume_conversation_id == fork
+    assert Enum.map(session.branches, & &1.id) == [fork, "1"]
+    assert {:ok, [^session]} = HTTP.list_sessions(%{"cwd" => ctx.projects_dir}, ctx.http_opts)
+  end
+
   test "redacts owner token in HTTP config and matches InVM shapes across HTTP & api.sock",
        ctx do
     {:ok, cfg} = HTTP.config(ctx.uds_opts)

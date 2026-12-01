@@ -51,7 +51,7 @@ defmodule HWeb.Router do
       live("/settings/accounts", AccountsLive, :index)
       live("/sessions/:session_id/review", ReviewLive, :show)
       live("/sessions/:session_id", SessionLive, :show)
-      live("/sessions/:session_id/conversations/:conversation_id", SessionLive, :show)
+      live("/sessions/:session_id/conversations/:conversation_id", SessionLive, :conversation)
       live("/ext/:slug", ExtensionLive, :index)
       live("/ext/:slug/*subpath", ExtensionLive, :show)
     end

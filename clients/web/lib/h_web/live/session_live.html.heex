@@ -98,7 +98,7 @@
       phx-click="toggle_session_attention"
       disabled={@run_active?}
       data-dismiss-menu
-    ><span>{if Map.get(@session, :needs_attention, true),
+    ><span>{if CatalogState.marked_for_attention?(@session),
       do: "Mark as read",
       else: "Mark for attention"}</span><kbd>/attention</kbd></button>
     <button

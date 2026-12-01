@@ -12,11 +12,11 @@
         {@counts.attention} attention
       </span>
       <.link
-        :if={@next_attention}
+        :if={@next_attention_path}
         id="inbox-jump-next-btn"
-        navigate={InboxFilter.session_path(@next_attention.session_id, @inbox_filter)}
+        navigate={@next_attention_path}
         class="bar-button"
-        title="Jump to next session needing attention"
+        title="Jump to next session or branch needing attention"
       >Next →</.link>
       <button
         type="button"
@@ -163,6 +163,7 @@
         id="inbox-workspace-tree"
         groups={@groups}
         inbox_filter={@inbox_filter}
+        show_branches
         new_session_event="new_session"
         empty_message={
           if @catalog_empty? do

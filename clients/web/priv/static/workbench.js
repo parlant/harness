@@ -138,9 +138,10 @@ export const FollowTranscript = {
 // n/p cycle through attention rows without intercepting Tab between controls.
 export const InboxBrowser = {
   mounted() {
-    this.selectedSid = null;
+    this.selectedRowId = null;
 
-    const getRows = () => Array.from(this.el.querySelectorAll("a[data-inbox-row='true']"));
+    const rowSelector = "a[data-inbox-row='true']";
+    const getRows = () => Array.from(this.el.querySelectorAll(rowSelector));
 
     const isEditable = target => {
       if (!target) return false;
@@ -150,12 +151,12 @@ export const InboxBrowser = {
 
     this.applySelection = (rows, scrollIntoView = false) => {
       let activeRow = null;
-      if (this.selectedSid) {
-        activeRow = rows.find(r => r.dataset.sessionId === this.selectedSid) || null;
+      if (this.selectedRowId) {
+        activeRow = rows.find(r => r.dataset.inboxRowId === this.selectedRowId) || null;
       }
       if (!activeRow && rows.length > 0) {
         activeRow = rows[0];
-        this.selectedSid = activeRow.dataset.sessionId;
+        this.selectedRowId = activeRow.dataset.inboxRowId;
       }
       for (const row of rows) {
         const selected = row === activeRow;
@@ -168,29 +169,16 @@ export const InboxBrowser = {
       return activeRow;
     };
 
-    const move = delta => {
-      const rows = getRows();
+    const move = (rows, delta, target) => {
       if (rows.length === 0) return;
-      const currentIdx = rows.findIndex(r => r.dataset.sessionId === this.selectedSid);
+      const currentIdx = rows.findIndex(r => r.dataset.inboxRowId === this.selectedRowId);
       const nextIdx =
         currentIdx === -1
           ? (delta > 0 ? 0 : rows.length - 1)
           : (currentIdx + delta + rows.length) % rows.length;
-      this.selectedSid = rows[nextIdx].dataset.sessionId;
-      this.applySelection(rows, true);
-    };
-
-    const cycleAttention = direction => {
-      const rows = getRows();
-      const attentionRows = rows.filter(r => r.dataset.needsAttention === "true");
-      if (attentionRows.length === 0) return;
-      const currentIdx = attentionRows.findIndex(r => r.dataset.sessionId === this.selectedSid);
-      const nextIdx =
-        currentIdx === -1
-          ? (direction > 0 ? 0 : attentionRows.length - 1)
-          : (currentIdx + direction + attentionRows.length) % attentionRows.length;
-      this.selectedSid = attentionRows[nextIdx].dataset.sessionId;
-      this.applySelection(rows, true);
+      this.selectedRowId = rows[nextIdx].dataset.inboxRowId;
+      const selected = this.applySelection(getRows(), true);
+      if (target?.matches?.(rowSelector)) selected?.focus({preventScroll: true});
     };
 
     this.onKeydown = event => {
@@ -199,15 +187,15 @@ export const InboxBrowser = {
 
       if (event.key === "j" || event.key === "ArrowDown") {
         event.preventDefault();
-        move(1);
+        move(getRows(), 1, event.target);
       } else if (event.key === "k" || event.key === "ArrowUp") {
         event.preventDefault();
-        move(-1);
+        move(getRows(), -1, event.target);
       } else if (event.key === "n" || event.key === "p") {
-        const rows = getRows();
-        if (rows.some(r => r.dataset.needsAttention === "true")) {
+        const attentionRows = getRows().filter(r => r.dataset.attentionTarget === "true");
+        if (attentionRows.length > 0) {
           event.preventDefault();
-          cycleAttention(event.key === "p" ? -1 : 1);
+          move(attentionRows, event.key === "p" ? -1 : 1, event.target);
         }
       } else if (event.key === "Enter") {
         if (event.target?.closest?.("button, a")) return;
@@ -220,16 +208,17 @@ export const InboxBrowser = {
       }
     };
 
-    this.onPointerOver = event => {
-      const row = event.target?.closest?.("a[data-inbox-row='true']");
+    this.onRowInteraction = event => {
+      const row = event.target?.closest?.(rowSelector);
       if (row && this.el.contains(row)) {
-        this.selectedSid = row.dataset.sessionId;
+        this.selectedRowId = row.dataset.inboxRowId;
         this.applySelection(getRows(), false);
       }
     };
 
     window.addEventListener("keydown", this.onKeydown);
-    this.el.addEventListener("pointerover", this.onPointerOver);
+    this.el.addEventListener("pointerover", this.onRowInteraction);
+    this.el.addEventListener("focusin", this.onRowInteraction);
     this.applySelection(getRows(), false);
   },
 
@@ -240,6 +229,9 @@ export const InboxBrowser = {
 
   destroyed() {
     if (this.onKeydown) window.removeEventListener("keydown", this.onKeydown);
-    if (this.onPointerOver) this.el.removeEventListener("pointerover", this.onPointerOver);
+    if (this.onRowInteraction) {
+      this.el.removeEventListener("pointerover", this.onRowInteraction);
+      this.el.removeEventListener("focusin", this.onRowInteraction);
+    }
   }
 };

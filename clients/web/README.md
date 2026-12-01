@@ -97,8 +97,12 @@ switches between the tree and the editor rather than stacking two scroll areas.
 
 **Inbox** lists unarchived sessions, including dismissed sessions that have been
 unloaded while idle. Unloading doesn't move a session to **Archived**, which
-only lists archived sessions. **Attention** remains the view for sessions that
-need you to act.
+only lists archived sessions. **Attention** includes sessions with a branch that
+needs you to act, even when another branch is running. Counts are by session.
+Multi-branch sessions list each branch beneath the session row, including the
+original. Opening the session itself resumes its default branch; opening a
+branch row goes directly there. **Next** opens an actionable branch when there
+is one, preferring errors. **Done** clears attention for the whole session.
 
 Working-directory, tag, and text filters are available from the Inbox filter panel.
 They travel in the URL: opening a row, using the session carets, switching branches,
@@ -109,7 +113,8 @@ never add choices. A tag filter matches the full tag.
 Use **Clear filters** to reset the view. The session sidebar lists other unarchived
 sessions in the same directory regardless of those filters. Add a session tag with
 Enter, comma, or **+**; remove it with **×**. Changes save automatically. In the
-Inbox browser, `n`/`p` cycle through attention rows; Tab moves between controls.
+Inbox browser, `j`/`k` move between rows, `n`/`p` cycle through attention rows,
+and Enter opens the selected row. Tab moves between controls.
 
 - Put presentation in function components (`ConversationComponents`), and
   page markup in colocated `*.html.heex`. Keep URL params, subscriptions,

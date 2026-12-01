@@ -1,7 +1,7 @@
 defmodule HWeb.ReviewLive do
   use HWeb, :live_view
 
-  alias HWeb.{Backend, FilePane, InboxFilter, Layouts, ReviewPath, Workbench}
+  alias HWeb.{Backend, CatalogState, FilePane, InboxFilter, Layouts, ReviewPath, Workbench}
 
   @refresh_ms 2500
   @max_open_dirs 48
@@ -12,7 +12,7 @@ defmodule HWeb.ReviewLive do
 
     with {:ok, %{session: session, conversations: conversations}} <-
            Backend.get_session_detail(sid),
-         cid = cid || session.root_conversation_id,
+         cid = cid || CatalogState.resume_conversation_id(session),
          true <- Enum.any?(conversations, &(&1.id == cid)) do
       if connected?(socket), do: Process.send_after(self(), :review_refresh, @refresh_ms)
 

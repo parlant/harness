@@ -94,6 +94,39 @@ defmodule HWeb.CatalogStateTest do
       assert CatalogState.root_session?(invalid)
     end
 
+    test "normalizes optional branch metadata for list/detail maps and catalog JSON" do
+      raw = %{
+        session_id: "branched",
+        root_conversation_id: 5,
+        resume_conversation_id: "9",
+        branches: [
+          %{id: "9", attention: "running", needs_attention: true, activity_label: "approval"},
+          %{id: 5, attention: "error"}
+        ]
+      }
+
+      session = CatalogState.normalize_session(raw)
+      assert JSON.decode!(JSON.encode!(raw)) |> CatalogState.normalize_session() == session
+      assert CatalogState.resume_conversation_id(session) == "9"
+      assert session.root_conversation_id == "5"
+
+      assert session.branches == [
+               %{
+                 id: "9",
+                 attention: "running",
+                 needs_attention: true,
+                 activity_label: "approval"
+               },
+               %{id: "5", attention: "error", needs_attention: false, activity_label: nil}
+             ]
+
+      legacy = CatalogState.normalize_session(%{"root_conversation_id" => "5"})
+      assert legacy.branches == []
+      assert legacy.resume_conversation_id == nil
+      assert CatalogState.resume_conversation_id(legacy) == "5"
+      assert CatalogState.resume_conversation_id(%{}) == "1"
+    end
+
     test "normalizes new daemon lifecycle fields and provides backward-compatible fallbacks" do
       s1 =
         CatalogState.normalize_session(%{
@@ -147,6 +180,32 @@ defmodule HWeb.CatalogStateTest do
   end
 
   describe "needs_attention?/1, counts/1, and next_attention_session/2" do
+    test "counts a mixed session once in both attention and processing" do
+      session =
+        CatalogState.normalize_session(%{
+          session_id: "mixed",
+          attention: "running",
+          needs_attention: false,
+          branches: [
+            %{id: "4", attention: "running", needs_attention: true},
+            %{id: "3", attention: "error", needs_attention: false},
+            %{id: "2", attention: "error", needs_attention: true},
+            %{id: "1", attention: "idle", needs_attention: true}
+          ]
+        })
+
+      assert CatalogState.filter_sessions([session], "attention") == [session]
+      assert CatalogState.filter_sessions([session], "running") == [session]
+
+      assert %{all: 1, inbox: 1, error: 1, idle: 0, attention: 1, running: 1, processing: 1} =
+               CatalogState.counts([session])
+
+      refute session.needs_attention
+      assert CatalogState.marked_for_attention?(session)
+      assert %{id: "2"} = CatalogState.attention_branch(session)
+      assert CatalogState.next_attention_session([session]) == session
+    end
+
     test "exempts subsessions from attention, primary counts, and next_attention_session while tracking subsession counts" do
       sessions =
         [

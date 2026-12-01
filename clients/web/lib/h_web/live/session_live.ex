@@ -31,7 +31,8 @@ defmodule HWeb.SessionLive do
 
   @impl true
   def mount(%{"session_id" => session_id} = params, _session, socket) do
-    cid = normalize_cid(params["conversation_id"])
+    url_cid = url_conversation_id(socket, params)
+    cid = url_cid || "1"
     from_inbox? = params["from"] == "inbox"
 
     inbox_filter = InboxFilter.from_params(params)
@@ -41,6 +42,7 @@ defmodule HWeb.SessionLive do
       |> assign(
         session_id: session_id,
         conversation_id: cid,
+        url_conversation_id: url_cid,
         from_inbox?: from_inbox?,
         review_file: nil,
         inbox_filter: inbox_filter,
@@ -107,21 +109,22 @@ defmodule HWeb.SessionLive do
       |> allow_upload(:attachment, ComposerAttachment.upload_options())
       |> stream_configure(:entries, dom_id: &"entry-#{&1["id"]}")
       |> load_catalog()
-      |> load_initial(session_id, cid)
+      |> load_initial(session_id, url_cid)
 
     {:ok, socket}
   end
 
   @impl true
   def handle_params(%{"session_id" => sid} = params, _uri, socket) do
-    cid = normalize_cid(params["conversation_id"])
-
+    url_cid = url_conversation_id(socket, params)
+    previous_url_cid = socket.assigns.url_conversation_id
     inbox_filter = InboxFilter.from_params(params)
 
     socket =
       assign(socket,
         from_inbox?: params["from"] == "inbox",
         inbox_filter: inbox_filter,
+        url_conversation_id: url_cid,
         review_file: if(ReviewPath.valid?(params["file"]), do: params["file"])
       )
 
@@ -133,7 +136,6 @@ defmodule HWeb.SessionLive do
          |> reset_composer()
          |> assign(
            session_id: sid,
-           conversation_id: cid,
            show_folder_subsessions?: false,
            tag_error: nil,
            provider_filter: nil,
@@ -150,36 +152,54 @@ defmodule HWeb.SessionLive do
            extension_status: nil,
            fork_edit: nil,
            tree_raw: nil,
-           tree_view: SessionTree.project(nil, current_conversation_id: cid),
            tree_filter: "default",
            tree_query: "",
            tree_folded_ids: MapSet.new(),
            tree_error: nil
          )
-         |> load_initial(sid, cid)}
+         |> load_initial(sid, url_cid)}
 
-      cid != socket.assigns.conversation_id ->
-        {:noreply,
-         socket
-         |> unsubscribe_current()
-         |> reset_composer()
-         |> assign(
-           conversation_id: cid,
-           provider_filter: nil,
-           info_banner: nil,
-           extension_status: nil,
-           running_context: %{},
-           has_visible_message?: false,
-           show_running_context_override: nil,
-           fork_edit: nil
-         )
-         |> recompute_tree_view()
-         |> recompute_catalog_assigns()
-         |> load_conversation(sid, cid)}
+      url_cid == previous_url_cid ->
+        # Query-only patches and catalog updates must not retarget an open transcript.
+        {:noreply, recompute_catalog_assigns(socket)}
+
+      is_nil(url_cid) ->
+        case Backend.get_session_detail(sid) do
+          {:ok, detail} ->
+            cid = CatalogState.resume_conversation_id(detail.session)
+            {:noreply, socket |> assign_session_detail(detail) |> switch_conversation(cid)}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, format_error(reason))}
+        end
 
       true ->
-        {:noreply, recompute_catalog_assigns(socket)}
+        {:noreply, switch_conversation(socket, url_cid)}
     end
+  end
+
+  defp switch_conversation(%{assigns: %{conversation_id: cid}} = socket, cid),
+    do: recompute_catalog_assigns(socket)
+
+  defp switch_conversation(socket, cid) do
+    sid = socket.assigns.session_id
+
+    socket
+    |> unsubscribe_current()
+    |> reset_composer()
+    |> assign(
+      conversation_id: cid,
+      provider_filter: nil,
+      info_banner: nil,
+      extension_status: nil,
+      running_context: %{},
+      has_visible_message?: false,
+      show_running_context_override: nil,
+      fork_edit: nil
+    )
+    |> recompute_tree_view()
+    |> recompute_catalog_assigns()
+    |> load_conversation(sid, cid)
   end
 
   @impl true
@@ -484,7 +504,7 @@ defmodule HWeb.SessionLive do
     if is_nil(session) or session.status == "archived" do
       {:noreply, socket}
     else
-      target = not (Map.get(session, :needs_attention, true) == true)
+      target = not CatalogState.marked_for_attention?(session)
 
       case Backend.triage_session(socket.assigns.session_id, %{"needs_attention" => target}) do
         {:ok, %{session: updated}} ->
@@ -1261,20 +1281,16 @@ defmodule HWeb.SessionLive do
     case Backend.get_session_detail(session_id) do
       {:ok, detail} ->
         session = detail.session
+        cid = cid || CatalogState.resume_conversation_id(session)
 
         cwd_missing? =
           session.status != "archived" and Map.get(session, :cwd_exists, true) == false
 
         socket =
           socket
-          |> assign(
-            session: session,
-            session_parent: resolve_session_parent(session, socket.assigns.catalog, session_id),
-            conversations: detail.conversations,
-            tasks: detail.tasks,
-            cwd_missing?: cwd_missing?,
-            show_fork_picker?: false
-          )
+          |> assign_session_detail(detail)
+          |> assign(conversation_id: cid, cwd_missing?: cwd_missing?, show_fork_picker?: false)
+          |> recompute_tree_view()
           |> load_conversation(session_id, cid)
           |> recompute_catalog_assigns()
 
@@ -1396,21 +1412,22 @@ defmodule HWeb.SessionLive do
   defp refresh_detail(socket) do
     case Backend.get_session_detail(socket.assigns.session_id) do
       {:ok, detail} ->
-        assign(socket,
-          session: detail.session,
-          session_parent:
-            resolve_session_parent(
-              detail.session,
-              socket.assigns.catalog,
-              socket.assigns.session_id
-            ),
-          conversations: detail.conversations,
-          tasks: detail.tasks
-        )
+        assign_session_detail(socket, detail)
 
       _ ->
         socket
     end
+  end
+
+  defp assign_session_detail(socket, detail) do
+    %{catalog: catalog, session_id: sid} = socket.assigns
+
+    assign(socket,
+      session: detail.session,
+      session_parent: resolve_session_parent(detail.session, catalog, sid),
+      conversations: detail.conversations,
+      tasks: detail.tasks
+    )
   end
 
   defp resolve_session_parent(session, catalog, session_id) do
@@ -1617,6 +1634,7 @@ defmodule HWeb.SessionLive do
         updated =
           current
           |> Map.put(:needs_attention, from_cat.needs_attention)
+          |> Map.put(:branches, from_cat.branches)
           |> Map.put(:archived, from_cat.archived)
           |> Map.put(:attention, from_cat.attention)
           |> Map.put(:cwd_exists, from_cat.cwd_exists)
@@ -2539,7 +2557,7 @@ defmodule HWeb.SessionLive do
     else
       target =
         case String.downcase(arg) do
-          "" -> {:ok, not (Map.get(session, :needs_attention, true) == true)}
+          "" -> {:ok, not CatalogState.marked_for_attention?(session)}
           v when v in ["on", "true", "yes", "1"] -> {:ok, true}
           v when v in ["off", "false", "no", "0"] -> {:ok, false}
           _ -> :error
@@ -2662,6 +2680,11 @@ defmodule HWeb.SessionLive do
   defp conversation_review_path(a, path) do
     InboxFilter.session_path(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id, path)
   end
+
+  defp url_conversation_id(%{assigns: %{live_action: :conversation}}, params),
+    do: normalize_cid(params["conversation_id"])
+
+  defp url_conversation_id(_socket, _params), do: nil
 
   defp normalize_cid(nil), do: "1"
   defp normalize_cid(""), do: "1"

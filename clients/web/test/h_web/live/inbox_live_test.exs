@@ -13,6 +13,91 @@ defmodule HWeb.InboxLiveTest do
   end
 
   describe "/inbox workspace grouping, states, filters, and live updates" do
+    test "renders explicit branch links and prioritizes an actionable error over the resume branch",
+         ctx do
+      catalog = ctx.daemon_opts[:catalog]
+      cwd = ctx.projects_dir
+      sid = "branched-session"
+
+      assert {:ok, _} =
+               Catalog.put_session(catalog, %{session_id: sid, cwd: cwd, tags: ["topic & notes"]})
+
+      assert {:ok, _} =
+               Catalog.put_session(catalog, %{
+                 session_id: "single-session",
+                 cwd: cwd,
+                 tags: ["topic & notes"]
+               })
+
+      conn = log_in_owner(ctx.conn, ctx.owner_token)
+      filter = %{filter: "attention", q: "session", tag: "topic & notes", cwd: cwd}
+      {:ok, view, _} = live(conn, ~p"/inbox?#{filter}")
+      refute has_element?(view, ".inbox-branch-list")
+
+      # Move branches from busy to ready/error so Catalog sets their normal triage flags.
+      assert {:ok, _} =
+               Catalog.report_runtime(catalog, sid, %{
+                 attention: "running",
+                 active: true,
+                 branches: for(id <- 5..1//-1, do: %{id: id, attention: "running"})
+               })
+
+      assert {:ok, _} =
+               Catalog.report_runtime(catalog, sid, %{
+                 attention: "running",
+                 active: true,
+                 branches: [
+                   %{id: 5, attention: "running", activity_label: "generation"},
+                   %{id: 4, attention: "idle"},
+                   %{
+                     id: 3,
+                     attention: "running",
+                     activity_label: "approval · write",
+                     needs_attention: true
+                   },
+                   %{id: 2, attention: "retrying", activity_label: "Retry 1/3"},
+                   %{id: 1, attention: "error", activity_label: "model_error"}
+                 ]
+               })
+
+      row = ~s(a[data-session-id="#{sid}"])
+      branch = fn id -> ~s(a[data-branch-session-id="#{sid}"][data-branch-id="#{id}"]) end
+      navigation = Map.put(filter, :from, "inbox")
+      base_path = ~p"/sessions/#{sid}?#{navigation}"
+      error_path = ~p"/sessions/#{sid}/conversations/1?#{navigation}"
+
+      wait_until(fn -> has_element?(view, branch.(1), "model_error") end)
+      assert has_element?(view, row <> ~s([href="#{base_path}"][data-attention-target="false"]))
+      assert has_element?(view, ~s(#inbox-jump-next-btn[href="#{error_path}"]))
+      assert has_element?(view, "#inbox-topbar-attention", "2 attention")
+      assert has_element?(view, "#inbox-filter .inbox-running-pill", "Running 1")
+
+      assert view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query(".inbox-branch-list a")
+             |> LazyHTML.attribute("data-inbox-row-id") ==
+               Enum.map(5..1//-1, &"branch:#{sid}:#{&1}")
+
+      assert has_element?(view, branch.(5) <> " .inbox-status-running")
+      assert has_element?(view, branch.(4) <> " .inbox-ready-tag", "ready")
+      assert has_element?(view, branch.(3) <> " .inbox-ready-tag", "Needs action")
+      assert has_element?(view, branch.(3), "approval · write")
+      assert has_element?(view, branch.(2) <> " .inbox-status-retrying")
+      assert has_element?(view, branch.(1) <> ~s([href="#{error_path}"] .inbox-status-error))
+      assert has_element?(view, branch.(1), "Original branch #1")
+      refute has_element?(view, "#inbox-filter-subsessions")
+      refute has_element?(view, ".inbox-branch-list [phx-click]")
+
+      view
+      |> element(~s([data-session-row="#{sid}"] [phx-click="toggle_attention"]), "Done")
+      |> render_click()
+
+      refute has_element?(view, row)
+      assert has_element?(view, "#inbox-topbar-attention", "1 attention")
+      assert has_element?(view, "#inbox-filter .inbox-running-pill", "Running 1")
+    end
+
     test "offers only directories with unarchived root sessions, regardless of inbox mode", ctx do
       catalog = Keyword.fetch!(ctx.daemon_opts, :catalog)
       root = ctx.projects_dir

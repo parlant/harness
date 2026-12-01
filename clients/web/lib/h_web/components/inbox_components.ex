@@ -234,6 +234,7 @@ defmodule HWeb.InboxComponents do
 
   attr :id, :string, default: "inbox-tree"
   attr :groups, :list, required: true
+  attr :show_branches, :boolean, default: false
   attr :current_session_id, :string, default: nil
   attr :from_inbox, :boolean, default: true
   attr :inbox_filter, InboxFilter, default: %InboxFilter{}
@@ -268,7 +269,7 @@ defmodule HWeb.InboxComponents do
                 {group.counts.error}!
               </span>
               <span :if={group.counts.idle > 0} class="inbox-meta-idle">
-                {group.counts.idle} ready
+                {group.counts.idle} attention
               </span>
               <span :if={group.counts.processing > 0} class="inbox-meta-running">
                 {group.counts.processing} running
@@ -304,13 +305,14 @@ defmodule HWeb.InboxComponents do
         </p>
 
         <ul :if={group.sessions != []} class="inbox-session-list">
-          <li :for={s <- group.sessions} class="inbox-session-item">
+          <li :for={s <- group.sessions} :key={s.session_id} class="inbox-session-item">
             <.session_node
               session={s}
               current_session_id={@current_session_id}
               from_inbox={@from_inbox}
               inbox_filter={@inbox_filter}
               compact={@compact}
+              show_branches={@show_branches}
               menu_id_prefix={"#{@id}-actions-"}
             />
           </li>
@@ -327,6 +329,7 @@ defmodule HWeb.InboxComponents do
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
   attr :menu_id_prefix, :string, default: "inbox-row-actions-"
+  attr :show_branches, :boolean, required: true
 
   defp session_node(assigns) do
     children = Map.get(assigns.session, :children, [])
@@ -341,15 +344,31 @@ defmodule HWeb.InboxComponents do
       compact={@compact}
       parent_cwd={@parent_cwd}
       menu_id_prefix={@menu_id_prefix}
+      branches_visible?={@show_branches and @session.branches != []}
     />
+    <ul
+      :if={@show_branches and @session.branches != []}
+      class="inbox-branch-list"
+      aria-label="Branches"
+    >
+      <li :for={branch <- @session.branches} :key={branch.id}>
+        <.branch_row
+          session={@session}
+          branch={branch}
+          from_inbox={@from_inbox}
+          inbox_filter={@inbox_filter}
+        />
+      </li>
+    </ul>
     <ul :if={@children != []} class="inbox-subsession-list">
-      <li :for={child <- @children} class="inbox-subsession-item">
+      <li :for={child <- @children} :key={child.session_id} class="inbox-subsession-item">
         <.session_node
           session={child}
           current_session_id={@current_session_id}
           from_inbox={@from_inbox}
           inbox_filter={@inbox_filter}
           compact={@compact}
+          show_branches={@show_branches}
           parent_cwd={@session.cwd}
           menu_id_prefix={@menu_id_prefix}
         />
@@ -365,14 +384,26 @@ defmodule HWeb.InboxComponents do
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
   attr :menu_id_prefix, :string, default: "inbox-row-actions-"
+  attr :branches_visible?, :boolean, default: false
 
   def session_row(assigns) do
     session = assigns.session
     detail = CatalogState.status_detail(session)
     subsession? = CatalogState.subsession?(session)
     needs_attention? = CatalogState.needs_attention?(session)
+    attention_branch = CatalogState.attention_branch(session)
+    marked? = CatalogState.marked_for_attention?(session)
+
+    attention_target? =
+      needs_attention? and not (assigns.branches_visible? and attention_branch != nil)
+
     processing? = CatalogState.processing?(session)
-    error? = not session.archived and session.attention in ["error", "quarantined"]
+
+    error? =
+      not session.archived and
+        (session.attention in ["error", "quarantined"] or
+           match?(%{attention: "error"}, attention_branch))
+
     cleared? = not session.archived and not needs_attention? and not processing?
     imported_archive? = session.status == "archived"
     missing_cwd? = not imported_archive? and session.cwd_exists == false
@@ -394,6 +425,8 @@ defmodule HWeb.InboxComponents do
       |> assign(:detail, detail)
       |> assign(:subsession?, subsession?)
       |> assign(:needs_attention?, needs_attention?)
+      |> assign(:marked?, marked?)
+      |> assign(:attention_target?, attention_target?)
       |> assign(:processing?, processing?)
       |> assign(:error?, error?)
       |> assign(:cleared?, cleared?)
@@ -422,9 +455,11 @@ defmodule HWeb.InboxComponents do
       <.link
         navigate={@href}
         data-inbox-row="true"
+        data-inbox-row-id={"session:#{@session.session_id}"}
         data-session-id={@session.session_id}
         data-attention={@session.attention}
         data-needs-attention={to_string(@needs_attention?)}
+        data-attention-target={to_string(@attention_target?)}
         data-subsession={to_string(@subsession?)}
         data-archived={to_string(@session.archived)}
         aria-current={if @current?, do: "page"}
@@ -544,7 +579,9 @@ defmodule HWeb.InboxComponents do
             Files
           </.link>
           <button
-            :if={not @subsession? and not @processing? and not @session.archived}
+            :if={
+              not @subsession? and (not @processing? or @needs_attention?) and not @session.archived
+            }
             type="button"
             role="menuitem"
             class={[
@@ -553,20 +590,20 @@ defmodule HWeb.InboxComponents do
             ]}
             phx-click="toggle_attention"
             phx-value-sid={@session.session_id}
-            phx-value-needs-attention={to_string(!@session.needs_attention)}
+            phx-value-needs-attention={to_string(!@marked?)}
             data-dismiss-menu
             title={
-              if @session.needs_attention,
+              if @marked?,
                 do: "Mark as not needing attention",
                 else: "Mark as needing attention"
             }
             aria-label={
-              if @session.needs_attention,
+              if @marked?,
                 do: "Mark #{@session.session_id} as not needing attention",
                 else: "Mark #{@session.session_id} as needing attention"
             }
           >
-            {if @session.needs_attention, do: "✓ Done", else: "● Attention"}
+            {if @marked?, do: "✓ Done", else: "● Attention"}
           </button>
 
           <button
@@ -617,10 +654,85 @@ defmodule HWeb.InboxComponents do
     """
   end
 
+  attr :session, :map, required: true
+  attr :branch, :map, required: true
+  attr :from_inbox, :boolean, required: true
+  attr :inbox_filter, InboxFilter, required: true
+
+  defp branch_row(assigns) do
+    %{session: session, branch: branch, from_inbox: from_inbox, inbox_filter: filter} = assigns
+    processing? = CatalogState.processing?(branch)
+    archived? = branch.attention == "archived"
+    gate? = branch.needs_attention and processing?
+
+    assigns =
+      assign(assigns,
+        href: InboxFilter.session_path(session.session_id, filter, from_inbox, branch.id),
+        label:
+          if(branch.id == session.root_conversation_id, do: "Original branch", else: "Branch"),
+        detail: CatalogState.status_detail(branch),
+        processing?: processing?,
+        archived?: archived?,
+        gate?: gate?
+      )
+
+    ~H"""
+    <.link
+      navigate={@href}
+      data-inbox-row="true"
+      data-inbox-row-id={"branch:#{@session.session_id}:#{@branch.id}"}
+      data-branch-session-id={@session.session_id}
+      data-branch-id={@branch.id}
+      data-attention={@branch.attention}
+      data-needs-attention={to_string(@branch.needs_attention)}
+      data-attention-target={to_string(@branch.needs_attention and is_nil(@session.parent))}
+      data-archived={to_string(@archived?)}
+      class={[
+        "inbox-row is-branch",
+        @branch.needs_attention && "needs-attention",
+        @branch.attention == "error" && "is-error",
+        if(@processing? and not @gate?, do: "is-processing"),
+        @archived? && "is-archived"
+      ]}
+    >
+      <.status_indicator
+        attention={@branch.attention}
+        needs_attention={@branch.needs_attention}
+        archived={@archived?}
+        gate?={@gate?}
+      />
+      <div class="inbox-row-main">
+        <div class="inbox-row-top">
+          <span class="inbox-row-name">{@label} <span class="mono">#{@branch.id}</span></span>
+        </div>
+      </div>
+      <div class="inbox-row-tail">
+        <span :if={@gate?} class="inbox-ready-tag mono">Needs action</span>
+        <span
+          :if={@detail && (not @gate? or @branch.activity_label)}
+          class={[
+            "inbox-detail-badge mono",
+            @branch.attention == "error" && "is-error",
+            if(@processing? and not @gate?, do: "is-processing")
+          ]}
+        >
+          {@detail}
+        </span>
+        <span
+          :if={@branch.needs_attention and @branch.attention == "idle"}
+          class="inbox-ready-tag mono"
+        >ready</span>
+        <span :if={@archived?} class="inbox-archived-tag mono">archived</span>
+      </div>
+    </.link>
+    """
+  end
+
   attr :attention, :string, required: true
   attr :needs_attention, :boolean, default: true
   attr :subsession?, :boolean, default: false
   attr :archived, :boolean, default: false
+  attr :gate?, :boolean, default: false
 
   def status_indicator(%{archived: true} = assigns) do
     ~H"""
@@ -656,6 +768,12 @@ defmodule HWeb.InboxComponents do
       title="Idle — ready for direction"
       aria-label="idle"
     >●</span>
+    """
+  end
+
+  def status_indicator(%{gate?: true} = assigns) do
+    ~H"""
+    <span class="inbox-status inbox-status-idle" title="Needs action" aria-label="needs action">◆</span>
     """
   end
 

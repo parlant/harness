@@ -16,6 +16,13 @@ defmodule HWeb.CatalogState do
           depth: pos_integer()
         }
 
+  @type branch :: %{
+          id: String.t(),
+          attention: String.t(),
+          activity_label: String.t() | nil,
+          needs_attention: boolean()
+        }
+
   @type session :: %{
           session_id: String.t(),
           title: String.t() | nil,
@@ -24,6 +31,8 @@ defmodule HWeb.CatalogState do
           harness_id: String.t(),
           cwd: String.t(),
           root_conversation_id: String.t(),
+          resume_conversation_id: String.t() | nil,
+          branches: [branch()],
           parent: parent_ref() | nil,
           role: String.t() | nil,
           created_at: integer() | nil,
@@ -47,7 +56,9 @@ defmodule HWeb.CatalogState do
           sessions: [session()]
         }
 
-  @valid_attentions ~w(idle running sleeping retrying error quarantined archived)
+  @branch_attentions ~w(idle running sleeping retrying error archived)
+  @valid_attentions ["quarantined" | @branch_attentions]
+  @processing_attentions ~w(running sleeping retrying)
   @valid_activity_kinds ~w(generation tool user_shell compaction retry)
 
   @doc "Creates an empty catalog state."
@@ -156,7 +167,10 @@ defmodule HWeb.CatalogState do
       harness_id: field(raw, :harness_id, "harness_id") || "coding",
       cwd: field(raw, :cwd, "cwd") || "/",
       root_conversation_id:
-        to_string(field(raw, :root_conversation_id, "root_conversation_id") || "1"),
+        normalize_id_string(field(raw, :root_conversation_id, "root_conversation_id")) || "1",
+      resume_conversation_id:
+        normalize_id_string(field(raw, :resume_conversation_id, "resume_conversation_id")),
+      branches: normalize_branches(field(raw, :branches, "branches"), archived),
       parent: normalize_parent(field(raw, :parent, "parent")),
       role: normalize_role(field(raw, :role, "role")),
       created_at: field(raw, :created_at, "created_at"),
@@ -173,6 +187,13 @@ defmodule HWeb.CatalogState do
       next_wake_at: field(raw, :next_wake_at, "next_wake_at"),
       status: status
     }
+  end
+
+  @doc "Resolves the branch to open for a session-only URL from its session detail."
+  @spec resume_conversation_id(map()) :: String.t()
+  def resume_conversation_id(session) do
+    normalize_id_string(field(session, :resume_conversation_id, "resume_conversation_id")) ||
+      normalize_id_string(field(session, :root_conversation_id, "root_conversation_id")) || "1"
   end
 
   @doc "Normalizes an optional `parent` lineage map (atom or string keys)."
@@ -214,20 +235,43 @@ defmodule HWeb.CatalogState do
     Enum.count(sessions, &subsession?/1)
   end
 
-  @doc "Returns true if a root session needs human attention (not a subsession, not archived, flagged `needs_attention`, and not processing)."
+  @doc "Returns true if a top-level session or any of its branches needs Inbox attention."
   @spec needs_attention?(session()) :: boolean()
-  def needs_attention?(%{parent: parent}) when not is_nil(parent), do: false
-
-  def needs_attention?(%{archived: false, needs_attention: true} = session) do
-    not processing?(session)
+  def needs_attention?(%{parent: nil, archived: false} = session) do
+    (session.needs_attention and session.attention not in @processing_attentions) or
+      not is_nil(attention_branch(session))
   end
 
   def needs_attention?(_), do: false
 
-  @doc "Returns true if a session is running, sleeping, or retrying a provider error."
-  @spec processing?(session()) :: boolean()
-  def processing?(%{attention: att}) when att in ["running", "sleeping", "retrying"], do: true
-  def processing?(_), do: false
+  @doc "Returns whether session triage is set on the session or any of its branches."
+  @spec marked_for_attention?(map()) :: boolean()
+  def marked_for_attention?(session) do
+    Map.get(session, :needs_attention, true) == true or not is_nil(attention_branch(session))
+  end
+
+  @doc "Returns the newest actionable error branch, or the newest actionable branch otherwise."
+  @spec attention_branch(map()) :: branch() | nil
+  def attention_branch(%{archived: true}), do: nil
+
+  def attention_branch(session) do
+    branches = Map.get(session, :branches, [])
+
+    Enum.find(branches, &(&1.needs_attention and &1.attention == "error")) ||
+      Enum.find(branches, & &1.needs_attention)
+  end
+
+  @doc "Returns true if a session or branch is running, sleeping, or retrying."
+  @spec processing?(session() | branch()) :: boolean()
+  def processing?(row), do: not is_nil(processing_status(row))
+
+  defp processing_status(%{attention: att}) when att in @processing_attentions, do: att
+
+  defp processing_status(%{branches: branches}) do
+    Enum.find_value(branches, fn branch -> processing_status(branch) end)
+  end
+
+  defp processing_status(_), do: nil
 
   @doc "Returns true if the session is unarchived, whether loaded or not."
   @spec active_inbox?(session()) :: boolean()
@@ -235,7 +279,8 @@ defmodule HWeb.CatalogState do
 
   @doc """
   Computes live inbox / attention / processing / archived / total counts over root
-  sessions, plus `subsessions` and `subsessions_running` totals.
+  sessions, plus `subsessions` and `subsessions_running` totals. A session can
+  count once in each of attention and processing when branches differ.
   """
   @spec counts([session()]) :: %{
           inbox: non_neg_integer(),
@@ -281,23 +326,24 @@ defmodule HWeb.CatalogState do
         acc = if active_inbox?(s), do: %{acc | inbox: acc.inbox + 1}, else: acc
         acc = if s.archived, do: %{acc | archived: acc.archived + 1}, else: acc
 
-        cond do
-          needs_attention?(s) and s.attention in ["error", "quarantined"] ->
-            %{acc | attention: acc.attention + 1, error: acc.error + 1}
+        acc =
+          cond do
+            not needs_attention?(s) -> acc
+            attention_error?(s) -> %{acc | attention: acc.attention + 1, error: acc.error + 1}
+            true -> %{acc | attention: acc.attention + 1, idle: acc.idle + 1}
+          end
 
-          needs_attention?(s) ->
-            %{acc | attention: acc.attention + 1, idle: acc.idle + 1}
-
-          s.attention == "running" and not s.archived ->
+        case if(not s.archived, do: processing_status(s)) do
+          "running" ->
             %{acc | processing: acc.processing + 1, running: acc.running + 1}
 
-          s.attention == "sleeping" and not s.archived ->
+          "sleeping" ->
             %{acc | processing: acc.processing + 1, sleeping: acc.sleeping + 1}
 
-          s.attention == "retrying" and not s.archived ->
+          "retrying" ->
             %{acc | processing: acc.processing + 1, retrying: acc.retrying + 1}
 
-          true ->
+          nil ->
             acc
         end
       end
@@ -405,8 +451,8 @@ defmodule HWeb.CatalogState do
     "#{env_id}: #{cwd}"
   end
 
-  @doc "Returns a concise secondary label for a session's current activity or failure."
-  @spec status_detail(session()) :: String.t() | nil
+  @doc "Returns a concise secondary label for the row's current activity or failure."
+  @spec status_detail(session() | branch()) :: String.t() | nil
   def status_detail(%{archived: true}), do: nil
   def status_detail(%{attention: "archived"}), do: nil
 
@@ -603,6 +649,36 @@ defmodule HWeb.CatalogState do
 
   defp top_level_tier(s), do: session_tier(s)
 
+  defp normalize_branches(raw, archived) when is_list(raw) do
+    branches =
+      for row <- raw,
+          is_map(row),
+          id = normalize_id_string(field(row, :id, "id")),
+          attention = field(row, :attention, "attention"),
+          attention in @branch_attentions do
+        archived? = archived or attention == "archived"
+
+        %{
+          id: id,
+          attention: if(archived?, do: "archived", else: attention),
+          activity_label:
+            if(not archived?,
+              do: normalize_non_empty_string(field(row, :activity_label, "activity_label"))
+            ),
+          needs_attention:
+            not archived? and field(row, :needs_attention, "needs_attention") == true
+        }
+      end
+      |> Enum.uniq_by(& &1.id)
+
+    case branches do
+      [_, _ | _] -> branches
+      _ -> []
+    end
+  end
+
+  defp normalize_branches(_, _), do: []
+
   defp normalize_role(role) when is_binary(role) do
     trimmed = String.trim(role)
     if trimmed == "", do: nil, else: trimmed
@@ -666,11 +742,16 @@ defmodule HWeb.CatalogState do
   defp session_tier(s) do
     cond do
       s.archived -> 4
-      needs_attention?(s) and s.attention in ["error", "quarantined"] -> 0
+      needs_attention?(s) and attention_error?(s) -> 0
       needs_attention?(s) -> 1
       processing?(s) -> 2
       true -> 3
     end
+  end
+
+  defp attention_error?(session) do
+    match?(%{attention: "error"}, attention_branch(session)) or
+      (session.needs_attention and session.attention in ["error", "quarantined"])
   end
 
   defp normalize_tags(tags) when is_list(tags) do

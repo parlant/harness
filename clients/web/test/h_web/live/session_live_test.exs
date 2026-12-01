@@ -6,6 +6,85 @@ defmodule HWeb.SessionLiveTest do
 
   import Phoenix.LiveViewTest
 
+  test "bare routes resume the newest branch without retargeting an open transcript", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+
+    submit_note = fn cid, text ->
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sid,
+                 %{
+                   "version" => 1,
+                   "request_id" => text,
+                   "conversation_id" => cid,
+                   "command" => "submit",
+                   "args" => %{"type" => "write", "content" => text}
+                 },
+                 opts
+               )
+    end
+
+    submit_note.("1", "Inherited note")
+    assert {:ok, %{items: [note]}} = Daemon.scan_entries(sid, "1", %{}, opts)
+
+    assert {:ok, %{conversation_id: fork}} =
+             Daemon.execute_command(
+               sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "fork-for-resume",
+                 "conversation_id" => "1",
+                 "command" => "fork",
+                 "args" => %{"at_entry_id" => note.id}
+               },
+               opts
+             )
+
+    submit_note.(fork, "Fork-only note")
+    File.write!(Path.join(ctx.projects_dir, "notes.md"), "Review me")
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    bare_path = ~p"/sessions/#{sid}"
+    root_path = ~p"/sessions/#{sid}/conversations/1"
+    fork_path = ~p"/sessions/#{sid}/conversations/#{fork}"
+    fork_transcript = ~s(#transcript-scroll[data-conversation-id="#{fork}"])
+    root_transcript = ~s(#transcript-scroll[data-conversation-id="1"])
+
+    assert get(conn, bare_path).resp_body =~ "Fork-only note"
+    {:ok, view, _} = live(conn, bare_path)
+    assert has_element?(view, fork_transcript, "Fork-only note")
+
+    {:ok, review, _} = live(conn, ~p"/sessions/#{sid}/review")
+    assert has_element?(review, ~s(#review-session-link[href="#{fork_path}"]))
+    {:ok, explicit_review, _} = live(conn, ~p"/sessions/#{sid}/review?conversation=1")
+    assert has_element?(explicit_review, ~s(#review-session-link[href="#{root_path}"]))
+
+    # New committed work on the original branch changes the default, not this client cursor.
+    submit_note.("1", "Newer original note")
+    render_patch(view, bare_path <> "?from=inbox&tag=release&file=notes.md")
+    assert has_element?(view, fork_transcript, "Fork-only note")
+    assert has_element?(view, "#session-file-review")
+    refute has_element?(view, "#entries-stream", "Newer original note")
+    assert [{pid, _}] = Registry.lookup(ctx.pubsub, {:conversation, sid, String.to_integer(fork)})
+    assert pid == view.pid
+
+    render_patch(view, fork_path)
+    assert has_element?(view, fork_transcript)
+    render_patch(view, bare_path)
+    assert has_element?(view, root_transcript, "Newer original note")
+    refute has_element?(view, "#entries-stream", "Fork-only note")
+
+    {:ok, explicit, _} = live(conn, fork_path)
+    assert has_element?(explicit, fork_transcript, "Fork-only note")
+
+    submit_note.(fork, "Latest note before archive")
+    assert {:ok, _} = Daemon.archive_session(sid, %{"archived" => true}, opts)
+    assert Registry.lookup(opts[:registry], {:session, sid}) == []
+    {:ok, archived, _} = live(conn, bare_path)
+    assert has_element?(archived, fork_transcript, "Latest note before archive")
+    assert Registry.lookup(opts[:registry], {:session, sid}) == []
+  end
+
   test "shows workspace screenshots and video in a committed assistant reply", ctx do
     {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
     sid = session.session_id
@@ -612,7 +691,7 @@ defmodule HWeb.SessionLiveTest do
     refute has_element?(view, ".entry-user", "Original prompt")
     refute has_element?(view, ".entry-assistant", "Original reply")
 
-    {:ok, original, _} = live(conn, path)
+    {:ok, original, _} = live(conn, path <> "/conversations/1")
     assert has_element?(original, ".entry-user", "Original prompt")
     assert has_element?(original, ".entry-assistant", "Original reply")
     refute has_element?(original, ".entry-user", "/tree revised")

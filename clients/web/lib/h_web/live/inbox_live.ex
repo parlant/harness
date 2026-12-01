@@ -313,13 +313,19 @@ defmodule HWeb.InboxLive do
           groups
       end
 
+    next_attention_path =
+      if session = CatalogState.next_attention_session(filtered) do
+        branch = CatalogState.attention_branch(session)
+        InboxFilter.session_path(session.session_id, filter, true, branch && branch.id)
+      end
+
     assign(socket,
       show_subsessions?: show_subsessions?,
       counts: CatalogState.counts(scoped),
       groups: groups,
       filter_options: InboxFilter.options(filter, all_sessions),
       catalog_empty?: all_sessions == [],
-      next_attention: CatalogState.next_attention_session(filtered)
+      next_attention_path: next_attention_path
     )
   end
 
