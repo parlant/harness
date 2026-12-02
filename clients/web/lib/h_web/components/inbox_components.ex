@@ -388,7 +388,6 @@ defmodule HWeb.InboxComponents do
 
   def session_row(assigns) do
     session = assigns.session
-    detail = CatalogState.status_detail(session)
     subsession? = CatalogState.subsession?(session)
     needs_attention? = CatalogState.needs_attention?(session)
     attention_branch = CatalogState.attention_branch(session)
@@ -399,12 +398,17 @@ defmodule HWeb.InboxComponents do
 
     processing? = CatalogState.processing?(session)
 
+    # An actionable branch failure takes precedence over unrelated active work
+    # for the summary's icon and detail, not for its Stop/Archive actions.
+    status =
+      if match?(%{attention: "error"}, attention_branch), do: attention_branch, else: session
+
     error? =
       not session.archived and
-        (session.attention in ["error", "quarantined"] or
-           match?(%{attention: "error"}, attention_branch))
+        (CatalogState.attention_error?(session) or
+           (subsession? and session.attention in ["error", "quarantined"]))
 
-    cleared? = not session.archived and not needs_attention? and not processing?
+    status_classes = row_status_classes(session.archived, needs_attention?, error?, processing?)
     imported_archive? = session.status == "archived"
     missing_cwd? = not imported_archive? and session.cwd_exists == false
     parent = Map.get(session, :parent)
@@ -422,14 +426,14 @@ defmodule HWeb.InboxComponents do
 
     assigns =
       assigns
-      |> assign(:detail, detail)
+      |> assign(:detail, CatalogState.status_detail(status))
+      |> assign(:status_attention, status.attention)
       |> assign(:subsession?, subsession?)
       |> assign(:needs_attention?, needs_attention?)
       |> assign(:marked?, marked?)
       |> assign(:attention_target?, attention_target?)
       |> assign(:processing?, processing?)
-      |> assign(:error?, error?)
-      |> assign(:cleared?, cleared?)
+      |> assign(:status_classes, status_classes)
       |> assign(:imported_archive?, imported_archive?)
       |> assign(:missing_cwd?, missing_cwd?)
       |> assign(:at_entry_id, at_entry_id)
@@ -444,11 +448,7 @@ defmodule HWeb.InboxComponents do
         if(@compact, do: "is-compact"),
         if(@subsession?, do: "is-subsession"),
         if(@current?, do: "is-current"),
-        if(@error?, do: "is-error"),
-        if(@needs_attention?, do: "needs-attention"),
-        if(@processing?, do: "is-processing"),
-        if(@cleared?, do: "is-cleared"),
-        if(@session.archived, do: "is-archived")
+        @status_classes
       ]}
       data-session-row={@session.session_id}
     >
@@ -468,15 +468,11 @@ defmodule HWeb.InboxComponents do
           if(@compact, do: "is-compact"),
           if(@subsession?, do: "is-subsession"),
           if(@current?, do: "is-current"),
-          if(@error?, do: "is-error"),
-          if(@needs_attention?, do: "needs-attention"),
-          if(@processing?, do: "is-processing"),
-          if(@cleared?, do: "is-cleared"),
-          if(@session.archived, do: "is-archived")
+          @status_classes
         ]}
       >
         <.status_indicator
-          attention={@session.attention}
+          attention={@status_attention}
           needs_attention={@needs_attention?}
           subsession?={@subsession?}
           archived={@session.archived}
@@ -514,22 +510,13 @@ defmodule HWeb.InboxComponents do
             +{@session.queued_count}
           </span>
 
-          <span
-            :if={@detail}
-            class={[
-              "inbox-detail-badge mono",
-              if(@error?, do: "is-error"),
-              if(@processing?, do: "is-processing")
-            ]}
-          >
-            {@detail}
-          </span>
+          <span :if={@detail} class="inbox-detail-badge mono">{@detail}</span>
 
           <span :if={@session.archived} class="inbox-archived-tag mono">
             archived
           </span>
 
-          <span :if={@needs_attention? and @session.attention == "idle"} class="inbox-ready-tag mono">
+          <span :if={@needs_attention? and @status_attention == "idle"} class="inbox-ready-tag mono">
             idle
           </span>
           <span
@@ -664,6 +651,7 @@ defmodule HWeb.InboxComponents do
     processing? = CatalogState.processing?(branch)
     archived? = branch.attention == "archived"
     gate? = branch.needs_attention and processing?
+    error? = branch.needs_attention and branch.attention == "error"
 
     assigns =
       assign(assigns,
@@ -672,7 +660,8 @@ defmodule HWeb.InboxComponents do
           if(branch.id == session.root_conversation_id, do: "Original branch", else: "Branch"),
         resume?: branch.id == session.resume_conversation_id,
         detail: CatalogState.status_detail(branch),
-        processing?: processing?,
+        status_classes:
+          row_status_classes(archived?, branch.needs_attention, error?, processing?),
         archived?: archived?,
         gate?: gate?
       )
@@ -688,13 +677,7 @@ defmodule HWeb.InboxComponents do
       data-needs-attention={to_string(@branch.needs_attention)}
       data-attention-target={to_string(@branch.needs_attention and is_nil(@session.parent))}
       data-archived={to_string(@archived?)}
-      class={[
-        "inbox-row is-branch",
-        @branch.needs_attention && "needs-attention",
-        @branch.attention == "error" && "is-error",
-        if(@processing? and not @gate?, do: "is-processing"),
-        @archived? && "is-archived"
-      ]}
+      class={["inbox-row is-branch", @status_classes]}
     >
       <.status_indicator
         attention={@branch.attention}
@@ -714,11 +697,7 @@ defmodule HWeb.InboxComponents do
         <span :if={@gate?} class="inbox-ready-tag mono">Needs action</span>
         <span
           :if={@detail && (not @gate? or @branch.activity_label)}
-          class={[
-            "inbox-detail-badge mono",
-            @branch.attention == "error" && "is-error",
-            if(@processing? and not @gate?, do: "is-processing")
-          ]}
+          class="inbox-detail-badge mono"
         >
           {@detail}
         </span>
@@ -730,6 +709,18 @@ defmodule HWeb.InboxComponents do
       </div>
     </.link>
     """
+  end
+
+  # The presentation prioritizes attention, but active work still drives Stop
+  # and Archive actions even when the row is highlighted rather than dimmed.
+  defp row_status_classes(archived?, needs_attention?, error?, processing?) do
+    cond do
+      archived? -> ["is-archived"]
+      error? -> ["is-error", needs_attention? && "needs-attention"]
+      needs_attention? -> ["needs-attention"]
+      processing? -> ["is-processing"]
+      true -> ["is-cleared"]
+    end
   end
 
   attr :attention, :string, required: true

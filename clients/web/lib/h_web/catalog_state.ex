@@ -261,6 +261,15 @@ defmodule HWeb.CatalogState do
       Enum.find(branches, & &1.needs_attention)
   end
 
+  @doc "Returns true when the session or one of its branches has an actionable error."
+  @spec attention_error?(session()) :: boolean()
+  def attention_error?(%{archived: true}), do: false
+
+  def attention_error?(session) do
+    match?(%{attention: "error"}, attention_branch(session)) or
+      (session.needs_attention and session.attention in ["error", "quarantined"])
+  end
+
   @doc "Returns true if a session or branch is running, sleeping, or retrying."
   @spec processing?(session() | branch()) :: boolean()
   def processing?(row), do: not is_nil(processing_status(row))
@@ -747,11 +756,6 @@ defmodule HWeb.CatalogState do
       processing?(s) -> 2
       true -> 3
     end
-  end
-
-  defp attention_error?(session) do
-    match?(%{attention: "error"}, attention_branch(session)) or
-      (session.needs_attention and session.attention in ["error", "quarantined"])
   end
 
   defp normalize_tags(tags) when is_list(tags) do

@@ -89,7 +89,9 @@ closed, **Stop** is a small round button on the right, below the transcript.
 In a session, the centered title is flanked by previous/next carets when browsing
 from Inbox. The **Session actions** menu groups **New**, **Tree**, **Review files**,
 **Mark as read**, and **Archive** (as applicable). The right-sidebar button toggles
-**Session details** below the app bar. Its open/closed preference is saved in the
+**Session details** below the app bar. Use `/name <title>` in any branch to
+rename the whole session without changing its history. `/name` alone shows the
+current title. The sidebar's open/closed preference is saved in the
 browser across sessions and reloads. On narrow screens the sidebar takes the place
 of the transcript until closed. Workspace sessions and Inbox filters still use
 native dialog panels. File review uses `HWeb.Workbench.split/1`
@@ -105,7 +107,9 @@ Multi-branch sessions list each branch beneath the session row, including the
 original. Opening the session itself resumes the branch with the most recently
 committed entry or fork; opening a branch row goes directly there. **Next** opens
 an actionable branch when there is one, preferring errors. **Done** clears
-attention for the whole session.
+attention for the whole session. Each branch row reflects its own status:
+cleared branches are muted, and a dismissed failure keeps its reason without
+an attention highlight.
 
 Working-directory, tag, and text filters are available from the Inbox filter panel.
 They travel in the URL: opening a row, using the session carets, switching branches,

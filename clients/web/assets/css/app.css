@@ -2398,31 +2398,29 @@
     align-items: stretch;
     justify-content: space-between;
     gap: 0;
-    border-left: 3px solid transparent;
     transition: background-color 120ms ease, border-color 120ms ease;
   }
 
-  .inbox-row-wrap.needs-attention {
-    border-left-color: var(--accent);
+  :is(.inbox-row-wrap, .is-branch) {
+    border-inline-start: 3px solid transparent;
+  }
+
+  :is(.inbox-row-wrap, .is-branch).needs-attention {
+    border-inline-start-color: var(--accent);
     background: var(--surface);
   }
 
-  .inbox-row-wrap.is-error {
-    border-left-color: var(--danger);
+  :is(.inbox-row-wrap, .is-branch).is-error {
+    border-inline-start-color: var(--danger);
     background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface));
   }
 
-  .inbox-row-wrap.is-processing {
-    background: transparent;
-  }
-
-  .inbox-row-wrap.is-cleared,
-  .inbox-row-wrap.is-archived {
+  :is(.inbox-row-wrap, .is-branch):is(.is-cleared, .is-archived) {
     background: color-mix(in srgb, var(--surface) 60%, var(--bg));
   }
 
   .inbox-row-wrap.is-current {
-    border-left-color: var(--accent);
+    border-inline-start-color: var(--accent);
     background: var(--user-bg);
   }
 
@@ -2449,12 +2447,6 @@
     background: var(--surface-2);
   }
 
-  .inbox-row.is-selected {
-    background: var(--user-bg);
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
-  }
-
   .inbox-row.needs-attention:hover {
     background: var(--user-bg);
   }
@@ -2463,29 +2455,21 @@
     background: var(--danger-soft);
   }
 
-  .inbox-row.is-processing,
-  .inbox-row.is-cleared,
-  .inbox-row.is-archived {
+  .inbox-row:is(.is-processing, .is-cleared, .is-archived) {
     color: var(--muted);
-    opacity: 0.72;
-    background: transparent;
   }
 
-  .inbox-row.is-processing:hover,
-  .inbox-row.is-cleared:hover,
-  .inbox-row.is-archived:hover {
-    opacity: 0.94;
-    background: var(--surface-2);
-  }
-
-  .inbox-row.is-current {
+  .inbox-row.is-current,
+  .inbox-row.is-current:hover {
     background: var(--user-bg);
-    opacity: 1;
     color: var(--text);
   }
 
-  .inbox-row.is-current:hover {
+  .inbox-row.is-selected,
+  .inbox-row.is-selected:hover {
     background: var(--user-bg);
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
   }
 
   .inbox-row.is-current .inbox-row-name {
@@ -2728,12 +2712,12 @@
     background-color: var(--surface-2);
   }
 
-  .inbox-detail-badge.is-error {
+  .inbox-row.is-error .inbox-detail-badge {
     @apply badge-soft badge-error font-semibold;
     border-color: var(--danger);
   }
 
-  .inbox-detail-badge.is-processing {
+  .inbox-row.is-processing .inbox-detail-badge {
     background-color: transparent;
     border-color: color-mix(in srgb, var(--h-border) 75%, transparent);
     color: var(--muted);
