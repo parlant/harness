@@ -568,6 +568,7 @@ defmodule H.Catalog do
           |> enforce_status_attention()
           |> apply_runtime_triage_transitions(existing, explicit_needs_attention?)
           |> merge_branch_triage(existing, updates)
+          |> preserve_legacy_branch_dismissal(existing)
 
         changed? = runtime_changed?(existing, candidate)
 
@@ -599,7 +600,9 @@ defmodule H.Catalog do
           {:ok, branches} <- [validate_branches(reported)] do
         # A concurrent coordinator report replaces the nil marker, so its live
         # projection wins over this read-only bootstrap snapshot.
-        merge_branch_triage(entry, entry, %{branches: branches})
+        entry
+        |> merge_branch_triage(entry, %{branches: branches})
+        |> preserve_legacy_branch_dismissal(entry)
       end
 
     if updated == [] do
@@ -1054,6 +1057,16 @@ defmodule H.Catalog do
   end
 
   defp merge_branch_triage(candidate, _existing, _updates), do: candidate
+
+  # The old catalog only recorded session-wide dismissal. Honor it on first
+  # indexing if the session is still settled, regardless of which branch failed.
+  defp preserve_legacy_branch_dismissal(
+         %{active: false, needs_attention: false} = candidate,
+         %{branches: nil, active: false, needs_attention: false}
+       ),
+       do: set_branch_triage(candidate, false)
+
+  defp preserve_legacy_branch_dismissal(candidate, _existing), do: candidate
 
   defp set_branch_triage(entry, false) do
     Map.update!(entry, :branches, fn branches ->

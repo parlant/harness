@@ -28,7 +28,7 @@ The engine is the root Mix application (`:harness`, `H.*`). It owns session stat
 
 `H.Storage.File` uses a CRC32-framed commit log and rename-based snapshots. It recovers a torn final frame. `H.Storage.Memory` implements the same interface without disk persistence. Domain records must be plain data: runtime handles and provider credentials do not belong in records or client views.
 
-For native multi-branch sessions, the coordinator projects per-branch status to the catalog after commits. The default resume target is ranked by committed entry and fork IDs, not client visits, ancestry depth, or task ownership. During upgrade, a background startup pass reads legacy inactive file-backed stores to populate missing summaries without starting coordinators. Opening a session can select the default; an already-open cursor or explicit conversation link is not retargeted.
+For native multi-branch sessions, the coordinator projects per-branch status to the catalog after commits. The default resume target is ranked by committed entry and fork IDs, not client visits, ancestry depth, or task ownership. During upgrade, a background startup pass reads legacy inactive file-backed stores to populate missing summaries without starting coordinators. It preserves dismissed attention and leaves session snapshots and logs untouched. The [release-store upgrade tests](../test/h/branch_upgrade_test.exs) cover v0.5.3 and v0.6.0. Opening a session can select the default; an already-open cursor or explicit conversation link is not retargeted.
 
 ### Idle session residency
 
