@@ -3649,6 +3649,12 @@
     line-height: 1.45;
   }
 
+  .completion-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
   .completion-ghost {
     position: absolute;
     overflow: hidden;
@@ -3675,8 +3681,9 @@
 
   .completion-popup {
     @apply bg-base-100 border border-base-300 shadow-xl rounded-[9px] p-[3px];
-    position: fixed;
+    position: absolute;
     z-index: 30;
+    pointer-events: auto;
     overflow-y: auto;
     overscroll-behavior: contain;
     touch-action: pan-y;

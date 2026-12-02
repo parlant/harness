@@ -76,9 +76,11 @@ until you submit it.
 
 In a session the scrollable content is the transcript. The composer opens by
 default on a new session. **Hide reply** tucks it away without clearing text
-or attachments; **Reply** reveals it again. The model button in the composer
-opens **Agent settings**. Browsing providers doesn't change the conversation;
-choosing a model or reasoning level applies it directly.
+or attachments; **Reply** reveals it again. Command and path suggestions open
+next to the input and resize to fit the visible area above the mobile keyboard.
+The model button in the composer opens **Agent settings**. Browsing providers
+doesn't change the conversation; choosing a model or reasoning level applies it
+directly.
 The transcript follows output while you're at the end. Reading earlier messages
 turns following off; **Latest** returns to the end. During a run, the open
 composer groups **Queue**, **Steer**, and the square **Stop** icon. With reply

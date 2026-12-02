@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Completer, composerContext, completionEdit } from "../../priv/static/completion.js";
+import { Completer, composerContext, completionEdit, completionPlacement } from "../../priv/static/completion.js";
+
+test("composer completion stays against the input when the visual viewport pans or shrinks", () => {
+  const field = {left: 20, right: 370, top: 460, bottom: 511};
+  const layer = {left: 20, top: 460, bottom: 511};
+  const original = completionPlacement(field, layer, {left: 0, right: 390, top: 49, bottom: 570}, true);
+  assert.deepEqual(original, {left: 0, width: 350, top: null, bottom: 57, maxHeight: 399});
+
+  const keyboard = completionPlacement(field, layer, {left: 36, right: 355, top: 213, bottom: 530}, true);
+  assert.deepEqual(keyboard, {left: 20, width: 311, top: null, bottom: 57, maxHeight: 235});
+
+  // Native keyboard changes and composer growth can move both rectangles.
+  const moved = completionPlacement({...field, top: 340, bottom: 411},
+    {...layer, top: 340, bottom: 411}, {left: 0, right: 390, top: 150, bottom: 420}, true);
+  assert.equal(moved.bottom, 77);
+  assert.equal((411 - moved.bottom), 334);
+});
+
+test("desktop directory suggestions flip and stay within their scrollport", () => {
+  const visible = {left: 0, right: 1024, top: 50, bottom: 500};
+  const field = {left: 201, right: 700, top: 125, bottom: 161};
+  const layer = {left: 200, top: 124, bottom: 162};
+  assert.deepEqual(completionPlacement(field, layer, visible, false),
+    {left: 1, width: 499, top: 43, bottom: null, maxHeight: 327});
+  const moved = completionPlacement({...field, top: 450, bottom: 486},
+    {...layer, top: 449, bottom: 487}, visible, false);
+  assert.deepEqual(moved, {left: 1, width: 499, top: null, bottom: 43, maxHeight: 388});
+
+  assert.equal(completionPlacement(field, layer, {...visible, top: 115, bottom: 166}, false), null);
+  assert.equal(completionPlacement(field, layer, {...visible, top: 200}, false), null);
+  assert.equal(completionPlacement(field, layer, {...visible, left: 705}, false), null);
+});
 
 function atEnd(value, explicit = false) {
   return composerContext(value, value.length, explicit);

@@ -119,6 +119,33 @@ function create(tag, className, text) {
   return node;
 }
 
+// All measured rectangles are in layout-viewport coordinates. The popup
+// uses coordinates relative to its own layer so it moves with the editor,
+// including when Safari pans the visual viewport with the keyboard open.
+export function completionPlacement(field, layer, visible, composer) {
+  const gap = 6;
+  const minRoom = 52; // One 44px touch row plus the panel's padding and border.
+  const top = visible.top + gap;
+  const bottom = visible.bottom - gap;
+  const left = Math.max(field.left, visible.left + 4);
+  const right = Math.min(field.right, visible.right - 4);
+  if (field.top >= bottom || field.bottom <= top || right <= left) return null;
+
+  const above = field.top - top - gap;
+  const below = bottom - field.bottom - gap;
+  const openUp = composer ? above >= minRoom || above > below : below < 100 && above > below;
+  const room = openUp ? above : below;
+  if (room < minRoom) return null;
+
+  return {
+    left: left - layer.left,
+    width: right - left,
+    top: openUp ? null : field.bottom + gap - layer.top,
+    bottom: openUp ? layer.bottom - field.top + gap : null,
+    maxHeight: room
+  };
+}
+
 // Copy the native field's text metrics. The hidden mirror wraps only the real
 // draft; an absolutely positioned suffix cannot wrap it or make the field grow.
 const textMetrics = ["font", "letterSpacing", "wordSpacing", "tabSize", "textAlign",
@@ -129,6 +156,8 @@ class CompletionView {
     this.input = input;
     this.composer = composer;
     this.layer = layer;
+    this.shell = input.closest(".screen");
+    this.clip = input.closest(".screen-scroll, .transcript-scroll");
     this.popup = create("div", "completion-popup");
     this.popup.id = `${layer.id}-list`;
     this.popup.setAttribute("role", "listbox");
@@ -183,31 +212,35 @@ class CompletionView {
   }
 
   layout(index, hint) {
-    const field = this.input.getBoundingClientRect();
     const viewport = window.visualViewport;
-    const shell = this.input.closest(".screen");
-    const screen = shell?.getBoundingClientRect();
-    const header = shell?.querySelector(".app-bar")?.getBoundingClientRect();
-    const top = Math.max(viewport?.offsetTop ?? 0, header?.bottom ?? screen?.top ?? 0) + 6;
-    const bottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight),
-      screen?.bottom ?? Infinity) - 6;
-    const left = Math.max(field.left, (viewport?.offsetLeft ?? 0) + 4);
-    const right = Math.min(field.right, (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth) - 4);
-    const reply = this.composer && this.input.closest(".reply")?.getBoundingClientRect();
-    const aboveEdge = reply && reply.top - top >= 92 ? reply.top : field.top;
-    const above = aboveEdge - top - 6;
-    const below = bottom - field.bottom - 6;
-    const openUp = this.composer ? above >= 44 || above > below : below < 100 && above > below;
-    const room = openUp ? above : below;
+    const screen = this.shell?.getBoundingClientRect();
+    const header = this.shell?.querySelector(".app-bar")?.getBoundingClientRect();
+    // Clip to the actual scrollport, not its border or scrollbar.
+    const clip = this.clip;
+    const clipRect = clip?.getBoundingClientRect();
+    const clipTop = clip ? clipRect.top + clip.clientTop : -Infinity;
+    const clipLeft = clip ? clipRect.left + clip.clientLeft : -Infinity;
+    const x = viewport?.offsetLeft ?? 0;
+    const y = viewport?.offsetTop ?? 0;
+    const visible = {
+      top: Math.max(y, header?.bottom ?? screen?.top ?? 0, clipTop),
+      bottom: Math.min(y + (viewport?.height ?? window.innerHeight), screen?.bottom ?? Infinity,
+        clip ? clipTop + clip.clientHeight : Infinity),
+      left: Math.max(x, screen?.left ?? -Infinity, clipLeft),
+      right: Math.min(x + (viewport?.width ?? window.innerWidth), screen?.right ?? Infinity,
+        clip ? clipLeft + clip.clientWidth : Infinity)
+    };
     const active = this.popup.children[index];
-    this.popup.hidden = !active || room < 38 || field.top >= bottom || field.bottom <= top || right <= left;
+    const placement = active && completionPlacement(this.input.getBoundingClientRect(),
+      this.layer.getBoundingClientRect(), visible, this.composer);
+    this.popup.hidden = !placement;
 
-    if (!this.popup.hidden) {
+    if (placement) {
       Object.assign(this.popup.style, {
-        top: `${openUp ? aboveEdge - 6 : field.bottom + 6}px`,
-        left: `${left}px`, width: `${right - left}px`,
-        maxHeight: `min(16rem, ${room}px)`,
-        transform: openUp ? "translateY(-100%)" : "none"
+        top: placement.top === null ? "auto" : `${placement.top}px`,
+        bottom: placement.bottom === null ? "auto" : `${placement.bottom}px`,
+        left: `${placement.left}px`, width: `${placement.width}px`,
+        maxHeight: `min(16rem, ${placement.maxHeight}px)`
       });
       this.input.setAttribute("aria-activedescendant", active.id);
       // Never scroll the page, transcript, or mobile viewport to reveal a row.
@@ -293,6 +326,8 @@ export class Completer {
     listen(window.visualViewport, "scroll", resize);
     this.observer = new ResizeObserver(resize);
     this.observer.observe(input);
+    if (this.view.shell) this.observer.observe(this.view.shell);
+    if (this.view.clip) this.observer.observe(this.view.clip);
     const reply = input.closest(".reply");
     if (reply) this.observer.observe(reply);
     this.resultsRef = hook.handleEvent("completion_results", payload => this.receive(payload));
