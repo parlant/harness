@@ -85,9 +85,33 @@ defmodule HWeb.MarkdownTest do
       assert html =~ "<table><thead><tr><th>Item</th>"
     end
 
-    test "renders a partial console fence without evaluating or altering the code" do
-      assert safe_to_string(Markdown.render("```console\n$ echo '<tag>'\n  a  b")) ==
-               ~s(<pre class="console-block"><code>$ echo &#39;&lt;tag&gt;&#39;\n  a  b</code></pre>)
+    test "adds one labeled copy button per code block, but not for inline code" do
+      html =
+        "Inline `example`.\n\n```text\nfirst\n\t  second & <third>\n\n```\n\n    indented"
+        |> Markdown.render()
+        |> safe_to_string()
+
+      doc = LazyHTML.from_fragment(html)
+      selector = "[data-code-block] button[data-copy-btn][type=button]"
+
+      assert doc |> LazyHTML.query(selector) |> LazyHTML.attribute("aria-label") == [
+               "Copy code",
+               "Copy code"
+             ]
+
+      assert LazyHTML.query(doc, "p code") |> LazyHTML.text() == "example"
+      refute html =~ "data-copy-text"
+      assert html =~ "<pre><code>first\n\t  second &amp; &lt;third&gt;\n</code></pre>"
+      assert html =~ "<pre><code>indented</code></pre>"
+    end
+
+    test "renders a partial console fence as copyable text without interpreting its contents" do
+      html =
+        Markdown.render("```console\n$ echo '<tag>'\n  a  b") |> safe_to_string()
+
+      assert html =~ ~s(<div class="markdown-code-block console-block" data-code-block>)
+      assert html =~ ~s(<pre><code>$ echo &#39;&lt;tag&gt;&#39;\n  a  b</code></pre>)
+      assert html =~ ~s(aria-label="Copy code")
     end
 
     test "ignores raw HTML, unsafe links, and image URLs" do

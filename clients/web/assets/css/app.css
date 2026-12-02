@@ -1353,16 +1353,89 @@
     font-size: 0.88em;
   }
 
-  .markdown pre {
-    overflow-x: auto;
+  .markdown :is(.markdown-code-block, pre) {
     margin-block: 0.75em;
-    padding: 12px 14px;
     background: var(--surface-2);
     border: 1px solid color-mix(in srgb, var(--h-border) 70%, transparent);
     border-radius: 10px;
+  }
+
+  .markdown-code-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    isolation: isolate;
+  }
+
+  .markdown-code-block > pre,
+  .code-copy-control {
+    grid-area: 1 / 1;
+  }
+
+  .markdown pre {
+    overflow-x: auto;
+    padding: 12px 14px;
     white-space: pre;
     overflow-wrap: normal;
     tab-size: 4;
+  }
+
+  .markdown-code-block > pre {
+    margin: 0;
+    padding-inline-end: 46px;
+    border: 0;
+    background: none;
+    border-radius: inherit;
+  }
+
+  /* Keep the button in the block and sticky to the transcript/preview, not the
+     horizontal scroller on the adjacent pre. */
+  .code-copy-control {
+    position: sticky;
+    z-index: 1;
+    inset-block-start: 6px;
+    align-self: start;
+    justify-self: end;
+    margin: 6px;
+  }
+
+  .code-copy-btn {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--h-border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .code-copy-btn:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .code-copy-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .code-copy-feedback {
+    @apply sr-only;
+  }
+
+  .code-copy-btn[data-copy-error] + .code-copy-feedback {
+    position: absolute;
+    inset-inline-end: calc(100% + 6px);
+    width: max-content;
+    height: auto;
+    margin: 0;
+    padding: 2px 6px;
+    clip: auto;
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--danger);
+    font-size: 12px;
   }
 
   .markdown pre code {

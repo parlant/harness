@@ -30,7 +30,7 @@ defmodule HWeb.Endpoint do
     from: :harness_web,
     gzip: false,
     only:
-      ~w(app.css file-pane.css app.js completion.js inspector.js workbench.js review.js monaco favicon.ico images)
+      ~w(app.css file-pane.css app.js clipboard.js completion.js inspector.js workbench.js review.js monaco favicon.ico images)
   )
 
   plug(Plug.Static,

@@ -138,11 +138,12 @@ workbench supports two resizable regions, not arbitrary drag-to-dock tabs.
 The session transcript shows user messages as right-aligned bubbles (up to 80%
 width) and assistant replies as full-width Markdown prose. Assistant replies
 render Markdown while streaming and after commit; fenced `console` and shell
-blocks use a scrollable terminal style and are never executed. User text stays
-plain, and attached screenshots display in the transcript. Markdown does not
-render raw HTML or fetch arbitrary image URLs. Each message card places status
-indicators (`Aborted`, `Failed`, or live `Streaming…`), raw Markdown / plain-text
-copy, and `Fork` below the card.
+blocks use a scrollable terminal style and are never executed. Use **Copy code**
+in a block's top-right corner to copy just that block. The button stays visible
+while scrolling through the block. The separate message copy button below the
+card still copies the full reply as Markdown. User text stays plain, and attached
+screenshots display in the transcript. Markdown does not render raw HTML or fetch
+arbitrary image URLs. Message status and **Fork** remain below the card.
 
 ### Show screenshots and recordings in an assistant reply
 

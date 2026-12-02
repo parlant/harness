@@ -3,6 +3,8 @@ defmodule HWeb.Markdown do
 
   alias HWeb.{ReviewPath, WorkspaceMedia}
 
+  use Phoenix.Component
+  import HWeb.CoreComponents, only: [icon: 1]
   import Phoenix.HTML, only: [attributes_escape: 1, html_escape: 1, raw: 1]
 
   @elements ~w(p h1 h2 h3 h4 h5 h6 strong em del blockquote ul ol li pre code table thead tbody tr th td)
@@ -22,13 +24,10 @@ defmodule HWeb.Markdown do
 
   defp render_node({"pre", _, [{"code", attrs, children, _}], _}, _context) do
     language = List.keyfind(attrs, "class", 0, {"class", ""}) |> elem(1)
-    code = render_nodes(children, {nil, nil})
+    code = children |> render_nodes({nil, nil}) |> raw()
 
-    if language in @console_languages do
-      ["<pre class=\"console-block\"><code>", code, "</code></pre>"]
-    else
-      ["<pre><code>", code, "</code></pre>"]
-    end
+    code_block(%{console?: language in @console_languages, code: code})
+    |> Phoenix.HTML.Safe.to_iodata()
   end
 
   defp render_node({"a", attrs, children, _}, {_, review_link} = context) do
@@ -90,6 +89,27 @@ defmodule HWeb.Markdown do
   end
 
   defp render_node({_, _, children, _}, context), do: render_nodes(children, context)
+
+  defp code_block(assigns) do
+    ~H"""
+    <div class={["markdown-code-block", if(@console?, do: "console-block")]} data-code-block>
+      <pre><code>{@code}</code></pre>
+      <div class="code-copy-control">
+        <button
+          type="button"
+          class="code-copy-btn copy-btn"
+          data-copy-btn
+          aria-label="Copy code"
+          title="Copy code"
+        >
+          <.icon name={:copy} class="toolbar-icon icon-copy" />
+          <.icon name={:check} class="toolbar-icon icon-check" />
+        </button>
+        <span class="code-copy-feedback" role="status" data-copy-status></span>
+      </div>
+    </div>
+    """
+  end
 
   defp render_media({:image, url}, alt) do
     {:safe, attrs} = attributes_escape(src: url, alt: alt, loading: "lazy", decoding: "async")

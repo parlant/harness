@@ -224,6 +224,8 @@ defmodule HWeb.SessionLiveTest do
 
     live_html = render(view)
     refute live_html =~ "Checking project files..."
+    code_copy = ~s([data-code-block] button[data-copy-btn][aria-label="Copy code"])
+    assert has_element?(view, "#live-generation " <> code_copy)
 
     assert has_element?(
              view,
@@ -268,6 +270,7 @@ defmodule HWeb.SessionLiveTest do
            )
 
     assert has_element?(view, "#entries-stream .console-block code", "$ mix test")
+    assert has_element?(view, "#entries-stream " <> code_copy)
 
     # Below-card toolbars carry raw copy text (plain for user, Markdown for assistant) and edit action
     assert has_element?(
