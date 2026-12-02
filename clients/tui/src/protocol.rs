@@ -652,6 +652,8 @@ pub struct CommandReceipt {
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default)]
     pub withdrawn: Vec<Value>,
     #[serde(default)]

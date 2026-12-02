@@ -1182,6 +1182,19 @@ defmodule HWeb.SessionLive do
   defp assign_catalog(socket, catalog) do
     previous = socket.assigns.catalog.by_id
     socket = assign(socket, :catalog, catalog)
+    sid = socket.assigns.session_id
+
+    socket =
+      case {socket.assigns.session, catalog.by_id[sid]} do
+        {%{status: status} = session, %{title: title}} when status != "archived" ->
+          # Don't overwrite a fresher detail read on unrelated catalog updates.
+          if title != get_in(previous, [sid, :title]),
+            do: assign(socket, :session, %{session | title: title}),
+            else: socket
+
+        _ ->
+          socket
+      end
 
     Enum.reduce(socket.assigns.transcript.subagent_rows, socket, fn {_, row}, acc ->
       child_id = row["subagent"].child_id
@@ -2530,18 +2543,21 @@ defmodule HWeb.SessionLive do
   end
 
   defp execute_slash_command(socket, "/name", title, request_id) do
-    args =
-      %{"title" => title}
-      |> maybe_put("expected_seq", socket.assigns.cursor_seq)
-
-    envelope = build_envelope(socket, "rename", args, request_id)
+    # The transcript cursor is branch-local, not a session-wide rename guard.
+    envelope = build_envelope(socket, "rename", %{"title" => title}, request_id)
 
     case Backend.execute_command(socket.assigns.session_id, envelope) do
-      {:ok, _receipt} ->
+      {:ok, receipt} ->
+        message =
+          case receipt[:title] do
+            nil -> "Session title cleared."
+            title -> "Session renamed to \"#{title}\"."
+          end
+
         {:noreply,
          socket
          |> refresh_detail()
-         |> assign(error_banner: nil, info_banner: "Session renamed to \"#{title}\".")
+         |> assign(error_banner: nil, info_banner: message)
          |> clear_composer_and_draft()}
 
       {:error, reason} ->

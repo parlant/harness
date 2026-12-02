@@ -196,6 +196,66 @@ defmodule HWeb.SessionCommandAndTreeTest do
     assert Fake.requests(fake) == []
   end
 
+  test "/name updates the shared title from a branch with an older transcript cursor", ctx do
+    opts = ctx.daemon_opts
+
+    assert {:ok, %{session: %{session_id: sid}}} =
+             Daemon.create_session(%{cwd: ctx.projects_dir, title: "Original title"}, opts)
+
+    execute = fn cid, command, args, request_id ->
+      Daemon.execute_command(
+        sid,
+        %{
+          "version" => 1,
+          "request_id" => request_id,
+          "conversation_id" => cid,
+          "command" => command,
+          "args" => args
+        },
+        opts
+      )
+    end
+
+    assert {:ok, %{seq: root_seq}} =
+             execute.(1, "submit", %{"type" => "write", "content" => "Root note"}, "root-note")
+
+    assert {:ok, %{items: [note]}} = Daemon.scan_entries(sid, 1, %{}, opts)
+
+    assert {:ok, %{conversation_id: fork, seq: fork_seq}} =
+             execute.(1, "fork", %{"at_entry_id" => note.id}, "fork")
+
+    assert fork_seq > root_seq
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, root_view, _} = live(conn, ~p"/sessions/#{sid}/conversations/1")
+    {:ok, fork_view, _} = live(conn, ~p"/sessions/#{sid}/conversations/#{fork}")
+    fork_view |> form("#composer-form", %{content: "Unsent fork draft"}) |> render_change()
+
+    root_view |> form("#composer-form", %{content: "/name Shared\ttitle"}) |> render_submit()
+
+    refute has_element?(root_view, "#session-error-banner")
+    assert has_element?(root_view, "#session-info-banner", ~s(Session renamed to "Shared title".))
+    assert has_element?(root_view, ".app-bar h1", "Shared title")
+    assert has_element?(root_view, ~s(#transcript-scroll[data-conversation-id="1"]), "Root note")
+    wait_until(fn -> has_element?(fork_view, ".app-bar h1", "Shared title") end)
+
+    assert {:ok, %{items: [^note]}} = Daemon.scan_entries(sid, 1, %{}, opts)
+    assert {:ok, %{items: [^note]}} = Daemon.scan_entries(sid, fork, %{}, opts)
+    assert [%{title: "Shared title"}] = Daemon.list_sessions(opts)
+
+    assert {:ok, %{title: nil}} = execute.(1, "rename", %{"title" => nil}, "clear-title")
+    wait_until(fn -> has_element?(fork_view, ".app-bar h1", Path.basename(ctx.projects_dir)) end)
+
+    assert has_element?(
+             fork_view,
+             ~s(#transcript-scroll[data-conversation-id="#{fork}"]),
+             "Root note"
+           )
+
+    assert has_element?(fork_view, "#prompt-input", "Unsent fork draft")
+    assert Fake.requests(ctx.fake) == []
+  end
+
   test "/tree renders turn steps across forked conversations, branches from a sibling node, and edits an earlier user prompt via fork_and_submit",
        %{
          conn: conn,

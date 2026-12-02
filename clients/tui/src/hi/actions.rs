@@ -941,13 +941,19 @@ pub fn execute(
                 return Err("cannot rename: missing session_id".to_string());
             }
             let cid_num = parse_cid(&target.cid)?;
-            let envelope = build_rename_envelope(cid_num, seq, title.as_deref())?;
+            if title.as_ref().is_some_and(|t| t.contains('\0')) {
+                return Err("session name cannot contain NUL bytes".to_string());
+            }
+            // A conversation cursor is not a session-wide rename guard.
+            let envelope =
+                CommandEnvelope::rename(generate_request_id(), cid_num, title.as_deref());
             let receipt = post_command_with_retry(client, &target.sid, &envelope)?;
             let seq_str = receipt
                 .seq
                 .map(|s| format!(" · seq {s}"))
                 .unwrap_or_default();
-            let msg = match title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            let title = receipt.title;
+            let msg = match title.as_deref() {
                 Some(name) => format!("Renamed session to {}{seq_str}", sanitize_single_line(name)),
                 None => format!("Cleared session name{seq_str}"),
             };
@@ -1304,35 +1310,6 @@ fn escape_xml_attr(value: &str) -> String {
         }
     }
     out
-}
-
-fn build_rename_envelope(
-    conversation_id: u64,
-    expected_seq: Option<u64>,
-    title: Option<&str>,
-) -> Result<CommandEnvelope, String> {
-    let mut args = Map::new();
-    match title {
-        Some(t) => {
-            if t.contains('\0') {
-                return Err("session name cannot contain NUL bytes".to_string());
-            }
-            args.insert("title".to_string(), Value::String(t.to_string()));
-        }
-        None => {
-            args.insert("title".to_string(), Value::Null);
-        }
-    }
-    if let Some(s) = expected_seq {
-        args.insert("expected_seq".to_string(), Value::Number(s.into()));
-    }
-    Ok(CommandEnvelope {
-        version: 1,
-        request_id: generate_request_id(),
-        command: "rename".to_string(),
-        conversation_id,
-        args: Value::Object(args),
-    })
 }
 
 fn build_user_shell_envelope(
@@ -2340,6 +2317,7 @@ mod tests {
                     submission_id: Some("sub-9".to_string()),
                     conversation_id: Some("2".to_string()),
                     status: Some("placed".to_string()),
+                    title: None,
                     withdrawn: Vec::new(),
                     reason: None,
                 },
@@ -2368,7 +2346,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_and_read_name_use_expected_seq_and_surface_conflicts() {
+    fn rename_and_read_name_use_the_session_api_and_surface_conflicts() {
         let (sock_path, listener, client) = bind_test_socket("rename");
 
         let handle = thread::spawn(move || {
@@ -2382,30 +2360,29 @@ mod tests {
                 r#"{"session":{"session_id":"sess-1","title":"Initial Title","cwd":"/tmp/proj","root_conversation_id":"1"},"conversations":[],"tasks":[]}"#,
             );
 
-            // 2. Rename with expected_seq=12 -> 200
+            // 2. Rename sets the title, regardless of the branch cursor.
             let (mut s2, _) = listener.accept().unwrap();
             let (_h2, b2) = read_http_request(&mut s2);
             let v2: Value = serde_json::from_str(&b2).unwrap();
             assert_eq!(v2["command"], "rename");
             assert_eq!(v2["conversation_id"], 1);
-            assert_eq!(v2["args"]["title"], "New Name");
-            assert_eq!(v2["args"]["expected_seq"], 12);
+            assert_eq!(v2["args"], serde_json::json!({"title": "New\tName"}));
             write_json_response(
                 &mut s2,
                 "200 OK",
                 r#"{"version":1,"request_id":"r1","seq":13,"status":"done","title":"New Name"}"#,
             );
 
-            // 3. Stale expected_seq=12 -> 409 conflict
+            // 3. Other conflicts, such as an archived session, still reach the user.
             let (mut s3, _) = listener.accept().unwrap();
             let (_h3, b3) = read_http_request(&mut s3);
             let v3: Value = serde_json::from_str(&b3).unwrap();
             assert_eq!(v3["command"], "rename");
-            assert_eq!(v3["args"]["expected_seq"], 12);
+            assert_eq!(v3["args"], serde_json::json!({"title": "Other Name"}));
             write_json_response(
                 &mut s3,
                 "409 Conflict",
-                r#"{"error":"expected_seq mismatch"}"#,
+                r#"{"error":"session is archived"}"#,
             );
         });
 
@@ -2424,7 +2401,7 @@ mod tests {
             &client,
             &target,
             Some(12),
-            Effect::Rename(Some("New Name".to_string())),
+            Effect::Rename(Some("New\tName".to_string())),
         )
         .unwrap();
         assert_eq!(
@@ -2439,11 +2416,11 @@ mod tests {
             &client,
             &target,
             Some(12),
-            Effect::Rename(Some("Race Name".to_string())),
+            Effect::Rename(Some("Other Name".to_string())),
         )
         .unwrap_err();
         assert!(conflict.contains("conflict"), "err={conflict}");
-        assert!(conflict.contains("expected_seq mismatch"), "err={conflict}");
+        assert!(conflict.contains("session is archived"), "err={conflict}");
 
         handle.join().unwrap();
         let _ = std::fs::remove_file(&sock_path);

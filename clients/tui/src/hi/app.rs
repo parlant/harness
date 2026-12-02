@@ -1332,7 +1332,11 @@ impl Ui {
             Ok(Reply::Message(m)) => self.note = m,
             Ok(Reply::SessionName { title, note }) => {
                 if source_target.0 == self.target.sid {
-                    self.target.labels.title = title;
+                    // The catalog owns the live title. A command receipt can arrive
+                    // after the catalog has already shown a newer rename.
+                    if self.catalog_sub.is_none() {
+                        self.target.labels.title = title;
+                    }
                     self.note = note;
                 }
             }
@@ -2461,13 +2465,7 @@ impl Ui {
                 self.start(Effect::New, None);
             }
             "/name" if arg.is_empty() => self.start(Effect::ReadName, None),
-            "/name" => {
-                if self.state.seq.is_none() {
-                    self.note = "Not synchronized; wait for snapshot before /name".into();
-                } else {
-                    self.start(Effect::Rename(Some(arg.to_owned())), None);
-                }
-            }
+            "/name" => self.start(Effect::Rename(Some(arg.to_owned())), None),
             "/tree" => self.start(Effect::Tree, None),
             "/branches" => self.start(Effect::Branches, None),
             "/conv" if arg.parse::<u64>().is_ok() => {
@@ -4414,6 +4412,7 @@ mod tests {
                 submission_id: Some("sub-31".into()),
                 conversation_id: Some("3".into()),
                 status: Some("placed".into()),
+                title: None,
                 withdrawn: Vec::new(),
                 reason: None,
             },
@@ -4480,7 +4479,7 @@ mod tests {
     }
 
     #[test]
-    fn name_command_reads_current_name_and_renames_with_expected_seq_and_conflict() {
+    fn name_command_reads_and_sets_the_shared_title_without_a_transcript_cursor() {
         let (srv, client) = TestServer::bind("name-cmd");
         let seen_cmds = Arc::new(Mutex::new(Vec::<Value>::new()));
         let seen_srv = Arc::clone(&seen_cmds);
@@ -4495,29 +4494,21 @@ mod tests {
                     write_json_response(
                         &mut stream,
                         "200 OK",
-                        r#"{"session":{"session_id":"sess-1","title":"Current Title","cwd":"/tmp/proj","root_conversation_id":"1"},"conversations":[],"tasks":[]}"#,
+                        r#"{"session":{"session_id":"sess-1","title":"First Title","cwd":"/tmp/proj","root_conversation_id":"1"},"conversations":[],"tasks":[]}"#,
                     );
                 } else if head.starts_with("POST /api/v1/sessions/sess-1/commands ") {
                     rename_calls += 1;
                     let val: Value = serde_json::from_str(&body).unwrap();
-                    let req_id = val["request_id"].as_str().unwrap().to_string();
+                    let resp = json!({
+                        "version": 1,
+                        "request_id": val["request_id"],
+                        "seq": 15 + rename_calls,
+                        "status": "done",
+                        "title": val["args"]["title"]
+                    });
                     seen_srv.lock().unwrap().push(val);
-                    if rename_calls == 1 {
-                        let resp = json!({
-                            "version": 1,
-                            "request_id": req_id,
-                            "seq": 16,
-                            "status": "done",
-                            "title": "Updated Title"
-                        })
-                        .to_string();
-                        write_json_response(&mut stream, "200 OK", &resp);
-                    } else {
-                        write_json_response(
-                            &mut stream,
-                            "409 Conflict",
-                            r#"{"error":"expected_seq mismatch"}"#,
-                        );
+                    write_json_response(&mut stream, "200 OK", &resp.to_string());
+                    if rename_calls == 2 {
                         break;
                     }
                 } else {
@@ -4528,45 +4519,27 @@ mod tests {
 
         let (mut ui, mut screen) = make_ui(client, "sess-1", "1");
 
-        // /name before snapshot sync refuses to rename without expected_seq
-        ui.command("/name Premature");
-        assert!(ui.note.contains("wait for snapshot"), "note={}", ui.note);
-        assert!(ui.job.is_none());
+        ui.command("/name First Title");
+        wait_job_complete(&mut ui, &mut screen);
+        assert_eq!(ui.note, "Renamed session to First Title · seq 16");
 
-        load_snapshot(&mut ui, 15, vec![user_entry("10", "hi")], false);
-
-        // /name with no arg reads current name from GET /sessions/:sid
         ui.command("/name");
         wait_job_complete(&mut ui, &mut screen);
-        assert_eq!(ui.note, "Session name: Current Title");
+        assert_eq!(ui.note, "Session name: First Title");
 
-        // /name <title> sends rename command with expected_seq=15
+        load_snapshot(&mut ui, 15, vec![user_entry("10", "hi")], false);
         ui.command("/name Updated Title");
         wait_job_complete(&mut ui, &mut screen);
-        assert!(
-            ui.note.contains("Renamed session to Updated Title"),
-            "note={}",
-            ui.note
-        );
-        assert!(ui.note.contains("seq 16"), "note={}", ui.note);
-
-        // Conflict on stale seq=15 is surfaced cleanly
-        ui.command("/name Conflicting Title");
-        wait_job_complete(&mut ui, &mut screen);
-        assert!(ui.note.contains("conflict"), "note={}", ui.note);
-        assert!(
-            ui.note.contains("expected_seq mismatch"),
-            "note={}",
-            ui.note
-        );
+        assert_eq!(ui.note, "Renamed session to Updated Title · seq 17");
+        assert_eq!(ui.state.seq, Some(15));
 
         handle.join().unwrap();
         let cmds = seen_cmds.lock().unwrap();
         assert_eq!(cmds.len(), 2);
         assert_eq!(cmds[0]["command"], "rename");
-        assert_eq!(cmds[0]["args"]["title"], "Updated Title");
-        assert_eq!(cmds[0]["args"]["expected_seq"], 15);
-        assert_eq!(cmds[1]["args"]["expected_seq"], 15);
+        assert_eq!(cmds[0]["args"], json!({"title": "First Title"}));
+        assert_eq!(cmds[1]["command"], "rename");
+        assert_eq!(cmds[1]["args"], json!({"title": "Updated Title"}));
     }
 
     #[test]
