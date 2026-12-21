@@ -91,7 +91,7 @@ defmodule H.ProviderModelDiscoveryTest do
     assert {:ok, %LLMDB.Model{name: "Astra local"} = codex} =
              Catalog.resolve_model(id, ctx.config)
 
-    assert ReqLLM.Providers.OpenAICodex.ResponsesLite.enabled?(codex)
+    assert Elixir.ReqLLM.Providers.OpenAICodex.ResponsesLite.enabled?(codex)
 
     assert %{price_per_million_tokens: %{input: 2.5}} =
              Enum.find(ReqLLM.list_models(ctx.config), &(&1.id == "openai:gpt-6.99-example"))

@@ -936,6 +936,7 @@ defmodule H.Provider.ReqLLMTest do
                :name,
                :price_per_million_tokens,
                :provider,
+               :supports_images,
                :supports_reasoning,
                :supports_tools
              ]

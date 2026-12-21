@@ -115,7 +115,7 @@ defmodule H.Provider.ModelDiscovery do
 
     cached =
       Enum.reduce(results, state.cached, fn
-        {provider, {:ok, rows}}, acc when rows != [] ->
+        {provider, {:ok, rows}}, acc when map_size(rows) > 0 ->
           if provider in enabled, do: Map.put(acc, provider, rows), else: acc
 
         _, acc ->
@@ -297,7 +297,7 @@ defmodule H.Provider.ModelDiscovery do
 
   defp valid_name?(name) do
     byte_size(name) <= 160 and String.valid?(name) and
-      not Regex.match?(~r/[\x00-\x1f\x7f]/u, name) and
+      not Regex.match?(~r/[\p{Cc}\p{Cf}]/u, name) and
       name == H.Credentials.sanitize(name)
   end
 end
