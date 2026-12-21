@@ -619,6 +619,55 @@ defmodule H.ContextTest do
              )
     end
 
+    test "carries per-call cwd guidance into provider tool schemas without requiring it" do
+      alias H.Session.Server.State
+      alias H.Tools.{Bash, Edit, Read, Write}
+
+      specs = [Bash, Edit, Read, Write] |> State.resolve_tools() |> State.build_tool_specs()
+      request = Context.build_request([], %{}, specs, cwd: "/repo")
+      {_context, tools} = Context.to_req_llm(request)
+      assert Enum.map(tools, & &1.name) == ~w(bash edit read write)
+
+      for tool <- tools do
+        openai = ReqLLM.Tool.to_schema(tool, :openai)
+        anthropic = ReqLLM.Tool.to_schema(tool, :anthropic)
+        google = ReqLLM.Tool.to_schema(tool, :google)
+
+        for schema <- [
+              openai["function"]["parameters"],
+              anthropic["input_schema"],
+              google["parametersJsonSchema"] || google["parameters"]
+            ] do
+          refute "cwd" in schema["required"]
+          assert %{"type" => "string", "description" => guidance} = schema["properties"]["cwd"]
+          assert guidance =~ "independent subproject or Git worktree"
+          assert guidance =~ "on each call"
+          assert guidance =~ "Use a shared root"
+        end
+
+        case tool.name do
+          "bash" ->
+            assert tool.description =~ "before the command starts"
+            assert tool.description =~ "git -C"
+
+            assert get_in(openai, [
+                     "function",
+                     "parameters",
+                     "properties",
+                     "command",
+                     "description"
+                   ]) =~
+                     "cwd `/repo/apps/api`"
+
+          name when name in ["write", "edit"] ->
+            assert tool.description =~ "the file path does not choose the lease"
+
+          "read" ->
+            refute tool.description =~ "lease"
+        end
+      end
+    end
+
     test "converts request map to ReqLLM.Context and non-executing ReqLLM.Tool structs" do
       agent = %{
         model: "anthropic:claude-sonnet-4-5",

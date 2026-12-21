@@ -10,7 +10,7 @@ defmodule H.Tools.Write do
 
   @impl true
   def description do
-    "Write content to a file, creating parent directories if needed and overwriting atomically."
+    "Write content to a file, creating parent directories if needed and overwriting atomically. Set cwd to the independent subproject or worktree root to select its workspace lease; the file path does not choose the lease."
   end
 
   @impl true
@@ -19,7 +19,10 @@ defmodule H.Tools.Write do
       "type" => "object",
       "properties" => %{
         "cwd" => H.Tool.cwd_schema(),
-        "path" => %{"type" => "string", "description" => "Path to the file to write"},
+        "path" => %{
+          "type" => "string",
+          "description" => "File to write; relative paths are resolved from cwd."
+        },
         "content" => %{"type" => "string", "description" => "Content to write to the file"}
       },
       "required" => ["path", "content"],

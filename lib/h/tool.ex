@@ -38,7 +38,7 @@ defmodule H.Tool do
       "type" => "string",
       "pattern" => "^/",
       "description" =>
-        "Existing absolute directory in this environment (e.g. a Git worktree). Applies only to this call; defaults to the session workspace."
+        "Existing absolute directory in this environment. When working entirely in an independent subproject or Git worktree, pass its root here on each call. Use a shared root for work that touches shared files or spans projects; do not pick a different directory to bypass a wait on overlapping work. Omit only when the session workspace is the intended directory. This does not change the default for later calls."
     }
   end
 

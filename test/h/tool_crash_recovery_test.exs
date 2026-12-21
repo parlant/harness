@@ -455,14 +455,14 @@ defmodule H.ToolCrashRecoveryTest do
   end
 
   describe "working directory routing" do
-    test "per-call overrides bypass a busy origin and leave defaults unchanged in the same and later tool rounds" do
+    test "subproject cwd bypasses an unrelated root lease, but shell cd does not change the default" do
       %{opts: opts, cwd: cwd, fake: fake} = start_env([])
-      worktree = Path.join(Path.dirname(cwd), "worktree")
-      File.mkdir!(worktree)
+      subproject = Path.join(cwd, "apps/api")
+      File.mkdir_p!(subproject)
       {:ok, canonical_origin} = ExecutionEnv.canonical_path(ExecutionEnv.Host.new(cwd), cwd)
 
-      {:ok, canonical_worktree} =
-        ExecutionEnv.canonical_path(ExecutionEnv.Host.new(cwd), worktree)
+      {:ok, canonical_subproject} =
+        ExecutionEnv.canonical_path(ExecutionEnv.Host.new(cwd), subproject)
 
       sid = "cwd-routing"
       lease = opts[:workspace_lease]
@@ -472,17 +472,18 @@ defmodule H.ToolCrashRecoveryTest do
       Fake.push_step(
         fake,
         calls([
-          {"bash", %{"command" => "printf once > once.txt", "cwd" => worktree}},
+          {"bash", %{"command" => "printf once > once.txt", "cwd" => subproject}},
           {"read", %{"path" => "once.txt"}},
-          {"write", %{"path" => "note.txt", "content" => "before", "cwd" => worktree}},
+          {"write", %{"path" => "note.txt", "content" => "before", "cwd" => subproject}},
           {"edit",
            %{
              "path" => "note.txt",
-             "cwd" => worktree,
+             "cwd" => subproject,
              "edits" => [%{"old_text" => "before", "new_text" => "after"}]
            }},
-          {"read", %{"path" => "note.txt", "cwd" => worktree}},
-          {"bash", %{"command" => "printf wrong > wrong", "cwd" => Path.join(worktree, "absent")}}
+          {"read", %{"path" => "note.txt", "cwd" => subproject}},
+          {"bash",
+           %{"command" => "printf wrong > wrong", "cwd" => Path.join(subproject, "absent")}}
         ])
       )
 
@@ -493,7 +494,10 @@ defmodule H.ToolCrashRecoveryTest do
            assert hd(hd(req.messages).content).text =~ "Session workspace: #{inspect(cwd)}"
            true
          end,
-         calls("next-round", [{"write", %{"path" => "next-round", "content" => "back home"}}])}
+         calls("next-round", [
+           {"bash", %{"command" => "cd apps/api && printf queued > queued.txt"}},
+           {"write", %{"path" => "next-round", "content" => "back home"}}
+         ])}
       )
 
       Fake.push_step(fake, {:reply, [], %{content: [%{type: "text", text: "done"}]}})
@@ -503,7 +507,7 @@ defmodule H.ToolCrashRecoveryTest do
       {:ok, _} =
         Daemon.execute_command(
           sid,
-          cmd("start", "submit", "1", %{"type" => "input", "content" => "Use worktree"}),
+          cmd("start", "submit", "1", %{"type" => "input", "content" => "Work in apps/api"}),
           opts
         )
 
@@ -515,30 +519,35 @@ defmodule H.ToolCrashRecoveryTest do
 
       for result <- [once, write, edit, read] do
         assert result.data["is_error"] == false
-        assert result.data["details"]["cwd"] == canonical_worktree
+        assert result.data["details"]["cwd"] == canonical_subproject
       end
 
       assert read.data["content"] == [%{"type" => "text", "text" => "1: after"}]
       assert no_override.data["details"]["cwd"] == canonical_origin
       assert no_override.data["diagnostic"] == "not_found"
       assert invalid.data["diagnostic"] == "invalid_cwd"
-      assert File.read!(Path.join(worktree, "once.txt")) == "once"
-      assert File.ls!(cwd) == []
+      assert File.read!(Path.join(subproject, "once.txt")) == "once"
 
-      {:ok, {:snapshot, _, bin}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+      wait =
+        wait_until(fn ->
+          {:ok, {:snapshot, _, bin}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+          get_in(JSON.decode!(bin), ["docs", "live", "workspace_wait"])
+        end)
 
-      assert get_in(JSON.decode!(bin), ["docs", "live", "workspace_wait", "cwd"]) ==
-               canonical_origin
+      assert %{"cwd" => ^canonical_origin, "holder_session_id" => "origin-owner"} = wait
+      refute File.exists?(Path.join(subproject, "queued.txt"))
+      refute File.exists?(Path.join(cwd, "next-round"))
 
       assert :ok = WorkspaceLease.release(lease, origin_key, {"origin-owner", 1})
 
       wait_until(fn ->
         {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
-        length(items) == 11
+        length(items) == 12
       end)
 
+      assert File.read!(Path.join(subproject, "queued.txt")) == "queued"
       assert File.read!(Path.join(cwd, "next-round")) == "back home"
-      refute File.exists?(Path.join(worktree, "next-round"))
+      refute File.exists?(Path.join(subproject, "next-round"))
       assert {:ok, %{session: %{cwd: ^cwd}}} = Daemon.get_session_detail(sid, opts)
       [{server, _}] = Registry.lookup(opts[:registry], {:session, sid})
       assert {:ok, %{session_meta: %{cwd: ^cwd}}} = H.Session.Server.get_detail(server)

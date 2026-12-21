@@ -12,6 +12,7 @@ Discovery covers OpenAI API, Anthropic, Gemini Developer API, OpenRouter, and Co
 
 - Inbox shows individual branches, and opening a session without a branch specified resumes the latest branch by committed activity. Existing branch links and already-open conversations stay on their selected branch. Older stores are indexed in the background without rewriting conversation history.
 - `/name` updates the shared session title from any branch, in the web and terminal clients.
+- Coding tool specs now prompt agents to pass the root of an independent subproject or worktree as `cwd` on each call, so that work does not unnecessarily wait on the session root. The lease rules are unchanged; overlapping work should still use the same root.
 - The web client keeps the copy control visible while scrolling through a long code block and anchors path suggestions to their input.
 
 ## Dependency updates

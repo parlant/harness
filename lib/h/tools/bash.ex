@@ -29,7 +29,7 @@ defmodule H.Tools.Bash do
 
   @impl true
   def description do
-    "Execute a shell command with bounded output and process-group cleanup. Use cwd to run in another Git worktree and take its workspace lease; shell cd does not change the lease. Output is sanitized by default (stripping ANSI colors, escape sequences, and progress-bar redraws); pass sanitize: false for raw output."
+    "Run a shell command. Set cwd to the root of the independent subproject or Git worktree you are working in, rather than prefixing the command with cd. H uses cwd to choose the workspace lease before the command starts; cd, git -C, and absolute paths do not change that lease. Output is bounded and sanitized by default; pass sanitize: false for raw output."
   end
 
   @impl true
@@ -41,7 +41,8 @@ defmodule H.Tools.Bash do
         "command" => %{
           "type" => "string",
           "minLength" => 1,
-          "description" => "Shell command to execute"
+          "description" =>
+            "Shell command to execute from cwd. For example, use command `mix test` with cwd `/repo/apps/api`, not `cd apps/api && mix test` from `/repo`."
         },
         "timeout_ms" => %{
           "type" => "integer",

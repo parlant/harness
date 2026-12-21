@@ -13,7 +13,7 @@ defmodule H.Tools.Edit do
 
   @impl true
   def description do
-    "Apply one or more exact, unique, non-overlapping text replacements to a file. All old_text strings are matched against the original file."
+    "Apply exact, unique, non-overlapping text replacements matched against the original file. Set cwd to the independent subproject or worktree root to select its workspace lease; the file path does not choose the lease."
   end
 
   @impl true
@@ -22,7 +22,10 @@ defmodule H.Tools.Edit do
       "type" => "object",
       "properties" => %{
         "cwd" => H.Tool.cwd_schema(),
-        "path" => %{"type" => "string", "description" => "Path to the file to edit"},
+        "path" => %{
+          "type" => "string",
+          "description" => "File to edit; relative paths are resolved from cwd."
+        },
         "edits" => %{
           "type" => "array",
           "minItems" => 1,

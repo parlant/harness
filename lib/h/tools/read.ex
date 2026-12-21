@@ -30,7 +30,10 @@ defmodule H.Tools.Read do
       "type" => "object",
       "properties" => %{
         "cwd" => H.Tool.cwd_schema(),
-        "path" => %{"type" => "string", "description" => "Path to the file to read"},
+        "path" => %{
+          "type" => "string",
+          "description" => "File to read; relative paths are resolved from cwd."
+        },
         "offset" => %{
           "type" => "integer",
           "minimum" => 1,
