@@ -157,15 +157,17 @@ defmodule HWeb.InboxLive do
         else: "host"
       )
 
+    models = Backend.list_models()
+
     draft =
       env_id
-      |> AgentSettings.new_session_draft(cwd, socket.assigns.harnesses, socket.assigns.models)
+      |> AgentSettings.new_session_draft(cwd, socket.assigns.harnesses, models)
       |> Map.put(:agents, AgentSettings.load_agents(env_id, cwd))
       |> Map.put(:codex_credits, AgentSettings.load_codex_credits())
 
     {:noreply,
      socket
-     |> assign(:new_session, draft)
+     |> assign(new_session: draft, models: models)
      |> push_event("open_panel", %{id: "inbox-new-session"})}
   end
 

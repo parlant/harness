@@ -40,6 +40,7 @@ defmodule H.Daemon.CLI do
              result when result in [:ok, :disabled] <- web(:configure, addresses),
              {:ok, opts, _} <- H.Extensions.load(ext_opts),
              {:ok, opts} <- H.Provider.Compatible.load(opts),
+             :ok <- H.Provider.ModelDiscovery.check_config(dir),
              {:ok, _, _} <- H.Accounts.boot(opts) do
           IO.puts("H startup configuration OK (no services started)")
         else

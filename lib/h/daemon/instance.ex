@@ -82,6 +82,21 @@ defmodule H.Daemon.Runtime do
       |> Keyword.put(:extensions_sup, extensions_sup)
       |> Keyword.put(:observers_server, observers_server)
 
+    {opts, model_services} =
+      if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
+        opts = Keyword.put(opts, :model_discovery, H.Provider.ModelDiscovery)
+
+        child =
+          {H.Provider.ModelDiscovery,
+           data_dir: opts[:data_dir],
+           auto: Keyword.get(opts, :discover_models, opts[:api_socket] == true),
+           provider_config: H.Daemon.provider_config(opts)}
+
+        {opts, [child]}
+      else
+        {opts, []}
+      end
+
     router = [
       auth_server: opts[:auth_server],
       auth_table: opts[:auth_table],
@@ -146,19 +161,6 @@ defmodule H.Daemon.Runtime do
       type: :supervisor
     }
 
-    if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
-      _ =
-        spawn(fn ->
-          try do
-            LLMDB.models(:openai)
-          rescue
-            _ -> :ok
-          catch
-            _, _ -> :ok
-          end
-        end)
-    end
-
     Supervisor.init(
       account_services ++
         [
@@ -177,7 +179,7 @@ defmodule H.Daemon.Runtime do
             id: :daemon_manifest,
             start: {__MODULE__, :publish_manifest, [opts, socket]}
           }
-        ],
+        ] ++ model_services,
       strategy: :rest_for_one
     )
   end

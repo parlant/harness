@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "refresh": true,
+  "disabled_providers": [],
+  "models": {
+    "openai_codex": {
+      "gpt-6.3-astra": {
+        "name": "GPT-6.3 Astra",
+        "context": 272000,
+        "responses_lite": true
+      }
+    }
+  }
+}

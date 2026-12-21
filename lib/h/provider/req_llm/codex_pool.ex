@@ -108,8 +108,8 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
   # Internal pool & managed dispatch mechanics
 
-  defp managed_codex?(%{accounts_mode: :managed}, model),
-    do: match?({:ok, %LLMDB.Model{provider: :openai_codex}}, Catalog.resolve_model(model))
+  defp managed_codex?(%{accounts_mode: :managed} = config, model),
+    do: match?({:ok, %LLMDB.Model{provider: :openai_codex}}, Catalog.resolve_model(model, config))
 
   defp managed_codex?(_, _), do: false
 

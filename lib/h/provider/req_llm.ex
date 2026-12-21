@@ -49,7 +49,7 @@ defmodule H.Provider.ReqLLM do
   end
 
   defp stream_stock(config, request, model_spec, emit) do
-    case Catalog.resolve_model(model_spec) do
+    case Catalog.resolve_model(model_spec, config) do
       {:ok, %LLMDB.Model{provider: :openai_codex} = model}
       when config.accounts_mode == :managed ->
         CodexPool.stream_turn(config, request, model, emit, %{

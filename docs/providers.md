@@ -7,6 +7,46 @@ available for manual setups. For Phoenix this is
 `${H_DATA_DIR:-$HOME/.local/share/h}`; for `H.serve()` it is the `data_dir`
 option or `~/.local/share/h`. Both clients use the same model catalog.
 
+## Model discovery and local overrides
+
+The standalone daemon starts with the packaged LLMDB snapshot and H's curated
+fallback. In the background it checks the configured OpenAI API, Anthropic,
+Google Gemini Developer API, OpenRouter, and OpenAI Codex model listings at boot
+and every 30 minutes. OpenRouter and Codex are public metadata requests with no
+credentials sent. H only uses configured provider credentials for the matching
+first-party endpoints. These requests list models; they do not call inference.
+
+H adds compatible text models on transports it already supports; a listing is
+not a guarantee of tool support, account access, pricing, or a new API protocol.
+The packaged models remain available if a request fails. H keeps the last
+successful provider listing in `provider-model-cache.json` in the daemon's data
+directory, so offline startup doesn't need a provider request. Opening a model
+picker again reads the current daemon catalogue. Discovery does not change any
+session's selected model or the daemon's default. No H.app update is needed
+when a listing adds a model compatible with an existing H adapter.
+
+For local settings, copy the [example](../examples/providers/models.json) to
+`<data_dir>/models.json` (normally `~/.local/share/h/models.json`). Use a regular
+file that is not group- or world-writable. H checks for changes every minute;
+use `h-daemon --check-config` to validate it. Invalid edits retain the last
+settings that loaded successfully. The file supports:
+
+- `"refresh": false` to disable discovery and hide cached models (the bundled
+  fallback and local models stay available).
+- `"disabled_providers": ["openrouter"]` to do that for specific providers.
+- `"models"`: stock provider IDs mapped to objects keyed by exact model ID.
+  Add a supported model or override individual fields. Fields are `name`,
+  `context`, `output`, boolean `tools`, `reasoning` or `images`, and optional
+  `input_price`, `output_price`, `cache_read_price`, `cache_write_price` in
+  USD per million tokens. For Codex, `responses_lite` selects its Lite request
+  format. Set only metadata you have verified; do not put credentials here.
+
+A model override cannot set a host, credentials, or an arbitrary request
+format. For a different endpoint, use a named Chat Completions provider below.
+Vertex, DeepSeek and named providers are not queried automatically; their local
+configuration or bundled catalogue still works. Embedded hosts can disable
+background discovery with `discover_models: false`.
+
 ## API keys for a background daemon
 
 A LaunchAgent does not inherit exports from your interactive shell. H does not
@@ -177,11 +217,11 @@ Codex uses ChatGPT OAuth, not `OPENAI_API_KEY` or the OpenAI API credit
 balance. Use managed device login on a local daemon, or provision a current
 access token manually.
 
-H lists `openai_codex:gpt-6.2-sol` and `openai_codex:gpt-6.2-astra` in the
-model picker. These use the Codex Responses Lite protocol and the default
-Codex context windows (500,000 and 272,000 tokens, respectively), not the
-limits of the `openai:` API models. The entries are bundled locally until
-upstream provides the Codex-specific metadata. Listing a model does not
+The offline picker includes `openai_codex:gpt-6.2-sol`,
+`openai_codex:gpt-6.2-astra` and `openai_codex:gpt-6.3-astra`. They use Codex
+Responses Lite and the Codex default context windows (500,000, 272,000, and
+272,000 tokens), not the limits of the `openai:` API models. The public Codex
+model listing can add newer models without changing the app. It does not
 verify access for a specific ChatGPT account or workspace.
 
 ### Managed device login

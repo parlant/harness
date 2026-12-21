@@ -197,19 +197,21 @@ defmodule HWeb.WorkspaceLive do
     env_id = params["env_id"] || socket.assigns.env_id
 
     if is_binary(cwd) and cwd != "" do
+      models = Backend.list_models()
+
       draft =
         env_id
         |> HWeb.AgentSettings.new_session_draft(
           cwd,
           socket.assigns.harnesses,
-          socket.assigns.models
+          models
         )
         |> Map.put(:agents, HWeb.AgentSettings.load_agents(env_id, cwd))
         |> Map.put(:codex_credits, HWeb.AgentSettings.load_codex_credits())
 
       {:noreply,
        socket
-       |> assign(:new_session, draft)
+       |> assign(new_session: draft, models: models)
        |> push_event("open_panel", %{id: "workspace-new-session"})}
     else
       {:noreply, socket}

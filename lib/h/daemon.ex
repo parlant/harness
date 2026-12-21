@@ -1619,14 +1619,15 @@ defmodule H.Daemon do
 
   # Session supervision lookup / startup
 
-  defp provider_config(opts) do
+  @doc false
+  def provider_config(opts) do
     config = Keyword.get(opts, :provider_config, %{})
 
     if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
       data_dir = Keyword.get(opts, :data_dir) || Application.get_env(:harness, :data_dir)
 
       opts
-      |> Keyword.take([:accounts, :codex_account_policy, :compatible_providers])
+      |> Keyword.take([:accounts, :codex_account_policy, :compatible_providers, :model_discovery])
       |> Map.new()
       |> then(&Map.merge(config, &1))
       |> Map.put(:data_dir, data_dir)

@@ -5,7 +5,7 @@ defmodule H.Provider.ReqLLM.Catalog do
   """
 
   alias H.Credentials
-  alias H.Provider.{CodexModels, Compatible, GeminiModels, Settings}
+  alias H.Provider.{CodexModels, Compatible, GeminiModels, ModelDiscovery, Settings}
 
   @default_providers [:openai, :openai_codex, :anthropic, :google_vertex, :google, :deepseek]
   @stock_providers @default_providers ++ [:openrouter, :ollama]
@@ -17,7 +17,8 @@ defmodule H.Provider.ReqLLM.Catalog do
       "gpt-5.3-codex",
       "gpt-5.4-pro",
       "gpt-6.2-sol",
-      "gpt-6.2-astra"
+      "gpt-6.2-astra",
+      "gpt-6.3-astra"
     ],
     anthropic: [
       "claude-sonnet-5-5",
@@ -56,7 +57,8 @@ defmodule H.Provider.ReqLLM.Catalog do
   overrides. Codex entries may include a sanitized availability annotation.
   """
   def list_all_stock_models(config) when is_map(config) do
-    models = Enum.flat_map(@stock_providers, &curated_models_for_provider/1)
+    overlay = ModelDiscovery.snapshot(config[:model_discovery])
+    models = Enum.flat_map(@stock_providers, &models_for_provider(&1, overlay))
 
     models =
       case codex_unavailable_reason(config, Settings.read(config)) do
@@ -75,7 +77,11 @@ defmodule H.Provider.ReqLLM.Catalog do
         |> Enum.sort_by(& &1.id)
 
       nil ->
-        fetch_curated_models(config, Settings.read(config))
+        fetch_stock_models(
+          config,
+          Settings.read(config),
+          ModelDiscovery.snapshot(config[:model_discovery])
+        )
     end
   end
 
@@ -88,7 +94,7 @@ defmodule H.Provider.ReqLLM.Catalog do
         model
 
       _ ->
-        case Enum.find(stock_models(config), fn model ->
+        case Enum.find(default_candidates(config, settings), fn model ->
                (is_list(config[:models]) or model.id != "openrouter:openrouter/auto") and
                  not Map.has_key?(model, :unavailable_reason)
              end) do
@@ -98,6 +104,12 @@ defmodule H.Provider.ReqLLM.Catalog do
     end
   end
 
+  # Discovery is additive; background refresh must not select a new default.
+  defp default_candidates(%{models: models} = config, _settings) when is_list(models),
+    do: stock_models(config)
+
+  defp default_candidates(config, settings), do: fetch_stock_models(config, settings, {%{}, %{}})
+
   def context_window(model_spec, config \\ %{}) do
     model =
       case Compatible.provider_for_model(config[:compatible_providers] || %{}, model_spec) do
@@ -105,7 +117,7 @@ defmodule H.Provider.ReqLLM.Catalog do
           provider.models[id]
 
         nil ->
-          case resolve_model(model_spec) do
+          case resolve_model(model_spec, config) do
             {:ok, model} -> model
             _ -> nil
           end
@@ -114,35 +126,167 @@ defmodule H.Provider.ReqLLM.Catalog do
     get_nested(model, [:limits, :context])
   end
 
-  def resolve_model(nil), do: {:error, {:invalid_model, "model is required"}}
+  def resolve_model(model_spec, config \\ %{}) do
+    case overlay_model(model_spec, ModelDiscovery.snapshot(config[:model_discovery])) do
+      %LLMDB.Model{} = model -> ReqLLM.model(model)
+      nil -> resolve_bundled_model(model_spec)
+    end
+  end
 
-  def resolve_model("openrouter:openrouter/auto"), do: ReqLLM.model(openrouter_auto())
+  defp resolve_bundled_model(nil), do: {:error, {:invalid_model, "model is required"}}
 
-  def resolve_model("google:" <> id) do
+  defp resolve_bundled_model("openrouter:openrouter/auto"), do: ReqLLM.model(openrouter_auto())
+
+  defp resolve_bundled_model("google:" <> id) do
     case google_model(id) do
       %LLMDB.Model{} = model -> ReqLLM.model(model)
       nil -> ReqLLM.model(%{provider: :google, id: id})
     end
   end
 
-  def resolve_model("google_vertex:" <> id) do
+  defp resolve_bundled_model("google_vertex:" <> id) do
     case vertex_model(id) do
       %LLMDB.Model{} = model -> ReqLLM.model(model)
       nil -> ReqLLM.model(%{provider: :google_vertex, id: id})
     end
   end
 
-  def resolve_model("google-vertex:" <> id), do: resolve_model("google_vertex:" <> id)
-  def resolve_model("openai-codex:" <> id), do: resolve_model("openai_codex:" <> id)
+  defp resolve_bundled_model("google-vertex:" <> id),
+    do: resolve_bundled_model("google_vertex:" <> id)
 
-  def resolve_model("openai_codex:" <> id) do
+  defp resolve_bundled_model("openai-codex:" <> id),
+    do: resolve_bundled_model("openai_codex:" <> id)
+
+  defp resolve_bundled_model("openai_codex:" <> id) do
     case Enum.find(CodexModels.list(), &(&1.id == id)) do
       %LLMDB.Model{} = model -> ReqLLM.model(model)
       nil -> ReqLLM.model("openai_codex:" <> id)
     end
   end
 
-  def resolve_model(model_spec), do: ReqLLM.model(model_spec)
+  defp resolve_bundled_model(model_spec), do: ReqLLM.model(model_spec)
+
+  defp overlay_model(spec, {cached, overrides}) when is_binary(spec) do
+    with [provider_name, id] <- String.split(spec, ":", parts: 2),
+         provider when not is_nil(provider) <- normalize_provider_name(provider_name),
+         %{} = row <- overlay_row(provider, id, cached, overrides) do
+      build_overlay_model(provider, id, row)
+    else
+      _ -> nil
+    end
+  end
+
+  defp overlay_model(_, _), do: nil
+
+  defp overlay_row(provider, id, cached, overrides) do
+    remote = get_in(cached, [provider, id])
+    local = get_in(overrides, [provider, id])
+    if remote || local, do: Map.merge(remote || %{}, local || %{})
+  end
+
+  defp build_overlay_model(provider, id, row) do
+    bundled =
+      case provider do
+        :openai_codex -> Enum.find(CodexModels.list(), &(&1.id == id))
+        :openrouter when id == "openrouter/auto" -> openrouter_auto()
+        :google -> google_model(id)
+        :google_vertex -> vertex_model(id)
+        _ -> lookup_llmdb_model(provider, id)
+      end
+
+    base =
+      bundled ||
+        %LLMDB.Model{
+          provider: provider,
+          id: id,
+          name: id,
+          extra: if(provider == :openai, do: %{wire: %{protocol: "openai_responses"}}),
+          capabilities: %{
+            chat: true,
+            streaming: %{text: true, tool_calls: true},
+            tools: %{enabled: true}
+          }
+        }
+
+    limits =
+      Enum.reduce([context: "context", output: "output"], base.limits || %{}, fn {key, field},
+                                                                                 acc ->
+        if Map.has_key?(row, field), do: Map.put(acc, key, row[field]), else: acc
+      end)
+
+    caps =
+      Enum.reduce([tools: "tools", reasoning: "reasoning"], base.capabilities || %{}, fn {key,
+                                                                                          field},
+                                                                                         acc ->
+        if Map.has_key?(row, field) do
+          Map.update(acc, key, %{enabled: row[field]}, &Map.put(&1, :enabled, row[field]))
+        else
+          acc
+        end
+      end)
+
+    extra =
+      if Map.has_key?(row, "responses_lite") do
+        meta = base.extra || %{}
+        codex = get_nested(meta, [:openai_codex]) || %{}
+        Map.put(meta, :openai_codex, Map.put(codex, :use_responses_lite, row["responses_lite"]))
+      else
+        base.extra
+      end
+
+    cost =
+      Enum.reduce(
+        [
+          input: "input_price",
+          output: "output_price",
+          cache_read: "cache_read_price",
+          cache_write: "cache_write_price"
+        ],
+        base.cost || %{},
+        fn {key, field}, acc ->
+          if Map.has_key?(row, field), do: Map.put(acc, key, row[field]), else: acc
+        end
+      )
+
+    modalities =
+      if Map.has_key?(row, "images") do
+        Map.put(
+          base.modalities || %{output: [:text]},
+          :input,
+          if(row["images"], do: [:text, :image], else: [:text])
+        )
+      else
+        base.modalities
+      end
+
+    %{
+      base
+      | name: row["name"] || base.name,
+        limits: limits,
+        capabilities: caps,
+        extra: extra,
+        cost: cost,
+        modalities: modalities
+    }
+  end
+
+  defp models_for_provider(provider, {cached, overrides}) do
+    ids = Enum.uniq(Map.keys(cached[provider] || %{}) ++ Map.keys(overrides[provider] || %{}))
+
+    discovered =
+      Map.new(ids, fn id ->
+        model = build_overlay_model(provider, id, overlay_row(provider, id, cached, overrides))
+        {"#{provider}:#{id}", project_model(model)}
+      end)
+
+    bundled = curated_models_for_provider(provider)
+
+    Enum.map(bundled, &Map.get(discovered, &1.id, &1)) ++
+      (discovered
+       |> Map.drop(Enum.map(bundled, & &1.id))
+       |> Map.values()
+       |> Enum.sort_by(& &1.id))
+  end
 
   def get_nested(nil, _keys), do: nil
   def get_nested(val, []), do: val
@@ -208,11 +352,11 @@ defmodule H.Provider.ReqLLM.Catalog do
     end
   end
 
-  defp fetch_curated_models(config, settings) do
+  defp fetch_stock_models(config, settings, overlay) do
     models =
       config
       |> resolve_target_providers(settings)
-      |> Enum.flat_map(&curated_models_for_provider/1)
+      |> Enum.flat_map(&models_for_provider(&1, overlay))
 
     if Enum.any?(models, &(&1.provider == "openai_codex")) do
       case codex_unavailable_reason(config, settings) do
@@ -444,6 +588,7 @@ defmodule H.Provider.ReqLLM.Catalog do
       context_window: get_nested(model.limits, [:context]),
       max_output_tokens: get_nested(model.limits, [:output]),
       supports_tools: get_nested(model.capabilities, [:tools, :enabled]) == true,
+      supports_images: :image in (get_nested(model.modalities, [:input]) || []),
       supports_reasoning: get_nested(model.capabilities, [:reasoning, :enabled]) == true
     }
 

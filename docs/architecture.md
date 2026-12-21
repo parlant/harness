@@ -61,10 +61,13 @@ compaction commit a one-dispatch, no-auto-resume policy for these routes.
 The owner web editor stages catalog writes through the account service under
 that same lock. An edit does not mutate the booted registry or change which
 endpoint can receive an existing provider's key. The separate read-only
-stock model catalog enumerates curated entries across explicit stock providers,
-independently of the session picker and named provider registry. It can annotate
-Codex availability without making a provider request; clients must distinguish
-an empty catalog from an unavailable backend.
+stock model catalog combines curated entries with model metadata from supported
+provider listings and the owner's `models.json` overrides. A daemon-owned
+worker refreshes independently of session work; the model picker and inference
+adapter read an in-memory projection with a last-good disk cache. Refreshes do
+not resolve a session, call inference, or switch a default. Only validated
+metadata can enter the cache; endpoints, credentials and supported transports
+remain adapter-owned. The named provider registry is still separate.
 
 For OpenRouter streams, recognized `reasoning_details` wire objects are retained
 in order in the assistant entry and replayed to OpenRouter with subsequent tool

@@ -793,7 +793,12 @@ defmodule HWeb.SessionLive do
 
     {:noreply,
      socket
-     |> assign(agent_settings_tab: "agent", agents_file: agents, codex_credits: codex_credits)
+     |> assign(
+       agent_settings_tab: "agent",
+       agents_file: agents,
+       codex_credits: codex_credits,
+       model_groups: Backend.list_models() |> Enum.group_by(& &1.provider)
+     )
      |> push_event("open_panel", %{id: "agent-options"})}
   end
 
@@ -2258,6 +2263,7 @@ defmodule HWeb.SessionLive do
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
+     |> assign(:model_groups, Backend.list_models() |> Enum.group_by(& &1.provider))
      |> clear_composer_and_draft()
      |> push_event("open_panel", %{id: "agent-options"})}
   end

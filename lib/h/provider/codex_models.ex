@@ -6,6 +6,7 @@ defmodule H.Provider.CodexModels do
     {"gpt-6.1-sol", "GPT-6.1 Sol", 500_000},
     {"gpt-6.2-sol", "GPT-6.2 Sol", 500_000},
     {"gpt-6.2-astra", "GPT-6.2 Astra", 272_000},
+    {"gpt-6.3-astra", "GPT-6.3 Astra", 272_000},
     {"gpt-6-astra", "GPT-6 Astra", 272_000},
     {"gpt-6-luna", "GPT-6 Luna", 272_000},
     {"gpt-6-sol", "GPT-6 Sol", 272_000},
@@ -18,8 +19,9 @@ defmodule H.Provider.CodexModels do
 
   # LLMDB's openai entries are for the public API. Until ReqLLM supplies this
   # Codex metadata itself, opt these IDs into its Responses Lite request path.
-  # https://github.com/openai/codex/blob/ead489ac4d06b13a69909173469a17be126348a4/codex-rs/models-manager/models.json
+  # https://github.com/openai/codex/blob/219674a394f68f29af6b2a10225c5bd176c9b74c/codex-rs/models-manager/models.json
   @codex_metadata %{
+    "gpt-6.3-astra" => %{use_responses_lite: true},
     "gpt-6.2-sol" => %{use_responses_lite: true},
     "gpt-6.2-astra" => %{use_responses_lite: true}
   }
