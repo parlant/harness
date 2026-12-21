@@ -1,4 +1,4 @@
-current_version: "0.6.0"
+current_version: "0.7.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -10,6 +10,16 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-7-0-model-discovery
+    date: "2026-12-21"
+    tag: "Release v0.7.0"
+    title: "H v0.7.0 discovers new models and resumes active branches"
+    summary: "Open the model picker to find compatible models added by your providers. H caches the last successful listings for offline use. The release also adds branch-aware Inbox navigation and guides coding agents to set cwd for work in independent subprojects."
+    links:
+      - label: Download H v0.7.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.7.0"
+      - label: View hiness 0.7.0 on Hex
+        url: "https://hex.pm/packages/hiness/0.7.0"
   - id: v0-6-0-workspace-providers-analytics
     date: "2026-12-01"
     tag: "Release v0.6.0"
@@ -89,10 +99,43 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.7.0"
+    tag: "v0.7.0"
+    date: "2026-12-21"
+    status: "Current release"
+    title: "Model discovery, branch-aware Inbox, and clearer tool working directories"
+    summary: "H v0.7.0 refreshes supported provider model listings and keeps the last successful result for offline use. Set model metadata in models.json. The Inbox shows branches, and coding tool descriptions explain how to choose a working directory for an independent subproject."
+    artifacts:
+      - name: "H-v0.7.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "macOS Disk Image (H.app)"
+      - name: "H-v0.7.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Zipped macOS Application Bundle"
+      - name: "harness-v0.7.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.7.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.7.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.7.0.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Discover compatible models from OpenAI, Anthropic, Gemini Developer API, OpenRouter, and Codex. Reopen a model picker after a refresh to see additions without changing your default."
+      - "Use GPT-6.3 Astra with the OpenAI API and Codex. H bundles LLMDB 2026.12.3 for offline lookup."
+      - "Resume a session at its most recently active branch when you open it without a branch specified. Use /name from any branch to update the shared title."
+      - "Pass the root of an independent subproject or Git worktree as cwd on each tool call to select its workspace lease. Use the same lease root for overlapping work."
+      - "Copy long code blocks while scrolling and use path suggestions anchored to their input in hiweb."
+      - "Use the updated ReqLLM 1.33.0 and Mint 1.12.1 dependencies. Mint includes a TLS certificate-validation fix."
+
   - version: "0.6.0"
     tag: "v0.6.0"
     date: "2026-12-01"
-    status: "Current release"
+    status: "Previous release"
     title: "Streaming Workspace browsing, provider visibility, FilePane review, and optional hiweb analytics"
     summary: "H v0.6.0 streams local Workspace directories through Scandir 0.2.0, upgrades provider settings and OpenRouter Auto support, introduces side-by-side FilePane code review, bundles optional hiweb turn-metrics and analytics extensions, and refreshes the web UI with Lucide icons and Tailwind CSS v4 + DaisyUI v5."
     artifacts:
