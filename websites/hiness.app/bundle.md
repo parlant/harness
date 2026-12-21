@@ -28,12 +28,12 @@ specs:
 
 ## Install and verify H.app on macOS
 
-Download `H-v0.6.0-darwin-arm64.dmg` (or `H-v0.6.0-darwin-arm64.app.zip`), `SHA256SUMS`, `SHA256SUMS.sig`, and [`release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers) from [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/permalink/latest) or [GitHub Releases](https://github.com/parlant/harness/releases):
+Download `H-v0.6.0-darwin-arm64.dmg` (or `H-v0.6.0-darwin-arm64.app.zip`), `SHA256SUMS`, `SHA256SUMS.sig`, and [`release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers) from the v0.6.0 release on [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.6.0) or [GitHub](https://github.com/parlant/harness/releases/tag/v0.6.0):
 
 ```sh
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/H-v0.6.0-darwin-arm64.dmg
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/SHA256SUMS
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/SHA256SUMS.sig
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/H-v0.6.0-darwin-arm64.dmg
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/SHA256SUMS
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/SHA256SUMS.sig
 curl -fLO https://raw.githubusercontent.com/parlant/harness/main/packaging/keys/release-signers
 
 ssh-keygen -Y verify -f release-signers \

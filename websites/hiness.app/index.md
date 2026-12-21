@@ -47,7 +47,7 @@ sections:
         platform: H-v0.6.0-darwin-arm64.dmg · macOS 14.0+
         primary:
           label: Download H-v0.6.0-darwin-arm64.dmg
-          url: https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/H-v0.6.0-darwin-arm64.dmg
+          url: https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/H-v0.6.0-darwin-arm64.dmg
         steps:
           - title: Mount the disk image and copy H.app to /Applications
             body: Open H-v0.6.0-darwin-arm64.dmg in Finder and drag H.app onto the Applications folder shortcut.
@@ -58,7 +58,7 @@ sections:
             code: hi login && hi
         alt_label: Optional Terminal install, quarantine clear & signature check
         alt_command: |
-          curl -fLO https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/H-v0.6.0-darwin-arm64.dmg
+          curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/H-v0.6.0-darwin-arm64.dmg
           hdiutil attach H-v0.6.0-darwin-arm64.dmg -nobrowse -mountpoint /Volumes/H
           ditto /Volumes/H/H.app /Applications/H.app
           hdiutil detach /Volumes/H
@@ -76,7 +76,7 @@ sections:
         heading: Unpack H.app with ditto and link hi
         platform: H-v0.6.0-darwin-arm64.app.zip · Apple Silicon
         command: |
-          curl -fLO https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/H-v0.6.0-darwin-arm64.app.zip
+          curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.6.0/downloads/H-v0.6.0-darwin-arm64.app.zip
           ditto -x -k H-v0.6.0-darwin-arm64.app.zip /Applications
           xattr -dr com.apple.quarantine /Applications/H.app
           open /Applications/H.app
