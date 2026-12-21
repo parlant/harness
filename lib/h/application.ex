@@ -31,6 +31,7 @@ defmodule H.Application do
       embedded_opts = [
         data_dir: data_dir,
         api_socket: Application.get_env(:harness, :api_socket, false),
+        discover_models: Application.get_env(:harness, :discover_models, false),
         http_port: Application.get_env(:harness, :http_port),
         no_extensions: Application.get_env(:harness, :no_extensions, false)
       ]

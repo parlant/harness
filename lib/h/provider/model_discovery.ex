@@ -117,8 +117,12 @@ defmodule H.Provider.ModelDiscovery do
 
     cached =
       Enum.reduce(results, state.cached, fn
-        {provider, {:ok, rows}}, acc when map_size(rows) > 0 ->
-          if provider in enabled, do: Map.put(acc, provider, rows), else: acc
+        {provider, {:ok, rows}}, acc ->
+          cond do
+            provider not in enabled -> acc
+            map_size(rows) == 0 -> Map.delete(acc, provider)
+            true -> Map.put(acc, provider, rows)
+          end
 
         _, acc ->
           acc

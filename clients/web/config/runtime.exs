@@ -17,6 +17,7 @@ if not standalone? and config_env() != :test do
     data_dir: data_dir,
     start_daemon: true,
     api_socket: true,
+    discover_models: true,
     no_extensions: System.get_env("H_NO_EXTENSIONS") == "1"
 end
 

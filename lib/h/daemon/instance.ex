@@ -89,7 +89,7 @@ defmodule H.Daemon.Runtime do
         child =
           {H.Provider.ModelDiscovery,
            data_dir: opts[:data_dir],
-           auto: Keyword.get(opts, :discover_models, opts[:api_socket] == true),
+           auto: Keyword.get(opts, :discover_models, false),
            provider_config: H.Daemon.provider_config(opts)}
 
         {opts, [child]}

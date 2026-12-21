@@ -13,8 +13,10 @@ The standalone daemon starts with the packaged LLMDB snapshot and H's curated
 fallback. In the background it checks the configured OpenAI API, Anthropic,
 Google Gemini Developer API, OpenRouter, and OpenAI Codex model listings at boot
 and every 30 minutes. OpenRouter and Codex are public metadata requests with no
-credentials sent. H only uses configured provider credentials for the matching
-first-party endpoints. These requests list models; they do not call inference.
+credentials sent. H only uses a stock provider's active vault alias or
+its dedicated environment key for the matching first-party endpoint. It never
+sends explicit inference credentials from `provider_config`. These requests
+list models; they do not call inference.
 
 H adds compatible text models on transports it already supports; a listing is
 not a guarantee of tool support, account access, pricing, or a new API protocol.
@@ -47,8 +49,9 @@ settings that loaded successfully. The file supports:
 A model override cannot set a host, credentials, or an arbitrary request
 format. For a different endpoint, use a named Chat Completions provider below.
 Vertex, DeepSeek and named providers are not queried automatically; their local
-configuration or bundled catalogue still works. Embedded hosts can disable
-background discovery with `discover_models: false`.
+configuration or bundled catalogue still works. Embedded hosts opt into
+background discovery with `discover_models: true` or the matching `:harness`
+application setting.
 
 ## API keys for a background daemon
 

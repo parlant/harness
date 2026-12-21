@@ -59,7 +59,7 @@ defmodule H do
     * `:idle_session_timeout_ms` - unload quiet local file-backed sessions (default `300_000`; `:infinity` disables)
     * `:provider` - `H.Provider` module (default `H.Provider.ReqLLM`)
     * `:provider_config` - map forwarded to provider (default `%{}`)
-    * `:discover_models` - refresh provider model listings (defaults to the `:api_socket` setting)
+    * `:discover_models` - refresh provider model listings (default `false` for direct callers; the standalone launcher enables it)
     * `:auto_compaction` - scoped input token thresholds (see [Local HTTP and SSE protocol](https://hiness.dev/docs/protocol/))
     * `:environments` - optional map/list of `H.EnvRegistry` specs
     * `:harnesses` - optional trusted `H.Harness` registrations

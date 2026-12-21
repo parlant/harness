@@ -338,9 +338,12 @@ defmodule H.Provider.ReqLLM do
          opts,
          %LLMDB.Model{provider: :anthropic, extra: %{h_discovered: true}} = model
        ) do
-    if ReqLLM.ModelHelpers.anthropic_thinking_types(model) == [],
-      do: Keyword.delete(opts, :reasoning_effort),
-      else: opts
+    if Enum.any?(
+         ReqLLM.ModelHelpers.anthropic_thinking_types(model),
+         &(&1 in ["adaptive", "enabled"])
+       ),
+       do: opts,
+       else: Keyword.delete(opts, :reasoning_effort)
   end
 
   defp omit_unknown_anthropic_effort(opts, _model), do: opts

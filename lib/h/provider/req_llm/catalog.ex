@@ -128,7 +128,7 @@ defmodule H.Provider.ReqLLM.Catalog do
 
   def resolve_model(model_spec, config \\ %{}) do
     case overlay_model(model_spec, ModelDiscovery.snapshot(config[:model_discovery])) do
-      %LLMDB.Model{} = model -> ReqLLM.model(model)
+      %LLMDB.Model{} = model -> {:ok, model}
       nil -> resolve_bundled_model(model_spec)
     end
   end
@@ -169,8 +169,9 @@ defmodule H.Provider.ReqLLM.Catalog do
   defp overlay_model(spec, {cached, overrides}) when is_binary(spec) do
     with [provider_name, id] <- String.split(spec, ":", parts: 2),
          provider when not is_nil(provider) <- normalize_provider_name(provider_name),
-         %{} = row <- overlay_row(provider, id, cached, overrides) do
-      build_overlay_model(provider, id, row)
+         %{} = row <- overlay_row(provider, id, cached, overrides),
+         {:ok, model} <- build_overlay_model(provider, id, row) do
+      model
     else
       _ -> nil
     end
@@ -279,7 +280,10 @@ defmodule H.Provider.ReqLLM.Catalog do
         modalities: modalities
     }
 
-    if provider in [:google, :google_vertex], do: synchronous_gemini_limits(model), else: model
+    model =
+      if provider in [:google, :google_vertex], do: synchronous_gemini_limits(model), else: model
+
+    ReqLLM.model(model)
   end
 
   # Replace only an unambiguous flat USD rate. Keep conditional rates from
@@ -338,10 +342,12 @@ defmodule H.Provider.ReqLLM.Catalog do
     ids = Enum.uniq(Map.keys(cached[provider] || %{}) ++ Map.keys(overrides[provider] || %{}))
 
     discovered =
-      Map.new(ids, fn id ->
-        model = build_overlay_model(provider, id, overlay_row(provider, id, cached, overrides))
-        {"#{provider}:#{id}", project_model(model)}
-      end)
+      for id <- ids,
+          {:ok, model} <- [
+            build_overlay_model(provider, id, overlay_row(provider, id, cached, overrides))
+          ],
+          into: %{},
+          do: {"#{provider}:#{id}", project_model(model)}
 
     bundled = curated_models_for_provider(provider)
 
@@ -631,9 +637,9 @@ defmodule H.Provider.ReqLLM.Catalog do
   end
 
   defp lookup_llmdb_model(provider, id) when is_atom(provider) and is_binary(id) do
-    case LLMDB.model(provider, id) do
+    case LLMDB.model(provider, id, match: :exact) do
       {:ok, %LLMDB.Model{} = model} -> model
-      _ -> Enum.find(LLMDB.models(provider), &(&1.id == id))
+      _ -> nil
     end
   end
 

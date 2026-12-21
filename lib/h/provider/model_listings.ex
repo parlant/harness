@@ -72,27 +72,20 @@ defmodule H.Provider.ModelListings do
 
   defp listing_key(provider, config), do: resolve_key(provider, config)
 
-  # Unlike inference, discovery runs against several providers in one pass.
-  # Only forward an explicit inference credential if it is scoped to this provider.
-  # Otherwise use the provider's active vault alias, then its dedicated environment key.
+  # Inference options can point to private gateways even for stock providers.
+  # Only the stock provider's vault alias or dedicated environment key can
+  # authorize a request to its listing endpoint.
   defp resolve_key(provider, config) do
-    scoped? = config[:provider] in [provider, Atom.to_string(provider)]
-    opts = config[:credentials_opts] || []
-    opts = if scoped?, do: opts, else: Keyword.delete(opts, :api_key)
+    opts = Keyword.take(config[:credentials_opts] || [], [:env])
 
     result =
-      cond do
-        scoped? and is_map(config[:credentials]) ->
-          {:ok, config.credentials}
-
-        config[:accounts] && not Keyword.has_key?(opts, :api_key) ->
-          case Accounts.resolve_api_key(config.accounts, provider) do
-            :not_configured -> Credentials.resolve(provider, opts)
-            result -> result
-          end
-
-        true ->
-          Credentials.resolve(provider, opts)
+      if config[:accounts] do
+        case Accounts.resolve_api_key(config.accounts, provider) do
+          :not_configured -> Credentials.resolve(provider, opts)
+          result -> result
+        end
+      else
+        Credentials.resolve(provider, opts)
       end
 
     case result do
@@ -110,13 +103,9 @@ defmodule H.Provider.ModelListings do
     end
   end
 
-  defp request(provider, key, plug) do
-    provider |> request_options() |> build_request(provider, key, plug)
-  end
-
   @doc false
-  def request_options(provider) do
-    [
+  def request(provider, key, plug \\ nil) do
+    options = [
       url: Map.fetch!(@urls, provider),
       redirect: false,
       retry: false,
@@ -129,9 +118,7 @@ defmodule H.Provider.ModelListings do
       receive_timeout: 4_000,
       request_timeout: 8_000
     ]
-  end
 
-  defp build_request(options, provider, key, plug) do
     auth =
       case provider do
         :openai -> [{"authorization", "Bearer " <> key}]

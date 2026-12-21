@@ -43,8 +43,6 @@ defmodule H.ProviderModelDiscoveryTest do
     assert_receive {:fetch, second_worker}, 1_000
     send(second_worker, {:listing, {:error, :offline}})
     assert_receive {:fetch, third_worker}, 1_000
-    send(third_worker, {:listing, {:ok, []}})
-    assert_receive {:fetch, _}, 1_000
 
     id = "openai:#{model_id}"
     assert ReqLLM.default_model(ctx.config) == default
@@ -84,10 +82,41 @@ defmodule H.ProviderModelDiscoveryTest do
       assert wire_id == model.id
     end
 
+    send(third_worker, {:listing, {:error, :invalid_response}})
+    assert_receive {:fetch, _fourth_worker}, 1_000
+    assert ReqLLM.context_window(id, ctx.config) == 123_000
+
     # Restart with refresh disabled to ensure the result really comes from disk.
     stop_supervised!(ModelDiscovery)
     start_supervised!({ModelDiscovery, data_dir: ctx.dir, name: ctx.name})
     assert ReqLLM.context_window(id, ctx.config) == 123_000
+  end
+
+  test "an authoritative empty listing clears last-good data, including after restart", ctx do
+    id = "gpt-6.99-example"
+
+    File.write!(
+      Path.join(ctx.dir, "provider-model-cache.json"),
+      JSON.encode!(%{version: 1, providers: %{openai: %{id => %{context: 123_000}}}})
+    )
+
+    fetch = fn
+      :openai, _ -> {:ok, []}
+      _, _ -> {:error, :not_configured}
+    end
+
+    start_supervised!(
+      {ModelDiscovery, data_dir: ctx.dir, name: ctx.name, auto: true, fetch: fetch}
+    )
+
+    eventually(fn ->
+      File.read!(Path.join(ctx.dir, "provider-model-cache.json")) |> JSON.decode!() ==
+        %{"version" => 1, "providers" => %{}}
+    end)
+
+    stop_supervised!(ModelDiscovery)
+    start_supervised!({ModelDiscovery, data_dir: ctx.dir, name: ctx.name})
+    assert ModelDiscovery.snapshot(ctx.name) == {%{}, %{}}
   end
 
   test "hot-reloads owner metadata for bundled or new models and rejects invalid settings", ctx do
@@ -104,7 +133,10 @@ defmodule H.ProviderModelDiscoveryTest do
         "models" => %{
           "openai_codex" => %{"gpt-6.3-astra" => %{"context" => 250_000, "name" => "Astra local"}},
           "openai" => %{"gpt-6.99-example" => %{"input_price" => 2.5, "output_price" => 4}},
-          "google" => %{"gemini-4-neon" => %{"output" => 262_144}}
+          "google" => %{
+            "gemini-4-neon" => %{"output" => 262_144},
+            "gemini-2.5-pro" => %{"input_price" => 900, "output_price" => 901}
+          }
         }
       })
     )
@@ -131,6 +163,16 @@ defmodule H.ProviderModelDiscoveryTest do
     assert {:ok, %LLMDB.Model{limits: %{output: 65_536}}} =
              Catalog.resolve_model("google:gemini-4-neon", ctx.config)
 
+    gemini = "google:gemini-2.5-pro"
+    assert {:ok, model} = Catalog.resolve_model(gemini, ctx.config)
+    google_config = %{ctx.config | provider: :google}
+
+    assert %{price_per_million_tokens: %{input: input, output: output}} =
+             Enum.find(ReqLLM.list_models(google_config), &(&1.id == gemini))
+
+    assert %{input: ^input, output: ^output} = model.cost
+    assert input < 900 and output < 901
+
     File.write!(
       file,
       ~s({"version":1,"models":{"openai":{"gpt-test":{"url":"https://invalid.example"}}}})
@@ -153,7 +195,8 @@ defmodule H.ProviderModelDiscoveryTest do
         {:ok,
          [
            %{"id" => "claude-sonnet-9-9", "context" => 500_000, "thinking_types" => ["adaptive"]},
-           %{"id" => "claude-haiku-9-9", "context" => 200_000}
+           %{"id" => "claude-haiku-9-9", "context" => 200_000},
+           %{"id" => "claude-haiku-9-8", "thinking_types" => ["disabled", "between_tools"]}
          ]}
 
       _, _ ->
@@ -168,7 +211,11 @@ defmodule H.ProviderModelDiscoveryTest do
       get_in(cached, [:anthropic, "claude-sonnet-9-9", "context"]) == 500_000
     end)
 
-    for {model_id, adaptive?} <- [{id, true}, {"anthropic:claude-haiku-9-9", false}] do
+    for {model_id, adaptive?} <- [
+          {id, true},
+          {"anthropic:claude-haiku-9-9", false},
+          {"anthropic:claude-haiku-9-8", false}
+        ] do
       request =
         H.Context.build_request(
           [%{id: 1, kind: "user", data: %{text: "Hello"}}],

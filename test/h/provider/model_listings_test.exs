@@ -9,7 +9,7 @@ defmodule H.Provider.ModelListingsTest do
   @key "fixture-test-key"
 
   test "HTTP options work with the real Finch adapter against loopback" do
-    start_supervised!({DynamicSupervisor, name: Req.FinchSupervisor, strategy: :one_for_one})
+    assert {:ok, _} = Application.ensure_all_started(:req)
 
     server =
       start_supervised!(
@@ -21,14 +21,12 @@ defmodule H.Provider.ModelListingsTest do
 
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
 
-    opts =
-      Keyword.put(
-        ModelListings.request_options(:openai),
-        :url,
-        "http://127.0.0.1:#{port}/v1/models"
-      )
+    request =
+      :openai
+      |> ModelListings.request(@key)
+      |> Req.merge(url: "http://127.0.0.1:#{port}/v1/models")
 
-    assert {:ok, %Req.Response{status: 200, body: ~s({"data":[]})}} = Req.get(opts)
+    assert {:ok, %Req.Response{status: 200, body: ~s({"data":[]})}} = Req.get(request)
   end
 
   describe "providers/0" do
@@ -77,7 +75,7 @@ defmodule H.Provider.ModelListingsTest do
     end
 
     @tag :tmp_dir
-    test "explicit keys outrank the active vault alias, which outranks environment", %{
+    test "uses stock vault and environment keys, never explicit inference credentials", %{
       tmp_dir: dir
     } do
       File.chmod!(dir, 0o700)
@@ -118,10 +116,14 @@ defmodule H.Provider.ModelListingsTest do
       assert_received {:credential, [], ["fixture-google"]}
 
       explicit =
-        Map.merge(config, %{provider: :openai, credentials_opts: [env: env, api_key: @key]})
+        Map.merge(config, %{
+          provider: :openai,
+          credentials: %{api_key: "fixture-private-gateway"},
+          credentials_opts: [env: env, api_key: @key]
+        })
 
       assert ModelListings.fetch(:openai, explicit) == {:ok, []}
-      assert_received {:credential, ["Bearer #{@key}"], []}
+      assert_received {:credential, ["Bearer fixture-vault"], []}
       assert ModelListings.fetch(:google, explicit) == {:ok, []}
       assert_received {:credential, [], ["fixture-google"]}
       assert ModelListings.fetch(:anthropic, explicit) == {:error, :not_configured}

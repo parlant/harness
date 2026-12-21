@@ -56,7 +56,15 @@ defmodule H.Daemon.CLI do
         with {:ok, addresses} <- H.Daemon.Network.load(dir),
              :ok <- web(:start, addresses),
              {:ok, _} <-
-               H.serve(opts ++ [data_dir: dir, bind_addresses: addresses, shutdown_owner: self()]) do
+               H.serve(
+                 opts ++
+                   [
+                     data_dir: dir,
+                     bind_addresses: addresses,
+                     shutdown_owner: self(),
+                     discover_models: true
+                   ]
+               ) do
           ref = Process.monitor(H.Daemon.Instance)
           await_shutdown(ref, false)
         else
