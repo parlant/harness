@@ -27,6 +27,10 @@ def smoke(source):
         data.mkdir(mode=0o700)
         home = root / "home"
         home.mkdir(mode=0o700)
+        # Runtime infrastructure (e.g. Docker's x86 emulation) may write
+        # caches under HOME; the empty-directory fixture must stay separate.
+        empty_dir = root / "empty"
+        empty_dir.mkdir()
         erl_flags = "+S 2:2"
         extra_erl_flags = os.environ.get("H_SMOKE_ERL_FLAGS", "").strip()
         if extra_erl_flags:
@@ -65,12 +69,12 @@ def smoke(source):
         def run(*args, check=True):
             return subprocess.run(args, check=check, env=env, cwd=root, capture_output=True, text=True, timeout=30)
 
-        assert json.loads(run(bundle / "bin/hi-exec", "fs", "ls", home).stdout) == {"ok": []}
+        assert json.loads(run(bundle / "bin/hi-exec", "fs", "ls", empty_dir).stdout) == {"ok": []}
         assert "Usage:" in run(launcher, "--help").stdout
         assert run(launcher, "--invalid", check=False).returncode == 2
         assert "not running" in run(hi, "daemon", "status", check=False).stderr
         # The Scandir NIF must load after relocation without the build toolchain.
-        run(bundle / "bin/harness", "eval", '{:ok, cursor} = Scandir.open(System.user_home!()); {:ok, [], :eof} = Scandir.next(cursor, 64); :ok = Scandir.close(cursor)')
+        run(bundle / "bin/harness", "eval", '{:ok, cursor} = Scandir.open(List.first(System.argv())); {:ok, [], :eof} = Scandir.next(cursor, 64); :ok = Scandir.close(cursor)', empty_dir)
         # Crypto and the native trust store must actually load off the bundled runtime.
         run(bundle / "bin/harness", "eval", 'false = Node.alive?(); <<_::256>> = :crypto.hash(:sha256, "bundle"); [_ | _] = :public_key.cacerts_get()')
 
