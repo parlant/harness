@@ -22,7 +22,8 @@ defmodule H.Provider.ModelListings do
   @max_bytes 4 * 1024 * 1024
   @max_tokens 100_000_000
 
-  @openai_ids ~r/\A(?:gpt-4(?:-turbo|o(?:-mini)?|\.1(?:-mini|-nano)?)|o[134](?:-mini|-pro)?|gpt-5(?:\.\d{1,2})?(?:-mini|-nano|-pro|-codex(?:-mini|-max|-spark)?)?|gpt-[56](?:\.\d{1,2})?-(?:astra|sol|luna|terra)(?:-pro)?)(?:-\d{4}-\d{2}-\d{2})?\z/
+  @openai_ids ~r/\A(?:gpt-4(?:-turbo|o(?:-mini)?|\.1(?:-mini|-nano)?)|o(?:1|3(?:-mini)?|4-mini)|gpt-5(?:\.\d{1,2})?(?:-mini|-nano|-pro|-codex(?:-mini|-max)?)?|gpt-[56](?:\.\d{1,2})?-(?:astra|sol|luna|terra)(?:-pro)?)(?:-\d{4}-\d{2}-\d{2})?\z/
+  @codex_id ~r/\Agpt-[56](?:\.\d{1,2})?(?:-(?:astra|sol|luna|terra|codex(?:-mini|-max|-spark)?))?\z/
   @claude_ids ~r/\Aclaude-(?:(?:haiku|sonnet|opus|fable|mythos)-[3-9](?:-\d{1,2})?|3(?:-[57])?-(?:haiku|sonnet|opus))(?:-\d{8}|-latest)?\z/
   @gemini_ids ~r/\Agemini-(?:2\.5|[34](?:\.\d{1,2})?)-(?:pro|flash(?:-lite)?|neon|hydrogen|carbon|argon)(?:-preview)?(?:-\d{2}-\d{2}|-\d{3})?\z/
   @router_ids ~r/\A[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::free)?\z/
@@ -127,6 +128,7 @@ defmodule H.Provider.ModelListings do
       connect_options: [
         timeout: 3_000,
         protocols: [:http1],
+        # Keep normal cert/host verification; do not promote intermediates.
         transport_opts: [partial_chain: fn _ -> :unknown_ca end]
       ],
       finch: [pool_timeout: 2_000, receive_timeout: 4_000, request_timeout: 8_000],
@@ -152,7 +154,7 @@ defmodule H.Provider.ModelListings do
         is_nil(next) ->
           {:ok, Enum.map(Enum.reverse(order), &Map.fetch!(by_id, &1))}
 
-        MapSet.member?(seen, next) ->
+        MapSet.member?(seen, next) or (key && String.contains?(next, key)) ->
           {:error, :invalid_response}
 
         MapSet.size(seen) + 1 >= @max_pages ->
@@ -346,7 +348,7 @@ defmodule H.Provider.ModelListings do
          key
        )
        when is_boolean(lite) do
-    if valid_id?(id, @openai_ids, key) and limit?(context) and
+    if valid_id?(id, @codex_id, key) and limit?(context) and
          entry["allow_only_chatgpt_workspace_executor"] in [nil, false] and
          entry["allow_only_codex_cloud_agent_orchestrator"] in [nil, false] do
       images =
