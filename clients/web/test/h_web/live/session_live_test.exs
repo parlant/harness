@@ -300,6 +300,57 @@ defmodule HWeb.SessionLiveTest do
     assert length(Fake.requests(fake)) == 1
   end
 
+  test "reopening Agent settings shows models added after the LiveView mounted", ctx do
+    alias H.Provider.{ModelDiscovery, ReqLLM}
+
+    model_id = "gpt-6.99-picker-test"
+    owner = self()
+    name = :hweb_picker_test_discovery
+
+    fetch = fn
+      :openai, _ ->
+        send(owner, {:listing_started, self()})
+
+        receive do
+          :deliver_listing -> {:ok, [%{"id" => model_id, "name" => "New picker model"}]}
+        end
+
+      _, _ ->
+        {:error, :not_configured}
+    end
+
+    start_supervised!(
+      {ModelDiscovery, data_dir: ctx.data_dir, name: name, auto: true, fetch: fetch}
+    )
+
+    opts =
+      Keyword.merge(ctx.daemon_opts,
+        provider: ReqLLM,
+        provider_config: %{provider: :openai},
+        model_discovery: name,
+        default_model: "openai:gpt-5.4"
+      )
+
+    Application.put_env(:harness_web, :daemon_opts, opts)
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+
+    {:ok, view, _} =
+      live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{session.session_id}")
+
+    open_panel = ~s(#session-agent button[phx-click="open_agent_settings"])
+    option = ~s(#model-select option[value="openai:#{model_id}"])
+    view |> element(open_panel) |> render_click()
+    refute has_element?(view, option)
+
+    assert_receive {:listing_started, worker}
+    send(worker, :deliver_listing)
+    wait_until(fn -> Enum.any?(Daemon.list_models(opts), &(&1.id == "openai:#{model_id}")) end)
+
+    view |> element(open_panel) |> render_click()
+    assert has_element?(view, option, "New picker model")
+    assert has_element?(view, ~s(#model-select option[value="openai:gpt-5.4"][selected]))
+  end
+
   test "opens the composer on a new session with a compact header and on-demand settings",
        ctx do
     {:ok, %{session: session}} =

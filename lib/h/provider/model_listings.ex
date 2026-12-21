@@ -72,14 +72,17 @@ defmodule H.Provider.ModelListings do
 
   defp listing_key(provider, config), do: resolve_key(provider, config)
 
-  # Same API key precedence as inference: explicit override, active vault alias,
-  # then environment on :not_configured only. A vault outage is not a fallback.
+  # Unlike inference, discovery runs against several providers in one pass.
+  # Only forward an explicit inference credential if it is scoped to this provider.
+  # Otherwise use the provider's active vault alias, then its dedicated environment key.
   defp resolve_key(provider, config) do
+    scoped? = config[:provider] in [provider, Atom.to_string(provider)]
     opts = config[:credentials_opts] || []
+    opts = if scoped?, do: opts, else: Keyword.delete(opts, :api_key)
 
     result =
       cond do
-        is_map(config[:credentials]) ->
+        scoped? and is_map(config[:credentials]) ->
           {:ok, config.credentials}
 
         config[:accounts] && not Keyword.has_key?(opts, :api_key) ->
@@ -108,6 +111,27 @@ defmodule H.Provider.ModelListings do
   end
 
   defp request(provider, key, plug) do
+    provider |> request_options() |> build_request(provider, key, plug)
+  end
+
+  @doc false
+  def request_options(provider) do
+    [
+      url: Map.fetch!(@urls, provider),
+      redirect: false,
+      retry: false,
+      raw: true,
+      connect_options: [
+        timeout: 3_000,
+        protocols: [:http1],
+        transport_opts: [partial_chain: fn _ -> :unknown_ca end]
+      ],
+      receive_timeout: 4_000,
+      request_timeout: 8_000
+    ]
+  end
+
+  defp build_request(options, provider, key, plug) do
     auth =
       case provider do
         :openai -> [{"authorization", "Bearer " <> key}]
@@ -121,19 +145,10 @@ defmodule H.Provider.ModelListings do
     Req.Request.new()
     |> Req.Steps.attach()
     |> Req.merge(
-      url: Map.fetch!(@urls, provider),
-      headers: [{"accept", "application/json"}, {"accept-encoding", "identity"} | auth],
-      redirect: false,
-      retry: false,
-      raw: true,
-      connect_options: [
-        timeout: 3_000,
-        protocols: [:http1],
-        # Keep normal cert/host verification; do not promote intermediates.
-        transport_opts: [partial_chain: fn _ -> :unknown_ca end]
-      ],
-      finch: [pool_timeout: 2_000, receive_timeout: 4_000, request_timeout: 8_000],
-      plug: plug
+      Keyword.merge(options,
+        headers: [{"accept", "application/json"}, {"accept-encoding", "identity"} | auth],
+        plug: plug
+      )
     )
   end
 
@@ -274,8 +289,14 @@ defmodule H.Provider.ModelListings do
          entry["lifecycle"] in [nil, "active"] do
       caps = entry["capabilities"]
 
+      thinking_types =
+        for type <- ~w(adaptive enabled disabled between_tools),
+            get_in_map(caps, ["thinking", "types", type, "supported"]) == true,
+            do: type
+
       row(id, key, %{
         "name" => entry["display_name"],
+        "thinking_types" => if(thinking_types != [], do: thinking_types),
         "context" => entry["max_input_tokens"],
         "output" => entry["max_tokens"],
         "reasoning" => supported(caps, "thinking"),
@@ -384,6 +405,10 @@ defmodule H.Provider.ModelListings do
 
   defp supported(_, _), do: nil
 
+  defp get_in_map(value, []), do: value
+  defp get_in_map(map, [key | rest]) when is_map(map), do: get_in_map(map[key], rest)
+  defp get_in_map(_, _), do: nil
+
   defp router_prices(%{} = prices) do
     # A scalar cannot represent a context-sensitive rate or a cache TTL tier.
     if prices["overrides"] in [nil, []] do
@@ -431,6 +456,9 @@ defmodule H.Provider.ModelListings do
 
       {field, value}, row when field in ["context", "output"] ->
         if limit?(value), do: Map.put(row, field, value), else: row
+
+      {"thinking_types", [_ | _] = types}, row ->
+        Map.put(row, "thinking_types", types)
 
       {field, value}, row when is_boolean(value) ->
         Map.put(row, field, value)

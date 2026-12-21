@@ -227,6 +227,7 @@ defmodule H.Provider.ReqLLM do
         |> maybe_put_tools(req_tools)
         |> maybe_put_max_tokens(request)
         |> maybe_put_reasoning_effort(request, config)
+        |> omit_unknown_anthropic_effort(model)
         |> merge_user_provider_options(config)
         |> gemini_thinking_level(model)
         |> codex_transport(settings, model)
@@ -330,6 +331,19 @@ defmodule H.Provider.ReqLLM do
       atom -> Keyword.put(opts, :reasoning_effort, atom)
     end
   end
+
+  # Do not guess Claude's wire format if a newly listed model doesn't describe
+  # its thinking modes yet. Leaving the option unset uses the service default.
+  defp omit_unknown_anthropic_effort(
+         opts,
+         %LLMDB.Model{provider: :anthropic, extra: %{h_discovered: true}} = model
+       ) do
+    if ReqLLM.ModelHelpers.anthropic_thinking_types(model) == [],
+      do: Keyword.delete(opts, :reasoning_effort),
+      else: opts
+  end
+
+  defp omit_unknown_anthropic_effort(opts, _model), do: opts
 
   defp merge_user_provider_options(opts, config) do
     case Map.get(config, :provider_options) do

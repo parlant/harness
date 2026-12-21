@@ -200,7 +200,12 @@ defmodule H.Provider.ReqLLM.Catalog do
           provider: provider,
           id: id,
           name: id,
-          extra: if(provider == :openai, do: %{wire: %{protocol: "openai_responses"}}),
+          extra:
+            case provider do
+              :openai -> %{wire: %{protocol: "openai_responses"}}
+              :anthropic -> %{h_discovered: true}
+              _ -> nil
+            end,
           capabilities: %{
             chat: true,
             streaming: %{text: true, tool_calls: true},
@@ -234,19 +239,23 @@ defmodule H.Provider.ReqLLM.Catalog do
         base.extra
       end
 
-    cost =
-      Enum.reduce(
-        [
-          input: "input_price",
-          output: "output_price",
-          cache_read: "cache_read_price",
-          cache_write: "cache_write_price"
-        ],
-        base.cost || %{},
-        fn {key, field}, acc ->
-          if Map.has_key?(row, field), do: Map.put(acc, key, row[field]), else: acc
-        end
-      )
+    caps =
+      case row["thinking_types"] do
+        [_ | _] = types ->
+          Map.update(
+            caps,
+            :reasoning,
+            %{enabled: true, thinking: %{types: types}},
+            fn reasoning ->
+              Map.put(reasoning, :thinking, %{types: types})
+            end
+          )
+
+        _ ->
+          caps
+      end
+
+    {cost, pricing} = merge_flat_rates(base, row)
 
     modalities =
       if Map.has_key?(row, "images") do
@@ -259,15 +268,70 @@ defmodule H.Provider.ReqLLM.Catalog do
         base.modalities
       end
 
-    %{
+    model = %{
       base
       | name: row["name"] || base.name,
         limits: limits,
         capabilities: caps,
         extra: extra,
         cost: cost,
+        pricing: pricing,
         modalities: modalities
     }
+
+    if provider in [:google, :google_vertex], do: synchronous_gemini_limits(model), else: model
+  end
+
+  # Replace only an unambiguous flat USD rate. Keep conditional rates from
+  # the bundled snapshot; a scalar cannot represent a context or modality tier.
+  defp merge_flat_rates(model, row) do
+    rates =
+      for meter <- [:input, :output, :cache_read, :cache_write],
+          field = "#{meter}_price",
+          Map.has_key?(row, field),
+          do: {meter, row[field]}
+
+    if rates == [] or get_nested(model.pricing, [:currency]) not in [nil, "USD"] do
+      {model.cost, model.pricing}
+    else
+      pricing = model.pricing || %{currency: "USD"}
+      components = get_nested(pricing, [:components]) || []
+
+      {cost, components} =
+        Enum.reduce(rates, {model.cost || %{}, components}, fn {meter, rate},
+                                                               {cost, components} ->
+          id = "token.#{meter}"
+          meter_name = "#{meter}_tokens"
+
+          {same, other} =
+            Enum.split_with(components, fn component ->
+              cid = get_nested(component, [:id]) || ""
+
+              cid == id or String.starts_with?(cid, id <> ".") or
+                get_nested(component, [:meter]) == meter_name
+            end)
+
+          if same == [] or
+               (match?([_], same) and get_nested(hd(same), [:id]) == id and
+                  is_nil(get_nested(hd(same), [:applies_when]))) do
+            component = %{
+              id: id,
+              kind: "token",
+              meter: meter_name,
+              role: "rate",
+              unit: "token",
+              per: 1_000_000,
+              rate: rate
+            }
+
+            {Map.put(cost, meter, rate), [component | other]}
+          else
+            {cost, components}
+          end
+        end)
+
+      {cost, pricing |> Map.delete("components") |> Map.put(:components, components)}
+    end
   end
 
   defp models_for_provider(provider, {cached, overrides}) do

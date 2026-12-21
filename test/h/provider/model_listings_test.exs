@@ -8,6 +8,29 @@ defmodule H.Provider.ModelListingsTest do
 
   @key "fixture-test-key"
 
+  test "HTTP options work with the real Finch adapter against loopback" do
+    start_supervised!({DynamicSupervisor, name: Req.FinchSupervisor, strategy: :one_for_one})
+
+    server =
+      start_supervised!(
+        {Bandit,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         plug: fn conn, _ -> send_resp(conn, 200, ~s({"data":[]})) end}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+
+    opts =
+      Keyword.put(
+        ModelListings.request_options(:openai),
+        :url,
+        "http://127.0.0.1:#{port}/v1/models"
+      )
+
+    assert {:ok, %Req.Response{status: 200, body: ~s({"data":[]})}} = Req.get(opts)
+  end
+
   describe "providers/0" do
     test "enumerates only official feeds" do
       assert ModelListings.providers() == [
@@ -94,10 +117,18 @@ defmodule H.Provider.ModelListingsTest do
       assert ModelListings.fetch(:google, config) == {:ok, []}
       assert_received {:credential, [], ["fixture-google"]}
 
-      assert ModelListings.fetch(:openai, %{config | credentials_opts: [env: env, api_key: @key]}) ==
-               {:ok, []}
+      explicit =
+        Map.merge(config, %{provider: :openai, credentials_opts: [env: env, api_key: @key]})
 
+      assert ModelListings.fetch(:openai, explicit) == {:ok, []}
       assert_received {:credential, ["Bearer #{@key}"], []}
+      assert ModelListings.fetch(:google, explicit) == {:ok, []}
+      assert_received {:credential, [], ["fixture-google"]}
+      assert ModelListings.fetch(:anthropic, explicit) == {:error, :not_configured}
+
+      unscoped = Map.drop(explicit, [:provider])
+      assert ModelListings.fetch(:openai, unscoped) == {:ok, []}
+      assert_received {:credential, ["Bearer fixture-vault"], []}
       assert ModelListings.fetch(:anthropic, config) == {:error, :not_configured}
 
       assert ModelListings.fetch(:openai, %{config | accounts: :missing_listing_accounts}) ==
@@ -128,7 +159,10 @@ defmodule H.Provider.ModelListingsTest do
                     max_input_tokens: 1_000_000,
                     max_tokens: 64_000,
                     capabilities: %{
-                      thinking: %{supported: true},
+                      thinking: %{
+                        supported: true,
+                        types: %{adaptive: %{supported: true}, enabled: %{supported: false}}
+                      },
                       image_input: %{supported: false},
                       server_tools: %{supported: true}
                     },
@@ -167,6 +201,7 @@ defmodule H.Provider.ModelListingsTest do
                     "context" => 1_000_000,
                     "output" => 64_000,
                     "reasoning" => true,
+                    "thinking_types" => ["adaptive"],
                     "images" => false
                   },
                   %{"id" => "claude-haiku-5-5"}
@@ -556,7 +591,10 @@ defmodule H.Provider.ModelListingsTest do
     end
   end
 
-  defp keyed(plug), do: %{credentials_opts: [api_key: @key, env: %{}], model_listings_plug: plug}
+  defp keyed(plug) do
+    env = %{"OPENAI_API_KEY" => @key, "ANTHROPIC_API_KEY" => @key, "GOOGLE_API_KEY" => @key}
+    %{credentials_opts: [env: env], model_listings_plug: plug}
+  end
 
   defp public(plug),
     do: %{public_model_listings: true, credentials_opts: [env: %{}], model_listings_plug: plug}

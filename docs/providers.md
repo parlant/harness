@@ -38,8 +38,11 @@ settings that loaded successfully. The file supports:
   Add a supported model or override individual fields. Fields are `name`,
   `context`, `output`, boolean `tools`, `reasoning` or `images`, and optional
   `input_price`, `output_price`, `cache_read_price`, `cache_write_price` in
-  USD per million tokens. For Codex, `responses_lite` selects its Lite request
-  format. Set only metadata you have verified; do not put credentials here.
+  USD per million tokens. A flat price does not replace a bundled tiered or
+  conditional rate. For Codex, `responses_lite` selects its Lite request format.
+  For Anthropic, `thinking_types` can declare supported modes (`adaptive`,
+  `enabled`, `disabled`, or `between_tools`). Set only metadata you have
+  verified; do not put credentials here.
 
 A model override cannot set a host, credentials, or an arbitrary request
 format. For a different endpoint, use a named Chat Completions provider below.

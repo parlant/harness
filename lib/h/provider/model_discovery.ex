@@ -21,6 +21,7 @@ defmodule H.Provider.ModelDiscovery do
     {:images, :boolean},
     {:tools, :boolean},
     {:responses_lite, :boolean},
+    {:thinking_types, {:list, {:enum, ~w(adaptive enabled disabled between_tools)}}},
     {:input_price, :any},
     {:output_price, :any},
     {:cache_read_price, :any},
@@ -63,6 +64,7 @@ defmodule H.Provider.ModelDiscovery do
       config: @config_default,
       invalid_config?: false,
       cached: read_cache(dir),
+      cache_dirty?: false,
       worker: nil,
       refresh_timer: nil,
       refresh_token: nil,
@@ -122,18 +124,12 @@ defmodule H.Provider.ModelDiscovery do
           acc
       end)
 
-    if cached != state.cached do
-      body = JSON.encode!(%{"version" => 1, "providers" => cached})
+    dirty? = (state.cache_dirty? or cached != state.cached) and not save_cache(state.dir, cached)
 
-      if byte_size(body) <= @max_file_bytes do
-        case H.Accounts.File.replace(state.dir, Path.join(state.dir, @cache_file), body) do
-          :ok -> :ok
-          {:error, _} -> Logger.warning("Could not save H's provider model cache")
-        end
-      end
-    end
-
-    {:noreply, %{state | cached: cached, worker: nil} |> publish() |> schedule_refresh()}
+    {:noreply,
+     %{state | cached: cached, cache_dirty?: dirty?, worker: nil}
+     |> publish()
+     |> schedule_refresh()}
   end
 
   def handle_info(:check_config, state) do
@@ -216,6 +212,20 @@ defmodule H.Provider.ModelDiscovery do
 
   defp parse_disabled(_), do: :error
 
+  defp save_cache(dir, cached) do
+    body = JSON.encode!(%{"version" => 1, "providers" => cached})
+
+    case byte_size(body) <= @max_file_bytes &&
+           H.Accounts.File.replace(dir, Path.join(dir, @cache_file), body) do
+      :ok ->
+        true
+
+      _ ->
+        Logger.warning("Could not save H's provider model cache")
+        false
+    end
+  end
+
   defp read_cache(dir) do
     with {:ok, %{"version" => 1, "providers" => providers}} <- read_file(dir, @cache_file),
          {:ok, cached} <- parse_providers(providers) do
@@ -275,7 +285,11 @@ defmodule H.Provider.ModelDiscovery do
 
   defp normalize_row(id, row, provider) when is_binary(id) and is_map(row) do
     allowed =
-      if provider == :openai_codex, do: @fields, else: Keyword.delete(@fields, :responses_lite)
+      case provider do
+        :openai_codex -> Keyword.delete(@fields, :thinking_types)
+        :anthropic -> Keyword.delete(@fields, :responses_lite)
+        _ -> Keyword.drop(@fields, [:responses_lite, :thinking_types])
+      end
 
     with true <- Regex.match?(@model_id, id) and H.Credentials.sanitize(id) == id,
          true <- Map.keys(row) -- Enum.map(Keyword.keys(allowed), &Atom.to_string/1) == [],

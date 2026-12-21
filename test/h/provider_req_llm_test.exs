@@ -404,10 +404,11 @@ defmodule H.Provider.ReqLLMTest do
                )
     end
 
-    test "builds Codex GPT-6.2 Responses Lite requests with OAuth and function tools" do
+    test "builds Codex Responses Lite requests with OAuth and function tools" do
       for {provider, id} <- [
             {"openai_codex", "gpt-6.2-sol"},
-            {"openai-codex", "gpt-6.2-astra"}
+            {"openai-codex", "gpt-6.2-astra"},
+            {"openai_codex", "gpt-6.3-astra"}
           ] do
         owner = self()
 

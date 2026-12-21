@@ -39,6 +39,14 @@ def smoke(source):
         extensions = data / "extensions.json"
         network = data / "network.json"
         compatible = data / "openai-compatible.json"
+        models = data / "models.json"
+        local_model = "openai:gpt-6.99-bundle-smoke"
+        # Never send fixture credentials to real listing endpoints.
+        local_models = json.dumps({"version": 1, "refresh": False, "models": {
+            "openai": {"gpt-6.99-bundle-smoke": {"name": "Bundle smoke model", "context": 123_000}},
+        }})
+        models.write_text(local_models)
+        models.chmod(0o600)
         router_catalog = Path(__file__).resolve().parents[1] / "examples/providers/openai-compatible.json"
         router_model = "example-router:vendor/Example-Vision"
         addresses = ["127.0.0.1"]
@@ -127,6 +135,8 @@ def smoke(source):
                     saved = api("provider-keys/set", {"provider": "openai", "source": alias, "api_key": fixture_key})
                     assert fixture_key not in json.dumps(saved)
                 api("provider-keys/use", {"provider": "openai", "source": "work"})
+                assert any(model["id"] == local_model and model["context_window"] == 123_000
+                           for model in api("models")["models"])
                 assert not list((data / "sessions").glob("*"))
                 session = api("sessions", {"cwd": str(root), "session_id": "upgrade-smoke"})
                 cid = session["session"]["root_conversation_id"]
@@ -183,6 +193,11 @@ def smoke(source):
                 assert old.poll() is None
                 shutil.copyfile(router_catalog, compatible)
                 compatible.chmod(0o600)
+                models.write_text("malformed")
+                refused = run(hi, "daemon", "restart", "--port", "0", check=False)
+                assert refused.returncode != 0 and "invalid_models_json" in refused.stderr
+                assert old.poll() is None
+                models.write_text(local_models)
 
                 replacement = launch("restart")
                 ready(replacement)
@@ -209,12 +224,13 @@ def smoke(source):
                     model["id"]: model for model in api("models")["models"]
                     if model["provider"] == "openai_codex"
                 }
-                for model, context in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000)]:
+                for model, context in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000), ("gpt-6.3-astra", 272_000)]:
                     spec = codex_models[f"openai_codex:{model}"]
                     assert spec["context_window"] == context
                     assert spec["unavailable_reason"] == "Codex sign-in required (/login)"
                 api("provider-keys/set", {"provider": "google", "source": "default", "api_key": fixture_key})
                 models_by_id = {model["id"]: model for model in api("models")["models"]}
+                assert models_by_id[local_model]["context_window"] == 123_000
                 assert models_by_id["google:gemini-4-neon"]["context_window"] == 1_048_576
                 assert models_by_id["google:gemini-4-neon"]["max_output_tokens"] == 65_536
                 assert "unavailable_reason" in models_by_id[router_model]
@@ -271,7 +287,7 @@ def smoke(source):
 
         assert "not running" in run(hi, "daemon", "status", check=False).stderr
         assert extensions.read_text() == "malformed"
-    print("Bundle passed relocation, no-toolchain boot, authenticated web inbox, host PATH isolation, named provider config and profile persistence, account/session persistence, extension startup/bypass, and guarded restart/shutdown.")
+    print("Bundle passed relocation, no-toolchain boot, authenticated web inbox, host PATH isolation, offline model overrides, named provider config and profile persistence, account/session persistence, extension startup/bypass, and guarded restart/shutdown.")
 
 
 if __name__ == "__main__":

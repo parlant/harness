@@ -61,6 +61,29 @@ defmodule H.ProviderModelDiscoveryTest do
 
     assert Catalog.get_nested(extra, [:wire, :protocol]) == "openai_responses"
 
+    Elixir.ReqLLM.Providers.initialize()
+
+    for spec <- [id, "openai:gpt-6.3-astra"] do
+      assert {:ok, model} = Catalog.resolve_model(spec, ctx.config)
+
+      assert {:ok, wire} =
+               Elixir.ReqLLM.Providers.OpenAI.attach_stream(
+                 model,
+                 Elixir.ReqLLM.Context.new([Elixir.ReqLLM.Context.user("Hello")]),
+                 [api_key: "fixture", max_retries: 0],
+                 nil
+               )
+
+      assert wire.host == "api.openai.com"
+      assert wire.path == "/v1/responses"
+      refute List.keymember?(wire.headers, "x-openai-internal-codex-responses-lite", 0)
+
+      assert %{"model" => wire_id, "stream" => true} =
+               JSON.decode!(IO.iodata_to_binary(wire.body))
+
+      assert wire_id == model.id
+    end
+
     # Restart with refresh disabled to ensure the result really comes from disk.
     stop_supervised!(ModelDiscovery)
     start_supervised!({ModelDiscovery, data_dir: ctx.dir, name: ctx.name})
@@ -80,7 +103,8 @@ defmodule H.ProviderModelDiscoveryTest do
         "refresh" => false,
         "models" => %{
           "openai_codex" => %{"gpt-6.3-astra" => %{"context" => 250_000, "name" => "Astra local"}},
-          "openai" => %{"gpt-6.99-example" => %{"input_price" => 2.5}}
+          "openai" => %{"gpt-6.99-example" => %{"input_price" => 2.5, "output_price" => 4}},
+          "google" => %{"gemini-4-neon" => %{"output" => 262_144}}
         }
       })
     )
@@ -93,8 +117,19 @@ defmodule H.ProviderModelDiscoveryTest do
 
     assert Elixir.ReqLLM.Providers.OpenAICodex.ResponsesLite.enabled?(codex)
 
-    assert %{price_per_million_tokens: %{input: 2.5}} =
+    assert %{price_per_million_tokens: %{input: 2.5, output: 4}} =
              Enum.find(ReqLLM.list_models(ctx.config), &(&1.id == "openai:gpt-6.99-example"))
+
+    assert {:ok, model} = Catalog.resolve_model("openai:gpt-6.99-example", ctx.config)
+
+    assert {:ok, %{total: 6.5}} =
+             Elixir.ReqLLM.Billing.calculate(
+               %{input_tokens: 1_000_000, output_tokens: 1_000_000},
+               model
+             )
+
+    assert {:ok, %LLMDB.Model{limits: %{output: 65_536}}} =
+             Catalog.resolve_model("google:gemini-4-neon", ctx.config)
 
     File.write!(
       file,
@@ -107,6 +142,91 @@ defmodule H.ProviderModelDiscoveryTest do
 
     File.rm!(file)
     eventually(fn -> ReqLLM.context_window(id, ctx.config) == 272_000 end)
+  end
+
+  test "uses provider-advertised Claude thinking modes in inference without a new build", ctx do
+    Elixir.ReqLLM.Providers.initialize()
+    opts = [data_dir: ctx.dir, name: ctx.name, auto: true]
+
+    fetch = fn
+      :anthropic, _ ->
+        {:ok,
+         [
+           %{"id" => "claude-sonnet-9-9", "context" => 500_000, "thinking_types" => ["adaptive"]},
+           %{"id" => "claude-haiku-9-9", "context" => 200_000}
+         ]}
+
+      _, _ ->
+        {:error, :not_configured}
+    end
+
+    start_supervised!({ModelDiscovery, Keyword.put(opts, :fetch, fetch)})
+    id = "anthropic:claude-sonnet-9-9"
+
+    eventually(fn ->
+      {cached, _overrides} = ModelDiscovery.snapshot(ctx.name)
+      get_in(cached, [:anthropic, "claude-sonnet-9-9", "context"]) == 500_000
+    end)
+
+    for {model_id, adaptive?} <- [{id, true}, {"anthropic:claude-haiku-9-9", false}] do
+      request =
+        H.Context.build_request(
+          [%{id: 1, kind: "user", data: %{text: "Hello"}}],
+          %{model: model_id, thinking: "high"}
+        )
+
+      owner = self()
+
+      stream = fn model, context, opts ->
+        send(owner, {:inference, model, context, opts})
+
+        {:ok,
+         [
+           Elixir.ReqLLM.StreamEvent.new(:text_delta, "Done"),
+           Elixir.ReqLLM.StreamEvent.new(:finish, %{finish_reason: :stop})
+         ]}
+      end
+
+      config = Map.merge(ctx.config, %{stream_fn: stream, credentials_opts: [api_key: "fixture"]})
+
+      assert {:ok, %{content: [%{text: "Done"}]}} =
+               ReqLLM.stream_turn(config, request, fn _ -> :ok end)
+
+      assert_received {:inference, model, context, opts}
+      assert opts[:max_retries] == 0
+
+      assert {:ok, wire} =
+               Elixir.ReqLLM.Providers.Anthropic.attach_stream(model, context, opts, nil)
+
+      body = wire.body |> IO.iodata_to_binary() |> JSON.decode!()
+
+      if adaptive? do
+        assert %{"thinking" => %{"type" => "adaptive"}, "output_config" => %{"effort" => "high"}} =
+                 body
+      else
+        refute Map.has_key?(body, "thinking")
+        refute Map.has_key?(body, "output_config")
+      end
+    end
+  end
+
+  test "retries an unchanged listing after a transient local cache failure", ctx do
+    path = Path.join(ctx.dir, "provider-model-cache.json")
+    File.mkdir!(path)
+
+    fetch = fn
+      :openai, _ -> {:ok, [%{"id" => "gpt-6.99-example", "context" => 120_000}]}
+      _, _ -> {:error, :not_configured}
+    end
+
+    start_supervised!(
+      {ModelDiscovery,
+       data_dir: ctx.dir, name: ctx.name, fetch: fetch, auto: true, refresh_interval_ms: 20}
+    )
+
+    eventually(fn -> ReqLLM.context_window("openai:gpt-6.99-example", ctx.config) == 120_000 end)
+    File.rmdir!(path)
+    eventually(fn -> File.regular?(path) end)
   end
 
   test "keeps metadata bounded and ignores a malformed disk cache", ctx do
