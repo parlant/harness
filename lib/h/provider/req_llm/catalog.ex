@@ -5,7 +5,7 @@ defmodule H.Provider.ReqLLM.Catalog do
   """
 
   alias H.Credentials
-  alias H.Provider.{CodexModels, Compatible, GeminiModels, ModelDiscovery, Settings}
+  alias H.Provider.{CodexModels, Compatible, ModelDiscovery, Settings}
 
   @default_providers [:openai, :openai_codex, :anthropic, :google_vertex, :google, :deepseek]
   @stock_providers @default_providers ++ [:openrouter, :ollama]
@@ -301,30 +301,34 @@ defmodule H.Provider.ReqLLM.Catalog do
   # Internal catalog resolution
 
   defp google_model(id) do
-    case lookup_llmdb_model(:google, id) || GeminiModels.get(id) do
+    case lookup_llmdb_model(:google, id) do
       %LLMDB.Model{} = model -> synchronous_gemini_limits(model)
       nil -> nil
     end
   end
 
   defp vertex_model(id) do
-    lookup_llmdb_model(:google_vertex, id) ||
-      case google_model(id) do
-        %LLMDB.Model{} = model -> %{model | provider: :google_vertex}
-        nil -> nil
-      end
+    case lookup_llmdb_model(:google_vertex, id) do
+      %LLMDB.Model{} = model -> synchronous_gemini_limits(model)
+      nil -> if model = google_model(id), do: %{model | provider: :google_vertex}
+    end
   end
 
   # The Developer API catalog can advertise long-decode limits; H uses
-  # ordinary synchronous streams, not long-decode continuation.
+  # ordinary synchronous streams, not long-decode continuation. Neon's
+  # catalog entry has the long-decode limit but omits the synchronous one.
   defp synchronous_gemini_limits(%LLMDB.Model{} = model) do
-    limits =
-      case get_nested(model.extra, [:default_synchronous_output_limit]) do
-        n when is_integer(n) and n > 0 -> Map.put(model.limits || %{}, :output, n)
-        _ -> model.limits
-      end
+    cap =
+      get_nested(model.extra, [:default_synchronous_output_limit]) ||
+        if(model.id == "gemini-4-neon", do: 65_536)
 
-    %{model | limits: limits}
+    case get_nested(model.limits, [:output]) do
+      output when is_integer(cap) and cap > 0 and is_integer(output) and output > cap ->
+        put_in(model.limits.output, cap)
+
+      _ ->
+        model
+    end
   end
 
   defp compatible_models(config) do

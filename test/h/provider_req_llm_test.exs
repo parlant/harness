@@ -3,6 +3,7 @@ defmodule H.Provider.ReqLLMTest do
 
   alias H.Context
   alias H.Provider.ReqLLM, as: Adapter
+  alias H.Provider.ReqLLM.Catalog
   alias ReqLLM.{StreamChunk, StreamEvent, StreamResponse}
   alias ReqLLM.StreamResponse.MetadataHandle
 
@@ -209,15 +210,11 @@ defmodule H.Provider.ReqLLMTest do
         Adapter.stream_turn(%{stream_fn: stream_fn}, request, fn _ -> :ok end)
       end
 
-      connect_timeout =
-        Map.put(
-          %Finch.TransportError{
-            reason: :timeout,
-            source: %Mint.TransportError{reason: :timeout}
-          },
-          :phase,
-          :connect
-        )
+      connect_timeout = %Finch.TransportError{
+        reason: :timeout,
+        source: %Mint.TransportError{reason: :timeout},
+        phase: :connect
+      }
 
       assert {:error,
               %{
@@ -918,6 +915,22 @@ defmodule H.Provider.ReqLLMTest do
                  request,
                  fn _ -> :ok end
                )
+    end
+  end
+
+  describe "resolve_model/1" do
+    test "resolves models from the current offline catalog" do
+      for provider <- [:google, :google_vertex] do
+        assert {:ok,
+                %LLMDB.Model{
+                  provider: ^provider,
+                  id: "gemini-helium",
+                  limits: %{context: 1_048_576, output: 65_536}
+                }} = Catalog.resolve_model("#{provider}:gemini-helium")
+      end
+
+      assert {:ok, %LLMDB.Model{provider: :openai, id: "gpt-6.3-astra"}} =
+               Catalog.resolve_model("openai:gpt-6.3-astra")
     end
   end
 

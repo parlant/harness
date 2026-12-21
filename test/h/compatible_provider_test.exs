@@ -104,6 +104,7 @@ defmodule H.CompatibleProviderTest do
       for {id, value} <- [
             {"openai", provider},
             {"openai-codex", provider},
+            {"stackit", provider},
             {"../router", provider},
             {"example-router", Map.put(provider, "api_key", @secret)},
             {"example-router",

@@ -137,7 +137,7 @@ defmodule H.Provider.Compatible do
         normalized != "h_openai_compatible" and
         not Enum.any?(
           [:openai_codex, :google_vertex, :ollama, :github_copilot, :typesafe] ++
-            LLMDB.Generated.ProviderRegistry.list() ++ ReqLLM.Providers.list(),
+            Enum.map(LLMDB.providers(), & &1.id) ++ ReqLLM.Providers.list(),
           &(Atom.to_string(&1) == normalized)
         )
     else
@@ -213,10 +213,24 @@ defmodule H.Provider.Compatible do
           output: output_rate,
           cache_read: read_rate,
           cache_write: write_rate
+        },
+        pricing: %{
+          currency: "USD",
+          components:
+            for meter <- ~w(input output cache_read cache_write) do
+              %{
+                id: "token.#{meter}",
+                kind: "token",
+                meter: "#{meter}_tokens",
+                role: "rate",
+                unit: "token",
+                per: 1_000_000,
+                rate: Map.fetch!(rates, meter)
+              }
+            end
         }
       }
 
-      [model] = LLMDB.Pricing.apply_cost_components([model])
       {:ok, {id, model}}
     else
       :error

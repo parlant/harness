@@ -112,7 +112,8 @@ const cspSanitizePlugin = {
       return { contents, loader: "js" };
     });
 
-    builder.onLoad({ filter: /d3-dsv[\\/]src[\\/]dsv\.js$/ }, async ({ path: filePath }) => {
+    // d3-dsv 3.0.2 exports its ESM distribution instead of src/dsv.js.
+    builder.onLoad({ filter: /d3-dsv[\\/]dist[\\/]d3-dsv\.mjs$/ }, async ({ path: filePath }) => {
       let contents = await readFile(filePath, "utf8");
       const fnPattern = /function objectConverter\(columns\) \{[\s\S]*?\n\}/;
       if (!fnPattern.test(contents)) {

@@ -168,7 +168,7 @@ defmodule H.MixProject do
       {:bandit, "~> 1.14"},
       {:plug, "~> 1.20.4"},
       {:req, "~> 0.7.5"},
-      {:req_llm, "~> 1.30.0"},
+      {:req_llm, "~> 1.33.0"},
       {:scandir, "~> 0.2.0"},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
