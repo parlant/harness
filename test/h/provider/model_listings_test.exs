@@ -222,6 +222,9 @@ defmodule H.Provider.ModelListingsTest do
                 models: [
                   %{
                     name: "models/gemini-3.8-flash",
+                    displayName: String.duplicate("é", 81),
+                    inputTokenLimit: 10_000_001,
+                    outputTokenLimit: 65_536.5,
                     thinking: "unknown",
                     supportedGenerationMethods: ["generateContent"]
                   }
@@ -275,6 +278,8 @@ defmodule H.Provider.ModelListingsTest do
               good
               | id: "vendor/other:free",
                 name: "\u202Espoof",
+                architecture: %{architecture | input_modalities: ["text"]},
+                supported_parameters: ["tools"],
                 pricing: %{prompt: "0.1", overrides: [%{prompt: "0.01"}]}
             },
             %{good | id: "vendor/batch:batch"},
@@ -315,8 +320,7 @@ defmodule H.Provider.ModelListingsTest do
                     "context" => 272_000,
                     "output" => 128_000,
                     "tools" => true,
-                    "reasoning" => true,
-                    "images" => true
+                    "images" => false
                   }
                 ]}
     end
@@ -514,6 +518,15 @@ defmodule H.Provider.ModelListingsTest do
         end)
 
       assert ModelListings.fetch(:openai, config) == {:error, :response_too_large}
+
+      compressed =
+        keyed(fn conn ->
+          conn
+          |> put_resp_header("content-encoding", "gzip")
+          |> send_resp(200, :zlib.gzip(~s({"data":[]})))
+        end)
+
+      assert ModelListings.fetch(:openai, compressed) == {:error, :invalid_response}
     end
 
     test "a repeated cursor and a pagination overrun fail the entire fetch" do

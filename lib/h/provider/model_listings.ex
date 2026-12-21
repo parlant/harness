@@ -20,7 +20,8 @@ defmodule H.Provider.ModelListings do
   }
   @max_pages 6
   @max_bytes 4 * 1024 * 1024
-  @max_tokens 100_000_000
+  @max_tokens 10_000_000
+  @max_string_bytes 160
 
   @openai_ids ~r/\A(?:gpt-4(?:-turbo|o(?:-mini)?|\.1(?:-mini|-nano)?)|o(?:1|3(?:-mini)?|4-mini)|gpt-5(?:\.\d{1,2})?(?:-mini|-nano|-pro|-codex(?:-mini|-max)?)?|gpt-[56](?:\.\d{1,2})?-(?:astra|sol|luna|terra)(?:-pro)?)(?:-\d{4}-\d{2}-\d{2})?\z/
   @codex_id ~r/\Agpt-[56](?:\.\d{1,2})?(?:-(?:astra|sol|luna|terra|codex(?:-mini|-max|-spark)?))?\z/
@@ -229,7 +230,7 @@ defmodule H.Provider.ModelListings do
     do: {:ok, entries, nil}
 
   defp page_entries(:anthropic, %{"data" => entries, "has_more" => true, "last_id" => cursor})
-       when is_list(entries) and is_binary(cursor) and byte_size(cursor) in 1..160 do
+       when is_list(entries) and is_binary(cursor) and byte_size(cursor) in 1..@max_string_bytes do
     if Regex.match?(~r/\A[a-zA-Z0-9._-]+\z/, cursor),
       do: {:ok, entries, cursor},
       else: {:error, :invalid_response}
@@ -329,7 +330,10 @@ defmodule H.Provider.ModelListings do
         "output" => output,
         "images" => "image" in inputs,
         "reasoning" =>
-          Enum.any?(["reasoning", "reasoning_effort", "include_reasoning"], &(&1 in supported)),
+          if(
+            Enum.any?(["reasoning", "reasoning_effort", "include_reasoning"], &(&1 in supported)),
+            do: true
+          ),
         "tools" => true
       })
       |> Map.merge(router_prices(entry["pricing"]))
@@ -415,7 +419,7 @@ defmodule H.Provider.ModelListings do
 
   defp row(id, key, fields) do
     Enum.reduce(fields, %{"id" => id}, fn
-      {"name", name}, row when is_binary(name) and byte_size(name) in 1..256 ->
+      {"name", name}, row when is_binary(name) and byte_size(name) in 1..@max_string_bytes ->
         if safe_string?(name, key) and not Regex.match?(~r/[\p{Cc}\p{Cf}]/u, name) do
           case String.trim(name) do
             "" -> row
@@ -439,7 +443,7 @@ defmodule H.Provider.ModelListings do
   defp limit?(limit), do: is_integer(limit) and limit in 1..@max_tokens
 
   defp valid_id?(id, pattern, key) do
-    is_binary(id) and byte_size(id) in 1..160 and Regex.match?(pattern, id) and
+    is_binary(id) and byte_size(id) in 1..@max_string_bytes and Regex.match?(pattern, id) and
       safe_string?(id, key)
   end
 
