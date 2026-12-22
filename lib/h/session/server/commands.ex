@@ -224,7 +224,11 @@ defmodule H.Session.Server.Commands do
     when_idle = Map.get(args, :when_idle, "start")
     content = State.normalize_content(args.content)
 
-    if State.conversation_busy?(state, cid) do
+    if State.conversation_busy?(state, cid) or
+         Enum.any?(state.tasks, fn {_id, t} ->
+           t.kind == "compaction" and t.status == "waiting" and
+             t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+         end) do
       if when_busy == "reject" do
         {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
       else
@@ -1270,8 +1274,65 @@ defmodule H.Session.Server.Commands do
       expected_seq not in [conv_seq, state.seq, state.idle_resume_seq] ->
         {:immediate, from, {:error, {:conflict, "expected_seq mismatch"}}, [], state}
 
-      State.conversation_busy?(state, cid) or inbox != [] ->
+      Enum.any?(state.tasks, fn {_id, t} ->
+        t.kind == "compaction" and t.owner == {:conversation, cid} and t.status != "terminal"
+      end) or
+          (Map.get(args, :when_busy) == "reject" and
+             (State.conversation_busy?(state, cid) or inbox != [])) ->
         {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
+
+      State.conversation_busy?(state, cid) or inbox != [] ->
+        now = System.system_time(:millisecond)
+        {:ok, sub_id, store} = Storage.mint_id(state.store)
+        {:ok, task_id, store} = Storage.mint_id(store)
+        state = %{state | store: store}
+
+        sub =
+          Submission.new(%{
+            id: sub_id,
+            request_id: req_id,
+            fingerprint: fp,
+            kind: "compact",
+            status: "queued",
+            conversation_id: cid,
+            created_at: now
+          })
+
+        task =
+          Task.new(%{
+            id: task_id,
+            kind: "compaction",
+            owner: {:conversation, cid},
+            status: "waiting",
+            checkpoint: %{
+              "conversation_id" => cid,
+              "instructions" => Map.get(args, :instructions),
+              "submission_ids" => [sub_id],
+              "phase" => "queued",
+              "retry_count" => 0
+            },
+            created_at: now
+          })
+
+        state = State.put_task(state, task)
+
+        staged = %{
+          raw_item:
+            {:command, from,
+             %{command: "compact", conversation_id: cid, request_id: req_id, args: args}},
+          writes: [
+            {:check, {:unique_request_id, req_id, fp}},
+            {:put_submission, sub},
+            {:put_task, task}
+          ],
+          conv_events: %{},
+          submissions: [sub],
+          effects: [],
+          reply_from: from,
+          receipt: Submission.to_receipt(sub, state.seq)
+        }
+
+        {:batch, staged, state}
 
       true ->
         {:ok, entries, state} = State.load_visible_entries(state, cid)
@@ -1371,11 +1432,39 @@ defmodule H.Session.Server.Commands do
     else
       now = System.system_time(:millisecond)
 
-      {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
-        Submissions.drain_inbox(cid, state, now, nil)
+      promotion = Submissions.promote_queued_compaction(cid, state, now)
 
-      {next_gen, next_live, state} =
-        Submissions.start_pending_generation(cid, next_sub_ids, state, now)
+      state =
+        case promotion do
+          {:ok, _, _, _, next_state} -> next_state
+          {:error, _, next_state} -> next_state
+          :none -> state
+        end
+
+      {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
+        Submissions.drain_inbox(
+          cid,
+          state,
+          now,
+          if(match?({:ok, _, _, _, _}, promotion), do: "steer", else: :all)
+        )
+
+      {next_writes, next_live, effects, state} =
+        case promotion do
+          {:ok, writes, live, effects, state} ->
+            {writes, live, effects, state}
+
+          _ ->
+            if drained_entries == [] do
+              live = state.docs[cid]["live"] || %{}
+              {[], live, [], state}
+            else
+              {gen, live, state} =
+                Submissions.start_pending_generation(cid, next_sub_ids, state, now)
+
+              {[{:put_task, gen}], live, [{:spawn_generation, cid, gen.id}], state}
+            end
+        end
 
       base_writes =
         Enum.reject(staged.writes, fn
@@ -1387,11 +1476,19 @@ defmodule H.Session.Server.Commands do
         base_writes ++
           Enum.map(drained_entries, &{:append_entry, &1}) ++
           drained_sub_writes ++
-          [
-            {:put_task, next_gen},
-            {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)},
-            {:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", [])}
-          ]
+          case promotion do
+            {:error, writes, _} -> writes
+            _ -> []
+          end ++
+          next_writes ++
+          [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}] ++
+          if(inbox_ops == [],
+            do: [],
+            else: [
+              {:put_doc, {:conversation, cid, "inbox"},
+               Document.wrap("inbox", state.docs[cid]["inbox"])}
+            ]
+          )
 
       prev_ev = Map.get(staged.conv_events, cid, %{entries: [], doc_ops: %{}})
 
@@ -1408,7 +1505,7 @@ defmodule H.Session.Server.Commands do
               entries: prev_ev.entries ++ drained_entries,
               doc_ops: next_doc_ops
             }),
-          effects: staged.effects ++ [{:spawn_generation, cid, next_gen.id}]
+          effects: staged.effects ++ effects
       }
 
       {:batch, next_staged, state}

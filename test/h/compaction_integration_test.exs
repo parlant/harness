@@ -410,6 +410,174 @@ defmodule H.CompactionIntegrationTest do
     end)
   end
 
+  test "queued manual compaction persists its boundary and precedes follow-up generation" do
+    gate = make_ref()
+    test_pid = self()
+
+    script = [
+      {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+      {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+      {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "Reply 3"}]}},
+      {:expect,
+       fn req ->
+         text = inspect(req.messages)
+         assert text =~ "Turn 1 prompt"
+         refute text =~ "Follow-up after compact"
+         true
+       end, {:reply, [], %{content: [%{type: "text", text: "Summary"}]}}},
+      {:expect,
+       fn req ->
+         assert inspect(req.messages) =~ "Follow-up after compact"
+         true
+       end, {:reply, [], %{content: [%{type: "text", text: "Follow-up answer"}]}}}
+    ]
+
+    %{opts: opts, cwd: cwd} = start_daemon_env(script)
+    sid = "s-queued-compact"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("q-turn", "submit", "1", %{"type" => "input", "content" => "Turn 3"}),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, worker}
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("q-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("q-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("q-follow", "submit", "1", %{
+          "type" => "input",
+          "content" => "Follow-up after compact"
+        }),
+        opts
+      )
+
+    {:ok, detail} = Daemon.get_session_detail(sid, opts)
+    assert Enum.any?(detail.tasks, &(&1.kind == "compaction" and &1.status == "waiting"))
+    send(worker, {:release, gate})
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+
+      kinds = Enum.map(Enum.drop(items, 4), & &1.kind)
+
+      if kinds == ["user", "assistant", "compaction", "user", "assistant"],
+        do: items,
+        else: if(length(kinds) >= 5, do: flunk("unexpected order: #{inspect(kinds)}"))
+    end)
+
+    assert {:ok, %{status: "done"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("q-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+  end
+
+  test "queued manual compaction resumes after coordinator restart without replaying busy call" do
+    gate = make_ref()
+    test_pid = self()
+
+    %{opts: opts, cwd: cwd, data_dir: data_dir} =
+      start_daemon_env(
+        [
+          {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+          {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+          {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "Unreached"}]}}
+        ],
+        storage_opts: [sync: :datasync]
+      )
+
+    sid = "s-queued-recovery"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("recover-turn", "submit", "1", %{"type" => "input", "content" => "Turn 3"}),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, _worker}
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("recover-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("recover-follow", "submit", "1", %{"type" => "input", "content" => "After recovery"}),
+        opts
+      )
+
+    [{_, sup_pid, _, _}] = DynamicSupervisor.which_children(opts[:runtime_sup])
+    :ok = DynamicSupervisor.terminate_child(opts[:runtime_sup], sup_pid)
+
+    %{opts: opts2, fake: fake2} =
+      restart_daemon_env(
+        data_dir,
+        [
+          {:reply, [], %{content: [%{type: "text", text: "Recovered turn"}]}},
+          {:reply, [], %{content: [%{type: "text", text: "Recovered summary"}]}},
+          {:reply, [], %{content: [%{type: "text", text: "Recovered follow-up"}]}}
+        ],
+        storage_opts: [sync: :datasync]
+      )
+
+    assert :ok = Daemon.recover_active_sessions(opts2)
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts2)
+
+      if Enum.map(items, & &1.kind) == [
+           "user",
+           "assistant",
+           "user",
+           "assistant",
+           "user",
+           "assistant",
+           "compaction",
+           "user",
+           "assistant"
+         ],
+         do: items
+    end)
+
+    assert length(Fake.requests(fake2)) == 3
+
+    assert {:ok, %{status: "done"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("recover-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts2
+             )
+  end
+
   describe "HTTP contract, idempotency, and conflict guards" do
     test "validates compact args, enforces expected_seq and idle/compactable guards, and deduplicates request_id" do
       %{opts: opts, cwd: cwd, data_dir: data_dir} =
@@ -582,7 +750,10 @@ defmodule H.CompactionIntegrationTest do
       assert {:error, {:conflict, "conversation_busy"}} =
                Daemon.execute_command(
                  "s-busy",
-                 cmd("cmp-during-gen", "compact", "1", %{"expected_seq" => seq_gen}),
+                 cmd("cmp-during-gen", "compact", "1", %{
+                   "expected_seq" => seq_gen,
+                   "when_busy" => "reject"
+                 }),
                  opts
                )
 
@@ -621,7 +792,10 @@ defmodule H.CompactionIntegrationTest do
       assert {:error, {:conflict, "conversation_busy"}} =
                Daemon.execute_command(
                  "s-busy",
-                 cmd("cmp-during-us", "compact", "1", %{"expected_seq" => seq_us}),
+                 cmd("cmp-during-us", "compact", "1", %{
+                   "expected_seq" => seq_us,
+                   "when_busy" => "reject"
+                 }),
                  opts
                )
 

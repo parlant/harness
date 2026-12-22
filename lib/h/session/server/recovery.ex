@@ -313,8 +313,29 @@ defmodule H.Session.Server.Recovery do
       end)
 
     {round_writes, final_state, round_effects} = advance_ready_tool_rounds(next_state, now)
-    effects = round_effects ++ collect_resume_effects(final_state)
-    {writes ++ round_writes, final_state, effects}
+
+    {queued_writes, final_state, queued_effects} =
+      Enum.reduce(final_state.conversations, {[], final_state, []}, fn {cid, _}, {ws, st, es} ->
+        active =
+          Enum.any?(st.tasks, fn {_id, t} ->
+            t.owner == {:conversation, cid} and t.status != "terminal" and
+              not (t.kind == "compaction" and t.status == "waiting" and
+                     t.checkpoint["phase"] == "queued")
+          end)
+
+        if active do
+          {ws, st, es}
+        else
+          case Submissions.promote_queued_compaction(cid, st, now) do
+            {:ok, w, _, eff, st} -> {ws ++ w, st, es ++ eff}
+            {:error, w, st} -> {ws ++ w, st, es}
+            :none -> {ws, st, es}
+          end
+        end
+      end)
+
+    effects = round_effects ++ queued_effects ++ collect_resume_effects(final_state)
+    {writes ++ round_writes ++ queued_writes, final_state, effects}
   end
 
   def recover_unclean_task(task, state, now) do

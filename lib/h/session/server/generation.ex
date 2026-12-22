@@ -927,18 +927,38 @@ defmodule H.Session.Server.Generation do
       {sub_writes, state} = Submissions.settle(sub_ids, :done, entry_id, state, now)
       state = State.put_task(state, done_gen)
 
+      promotion = Submissions.promote_queued_compaction(cid, state, now)
+
+      state =
+        case promotion do
+          {:ok, _, _, _, next_state} -> next_state
+          {:error, _, next_state} -> next_state
+          :none -> state
+        end
+
       {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
-        Submissions.drain_inbox(cid, state, now, nil)
+        Submissions.drain_inbox(
+          cid,
+          state,
+          now,
+          if(match?({:ok, _, _, _, _}, promotion), do: "steer", else: :all)
+        )
 
       {next_run_writes, next_live, next_effects, state} =
-        if drained_entries == [] do
-          live = %{}
-          {[], live, [], State.put_doc(state, cid, "live", live)}
-        else
-          {next_gen, live, state} =
-            Submissions.start_pending_generation(cid, next_sub_ids, state, now)
+        case promotion do
+          {:ok, writes, live, effects, state} ->
+            {writes, live, effects, state}
 
-          {[{:put_task, next_gen}], live, [{:spawn_generation, cid, next_gen.id}], state}
+          _ ->
+            if drained_entries == [] do
+              live = %{}
+              {[], live, [], State.put_doc(state, cid, "live", live)}
+            else
+              {next_gen, live, state} =
+                Submissions.start_pending_generation(cid, next_sub_ids, state, now)
+
+              {[{:put_task, next_gen}], live, [{:spawn_generation, cid, next_gen.id}], state}
+            end
         end
 
       all_entries = [entry | drained_entries]
@@ -949,6 +969,10 @@ defmodule H.Session.Server.Generation do
           sub_writes ++
           drained_sub_writes ++
           [{:put_task, done_gen}] ++
+          case promotion do
+            {:error, writes, _} -> writes
+            _ -> []
+          end ++
           next_run_writes ++
           [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}] ++
           if(inbox_ops == [],
@@ -1282,24 +1306,33 @@ defmodule H.Session.Server.Generation do
         {sub_writes, state} =
           Submissions.settle(sub_ids, :unanswered, "model_error", state, now)
 
-        next_live = %{
-          "run_failure" => Map.put(failure, "reason", "model_error")
-        }
+        state = State.put_task(state, done_task)
+        promotion = Submissions.promote_queued_compaction(cid, state, now)
 
-        state =
-          state
-          |> State.put_task(done_task)
-          |> State.put_doc(cid, "live", next_live)
+        {promotion_writes, next_live, effects, state} =
+          case promotion do
+            {:ok, writes, live, effects, state} ->
+              {writes, live, effects, state}
+
+            {:error, writes, state} ->
+              live = %{"run_failure" => Map.put(failure, "reason", "model_error")}
+              {writes, live, [], State.put_doc(state, cid, "live", live)}
+
+            :none ->
+              live = %{"run_failure" => Map.put(failure, "reason", "model_error")}
+              {[], live, [], State.put_doc(state, cid, "live", live)}
+          end
 
         staged = %{
           raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:error, err}}},
           writes:
             [{:put_task, done_task}] ++
               sub_writes ++
+              promotion_writes ++
               [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}],
           conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
           submissions: [],
-          effects: [],
+          effects: effects,
           reply_from: nil,
           receipt: nil
         }

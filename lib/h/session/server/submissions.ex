@@ -5,7 +5,8 @@ defmodule H.Session.Server.Submissions do
   `H.Session.Server` and `H.Session.UserShell`.
   """
 
-  alias H.{Context, Storage, Submission, Task}
+  alias H.{Context, Document, Storage, Submission, Task}
+  alias H.Session.Compaction
   alias H.Session.Server.State
 
   @max_recent_submissions 256
@@ -97,17 +98,91 @@ defmodule H.Session.Server.Submissions do
     end
   end
 
+  @doc "Promotes the oldest queued manual compaction at a turn boundary, before inbox follow-ups."
+  def promote_queued_compaction(cid, state, now) do
+    queued =
+      state.tasks
+      |> Map.values()
+      |> Enum.filter(
+        &(&1.kind == "compaction" and &1.status == "waiting" and
+            &1.owner == {:conversation, cid} and &1.checkpoint["phase"] == "queued")
+      )
+      |> Enum.min_by(& &1.id, fn -> nil end)
+
+    if queued do
+      {:ok, entries, state} = State.load_visible_entries(state, cid)
+
+      case Compaction.prepare(entries,
+             keep_recent_chars: state.compaction_keep_recent_chars,
+             max_tokens: state.compaction_max_tokens
+           ) do
+        {:ok, prep} ->
+          cp = queued.checkpoint
+
+          task = %{
+            queued
+            | status: "pending",
+              updated_at: now,
+              checkpoint:
+                cp
+                |> Map.put("phase", "summarize")
+                |> Map.put("kept_from_id", prep.kept_from_id)
+                |> Map.put("max_tokens", prep.max_tokens)
+          }
+
+          live = %{
+            "compaction" => %{
+              "task_id" => to_string(task.id),
+              "kept_from_id" => prep.kept_from_id,
+              "status" => "pending"
+            }
+          }
+
+          state = state |> State.put_task(task) |> State.put_doc(cid, "live", live)
+
+          {:ok,
+           [
+             {:put_task, task},
+             {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+           ], live, [{:spawn_compaction, cid, task.id}], state}
+
+        {:error, reason} ->
+          task =
+            Task.complete(queued, %{"status" => "unanswered", "reason" => to_string(reason)}, now)
+
+          {sub_writes, state} =
+            settle(
+              queued.checkpoint["submission_ids"],
+              :unanswered,
+              to_string(reason),
+              state,
+              now
+            )
+
+          state = State.put_task(state, task)
+          {:error, [{:put_task, task} | sub_writes], state}
+      end
+    else
+      :none
+    end
+  end
+
   def drain_inbox(cid, state, now, filter_mode) do
     inbox = state.docs[cid]["inbox"] || []
 
     {matching, remaining} =
-      if is_nil(filter_mode) do
+      if filter_mode in [nil, :all] do
         {inbox, []}
       else
         Enum.split_with(inbox, &(Map.get(&1, "when_busy") == filter_mode))
       end
 
-    if matching == [] do
+    if matching == [] or
+         (is_nil(filter_mode) and
+            Enum.any?(state.tasks, fn {_id, t} ->
+              t.kind == "compaction" and t.status == "waiting" and
+                t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+            end)) do
       {[], [], [], [], state}
     else
       {entries, sub_writes, sub_ids, state} =

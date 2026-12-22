@@ -122,10 +122,13 @@ defmodule H.Session.Compaction do
     with {:ok, args} <-
            Schema.validate_map(raw_args, [
              {:expected_seq, {:int, min: 0}, required: true},
-             {:instructions, :string, required: false, nullable: true}
+             {:instructions, :string, required: false, nullable: true},
+             {:when_busy, {:enum, ["reject", "queue"]}, default: "queue"}
            ]) do
       instructions = non_empty_string(Map.get(args, :instructions))
-      {:ok, %{expected_seq: args.expected_seq, instructions: instructions}}
+
+      {:ok,
+       %{expected_seq: args.expected_seq, instructions: instructions, when_busy: args.when_busy}}
     end
   end
 
