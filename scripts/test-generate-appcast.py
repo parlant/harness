@@ -192,6 +192,8 @@ class GenerateAppcastTest(unittest.TestCase):
             self.assertIn("Show the version changelog directly", description)
             self.assertIn("Restore readable code-block text", description)
             self.assertIn("Align the empty-folder message", description)
+            self.assertIn("Queue a manual /compact", description)
+            self.assertIn("Start with short examples", description)
             self.assertIn("Full release notes &amp; downloads", description)
             self.assertNotIn("commit candidate", description)
 

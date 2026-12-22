@@ -10,6 +10,14 @@
 - Copy inline code with a small button on hover or keyboard focus; on touch devices the button stays visible.
 - Align the empty-folder message with the folder heading in the Inbox.
 
+## Conversation workflow
+
+- Queue a manual /compact while the conversation is working. H summarizes at a safe turn boundary before follow-up messages, instead of reporting "conversation_busy".
+
+## Extend H
+
+- Start with short examples for a compatible provider catalog, a custom tool in a Coding-derived harness, or a full harness profile with its own tools.
+
 ## Daemon startup
 
 - Check configured network bind addresses during startup preflight. An unavailable address now fails configuration validation before an upgrade stops the running daemon.
