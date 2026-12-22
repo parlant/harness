@@ -340,7 +340,12 @@ defmodule H.Session.Server.Generation do
     {sub_writes, state} = Submissions.settle(sub_ids, :unanswered, reason, state, now)
 
     next_live =
-      compaction_failure(state.docs[cid]["live"], comp_task, reason, "Compaction aborted")
+      if comp_task.checkpoint["phase"] == "queued" do
+        # No provider attempt took place; do not mask an existing live failure.
+        state.docs[cid]["live"] || %{}
+      else
+        compaction_failure(state.docs[cid]["live"], comp_task, reason, "Compaction aborted")
+      end
 
     state = State.put_doc(state, cid, "live", next_live)
 
@@ -1044,21 +1049,25 @@ defmodule H.Session.Server.Generation do
             |> Map.delete("workspace_wait")
             |> Map.put("run_failure", failure)
 
-          state =
-            state
-            |> State.put_task(done_gen)
-            |> State.put_doc(cid, "live", next_live)
+          state = State.put_task(state, done_gen)
 
+          {promotion_writes, next_live, promotion_effects, state} =
+            case Submissions.promote_queued_compaction(cid, state, now) do
+              {:ok, writes, live, effects, state} -> {writes, live, effects, state}
+              {:error, writes, state} -> {writes, next_live, [], state}
+              :none -> {[], next_live, [], state}
+            end
+
+          state = State.put_doc(state, cid, "live", next_live)
           all_entries = [entry | synthetic_entries]
 
           writes =
             Enum.map(all_entries, &{:append_entry, &1}) ++
               usage_writes ++
               sub_writes ++
-              [
-                {:put_task, done_gen},
-                {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
-              ]
+              [{:put_task, done_gen}] ++
+              promotion_writes ++
+              [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
 
           doc_ops =
             %{"live" => [["replace", next_live]]}
@@ -1069,7 +1078,7 @@ defmodule H.Session.Server.Generation do
             writes: writes,
             conv_events: %{cid => %{entries: all_entries, doc_ops: doc_ops}},
             submissions: [],
-            effects: [],
+            effects: promotion_effects,
             reply_from: nil,
             receipt: nil
           }

@@ -7,7 +7,7 @@ defmodule H.Session.Server.Recovery do
 
   alias H.{Document, Storage, Submission, Task}
   alias H.Session.{Signals, UserShell}
-  alias H.Session.Server.{Generation, State, Stream, Submissions, Tools}
+  alias H.Session.Server.{Commands, Generation, State, Stream, Submissions, Tools}
 
   @default_persist_within_ms 1_000
   @default_ephemeral_interval_ms 50
@@ -334,7 +334,9 @@ defmodule H.Session.Server.Recovery do
         end
       end)
 
-    effects = round_effects ++ queued_effects ++ collect_resume_effects(final_state)
+    # Promotion and tool-round reconciliation can both produce resume effects for
+    # tasks visible in final_state. Never dispatch the same task twice on open.
+    effects = Enum.uniq(round_effects ++ queued_effects ++ collect_resume_effects(final_state))
     {writes ++ round_writes ++ queued_writes, final_state, effects}
   end
 
@@ -473,7 +475,7 @@ defmodule H.Session.Server.Recovery do
 
   def stage_worker_crashed(tid, attempt_id, reason, state) do
     if UserShell.unsafe_task?(Map.get(state.tasks, tid)) do
-      UserShell.stage_crashed(tid, attempt_id, reason, state)
+      Commands.stage_user_shell_crashed(tid, attempt_id, reason, state)
     else
       do_stage_worker_crashed(tid, attempt_id, reason, state)
     end

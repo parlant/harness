@@ -124,6 +124,19 @@ defmodule H.Session.CompactionTest do
       assert {:error, _} = Compaction.validate_args(%{"expected_seq" => "7"})
       assert {:error, _} = Compaction.validate_args(%{"expected_seq" => 1, "instructions" => 42})
     end
+
+    test "validates busy policy independently of submit's steer/follow_up policy" do
+      assert {:ok, %{when_busy: "queue"}} =
+               Compaction.validate_args(%{"expected_seq" => 0})
+
+      assert {:ok, %{when_busy: "reject"}} =
+               Compaction.validate_args(%{"expected_seq" => 0, "when_busy" => "reject"})
+
+      for policy <- ["steer", "follow_up", "start", nil, 1] do
+        assert {:error, _} =
+                 Compaction.validate_args(%{"expected_seq" => 0, "when_busy" => policy})
+      end
+    end
   end
 
   describe "prepare/2" do

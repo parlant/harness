@@ -46,6 +46,13 @@ defmodule H.Session.Server.Commands do
     end
   end
 
+  def stage_user_shell_crashed(tid, attempt_id, reason, state) do
+    case UserShell.stage_crashed(tid, attempt_id, reason, state) do
+      {:skip, next_state} -> {:skip, next_state}
+      {:batch, staged, next_state} -> maybe_drain_inbox_after_user_shell(tid, staged, next_state)
+    end
+  end
+
   # Command dispatch
 
   defp dispatch(from, "submit", cid, req_id, fp, args, state, _staged_rev) do
@@ -351,7 +358,11 @@ defmodule H.Session.Server.Commands do
   end
 
   defp stage_submit_continue(from, cid, req_id, fp, state, now) do
-    if State.conversation_busy?(state, cid) do
+    if State.conversation_busy?(state, cid) or
+         Enum.any?(state.tasks, fn {_id, t} ->
+           t.kind == "compaction" and t.status == "waiting" and
+             t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+         end) do
       {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
     else
       {:ok, sub_id, store} = Storage.mint_id(state.store)
@@ -883,6 +894,19 @@ defmodule H.Session.Server.Commands do
 
                 "generation" ->
                   {w, st, eff} = Generation.abort_generation_run(task, cid, reason, state, now)
+
+                  {w, st, eff} =
+                    case Submissions.promote_queued_compaction(cid, st, now) do
+                      {:ok, promotion_writes, _live, promotion_effects, st} ->
+                        {w ++ promotion_writes, st, eff ++ promotion_effects}
+
+                      {:error, promotion_writes, st} ->
+                        {w ++ promotion_writes, st, eff}
+
+                      :none ->
+                        {w, st, eff}
+                    end
+
                   {w, build_conv_event(w, st.docs[cid]["live"]), eff, st}
 
                 "compaction" ->
@@ -891,6 +915,19 @@ defmodule H.Session.Server.Commands do
 
                 "user_shell" ->
                   {w, st, eff} = UserShell.stage_abort(task, cid, reason, state, now)
+
+                  {w, st, eff} =
+                    case Submissions.promote_queued_compaction(cid, st, now) do
+                      {:ok, promotion_writes, _live, promotion_effects, st} ->
+                        {w ++ promotion_writes, st, eff ++ promotion_effects}
+
+                      {:error, promotion_writes, st} ->
+                        {w ++ promotion_writes, st, eff}
+
+                      :none ->
+                        {w, st, eff}
+                    end
+
                   {w, build_conv_event(w, st.docs[cid]["live"]), eff, st}
 
                 _ ->
@@ -1427,7 +1464,12 @@ defmodule H.Session.Server.Commands do
     cid = task && task.checkpoint["conversation_id"]
     inbox = (cid && get_in(state.docs, [cid, "inbox"])) || []
 
-    if is_nil(task) or task.cancelled == true or inbox == [] do
+    if is_nil(task) or
+         (inbox == [] and
+            not Enum.any?(state.tasks, fn {_id, t} ->
+              t.kind == "compaction" and t.status == "waiting" and
+                t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+            end)) do
       {:batch, staged, state}
     else
       now = System.system_time(:millisecond)

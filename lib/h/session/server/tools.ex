@@ -401,17 +401,24 @@ defmodule H.Session.Server.Tools do
           |> Map.delete("workspace_wait")
           |> Map.put("run_failure", failure)
 
-        state =
-          state
-          |> State.put_task(done_gen)
-          |> State.put_doc(cid, "live", next_live)
+        state = State.put_task(state, done_gen)
+
+        {promotion_writes, next_live, effects, state} =
+          case Submissions.promote_queued_compaction(cid, state, now) do
+            {:ok, writes, live, effects, state} -> {writes, live, effects, state}
+            {:error, writes, state} -> {writes, next_live, [], state}
+            :none -> {[], next_live, [], state}
+          end
+
+        state = State.put_doc(state, cid, "live", next_live)
 
         writes =
           [{:put_task, done_gen}] ++
             sub_writes ++
+            promotion_writes ++
             [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
 
-        {writes, state, []}
+        {writes, state, effects}
 
       :ok ->
         turns = gen_task.checkpoint["turns"] || 1
