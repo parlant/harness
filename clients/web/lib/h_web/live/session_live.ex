@@ -2328,10 +2328,15 @@ defmodule HWeb.SessionLive do
       envelope = build_envelope(socket, "compact", args, request_id)
 
       case Backend.execute_command(socket.assigns.session_id, envelope) do
-        {:ok, _receipt} ->
+        {:ok, receipt} ->
+          message =
+            if Map.get(receipt, :status) == "queued",
+              do: "Compaction queued; it will start after the current work.",
+              else: "Compaction requested."
+
           {:noreply,
            socket
-           |> assign(error_banner: nil, info_banner: "Compaction requested.")
+           |> assign(error_banner: nil, info_banner: message)
            |> clear_composer_and_draft()}
 
         {:error, reason} ->
