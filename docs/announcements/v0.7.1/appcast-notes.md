@@ -13,3 +13,4 @@
 ## Daemon startup
 
 - Check configured network bind addresses during startup preflight. An unavailable address now fails configuration validation before an upgrade stops the running daemon.
+- Update Plug to 1.21.0 to address a local temporary-upload file permissions advisory.
