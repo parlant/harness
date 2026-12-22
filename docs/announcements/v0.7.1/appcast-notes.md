@@ -9,3 +9,7 @@
 - Restore readable code-block text and consistent console styling, including when a block has a sticky copy control.
 - Copy inline code with a small button on hover or keyboard focus; on touch devices the button stays visible.
 - Align the empty-folder message with the folder heading in the Inbox.
+
+## Daemon startup
+
+- Check configured network bind addresses during startup preflight. An unavailable address now fails configuration validation before an upgrade stops the running daemon.

@@ -39,6 +39,19 @@ defmodule H.ExtensionsTest do
   end
 
   describe "CLI.main/1 --check-config" do
+    test "rejects an unavailable bind address before reporting startup configuration OK", ctx do
+      File.write!(
+        Path.join(ctx.data_dir, "network.json"),
+        ~s({"bind_addresses":["127.0.0.1","192.0.2.1"]})
+      )
+
+      assert {output, 1} = check_config(ctx)
+      assert output =~ "Cannot bind 192.0.2.1 (eaddrnotavail)"
+      assert output =~ "Bring up its interface or remove the address from network.json"
+      refute output =~ "configuration OK"
+      assert File.ls!(ctx.data_dir) == ["network.json"]
+    end
+
     test "accepts a path policy with only the required callbacks", ctx do
       compile_fixture(ctx.package)
       configure(ctx, [policy_entry("required_only", ["personal", "work"])])

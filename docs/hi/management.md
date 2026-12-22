@@ -203,8 +203,15 @@ unique literal IPv4 addresses assigned to the host, not hostnames or
 wildcards. Each address gets the API (port `4100` by default) and, in the
 bundle, the web inbox (port `4200` by default). Restart to apply changes.
 An unavailable address prevents startup; bring up the interface or remove
-its address first. `hi` still uses the local Unix socket by default and
-restricts its HTTP connections to loopback.
+its address first. Startup configuration checks also probe address availability
+(without starting listeners), so upgrades refuse before stopping the old daemon.
+If launchd keeps retrying a failed startup (`state = spawn scheduled`, no PID,
+`last exit code = 1`), check `h-daemon.log` and `network.json` for an address
+that is no longer assigned to the host. Restore the interface or remove that
+address, let the old service start, then retry activation. A scheduled spawn
+is not a confirmed shutdown; do not bypass the installer's shutdown guard.
+`hi` still uses the local Unix socket by default and restricts its HTTP
+connections to loopback.
 
 These listeners use plain HTTP and the owner token grants access to sessions
 and host tools. Bind non-loopback addresses only on a trusted, encrypted

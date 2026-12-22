@@ -37,6 +37,7 @@ defmodule H.Daemon.CLI do
           |> maybe_put_bundle_override()
 
         with {:ok, addresses} <- H.Daemon.Network.load(dir),
+             :ok <- H.Daemon.Network.check_bind_addresses(addresses),
              result when result in [:ok, :disabled] <- web(:configure, addresses),
              {:ok, opts, _} <- H.Extensions.load(ext_opts),
              {:ok, opts} <- H.Provider.Compatible.load(opts),
@@ -54,6 +55,7 @@ defmodule H.Daemon.CLI do
         _ = H.Daemon.SignalHandler.install(self())
 
         with {:ok, addresses} <- H.Daemon.Network.load(dir),
+             :ok <- H.Daemon.Network.check_bind_addresses(addresses),
              :ok <- web(:start, addresses),
              {:ok, _} <-
                H.serve(

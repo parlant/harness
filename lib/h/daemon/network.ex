@@ -22,6 +22,25 @@ defmodule H.Daemon.Network do
     end
   end
 
+  def check_bind_addresses(addresses) do
+    Enum.reduce_while(addresses, :ok, fn ip, :ok ->
+      # An ephemeral UDP bind checks availability without listening, sending
+      # traffic, or conflicting with the running daemon's TCP ports.
+      case :gen_udp.open(0, [:binary, ip: ip, active: false]) do
+        {:ok, socket} ->
+          :gen_udp.close(socket)
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt,
+           {:error,
+            {:network_config,
+             "Cannot bind #{:inet.ntoa(ip)} (#{reason}). " <>
+               "Bring up its interface or remove the address from network.json"}}}
+      end
+    end)
+  end
+
   defp parse([_ | _] = addresses) do
     addresses =
       Enum.map(addresses, fn
