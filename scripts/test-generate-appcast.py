@@ -175,12 +175,12 @@ class GenerateAppcastTest(unittest.TestCase):
             )
             verify_ed25519_openssl(zip_path, pubkey_raw, enc.attrib[f"{SPARKLE_NS}edSignature"])
 
-    def test_v071_includes_changelog_in_sparkle_dialog(self) -> None:
+    def test_v072_includes_changelog_in_sparkle_dialog(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             rel_dir = Path(td)
-            (rel_dir / "H-v0.7.1-darwin-arm64.app.zip").write_bytes(b"test-zip")
+            (rel_dir / "H-v0.7.2-darwin-arm64.app.zip").write_bytes(b"test-zip")
             (rel_dir / "release-manifest.json").write_text(
-                json.dumps({"version": "0.7.1", "git_commit": "candidate"}), encoding="utf-8"
+                json.dumps({"version": "0.7.2", "git_commit": "candidate"}), encoding="utf-8"
             )
             env = os.environ.copy()
             env["H_ALLOW_UNSIGNED"] = "1"
