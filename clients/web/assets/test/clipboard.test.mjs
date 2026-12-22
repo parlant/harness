@@ -61,6 +61,7 @@ function codeButton(code) {
     isConnected: true,
     nextElementSibling: {textContent: "", matches: selector => selector === "[data-copy-status]"},
     closest(selector) {
+      if (selector === "[data-inline-code]") return null;
       assert.equal(selector, "[data-code-block]");
       return {querySelector(selector) {
         assert.equal(selector, ":scope > pre > code");
@@ -91,6 +92,26 @@ test("copies the current code text only and preserves message copy", async () =>
   await click(message);
   assert.deepEqual(written, ["  x < y & z\n\tpass\n", code.textContent, message.dataset.copyText]);
   assert.equal(message.dataset.copied, "true");
+});
+
+test("copies inline code without picking up neighboring text or controls", async () => {
+  const written = [];
+  const {click} = setup({writeText: async text => written.push(text)});
+  const code = {textContent: "<a & b>"};
+  const button = {
+    dataset: {}, isConnected: true,
+    nextElementSibling: {textContent: "", matches: selector => selector === "[data-copy-status]"},
+    closest(selector) {
+      assert.equal(selector, "[data-inline-code]");
+      return {querySelector(selector) {
+        assert.equal(selector, ":scope > code");
+        return code;
+      }};
+    }
+  };
+  await click(button);
+  assert.deepEqual(written, ["<a & b>"]);
+  assert.equal(button.nextElementSibling.textContent, "Copied");
 });
 
 test("falls back inside the dialog and restores focus on success and failure", async () => {

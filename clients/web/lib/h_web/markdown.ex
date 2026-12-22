@@ -30,6 +30,15 @@ defmodule HWeb.Markdown do
     |> Phoenix.HTML.Safe.to_iodata()
   end
 
+  defp render_node({"code", _, children, _}, {:link, context}) do
+    ["<code>", render_nodes(children, context), "</code>"]
+  end
+
+  defp render_node({"code", _, children, _}, context) do
+    inline_code(%{code: children |> render_nodes(context) |> raw()})
+    |> Phoenix.HTML.Safe.to_iodata()
+  end
+
   defp render_node({"a", attrs, children, _}, {_, review_link} = context) do
     case List.keyfind(attrs, "href", 0) do
       {"href", "workspace:" <> path} when is_function(review_link, 1) ->
@@ -44,7 +53,7 @@ defmodule HWeb.Markdown do
                 {:aria_controls, "session-file-review"}
               ])
 
-            ["<a", attributes, ">", render_nodes(children, context), "</a>"]
+            ["<a", attributes, ">", render_nodes(children, {:link, context}), "</a>"]
 
           :error ->
             render_nodes(children, context)
@@ -57,7 +66,7 @@ defmodule HWeb.Markdown do
             {:safe, attributes} =
               attributes_escape(href: href, target: "_blank", rel: "noopener noreferrer")
 
-            ["<a", attributes, ">", render_nodes(children, context), "</a>"]
+            ["<a", attributes, ">", render_nodes(children, {:link, context}), "</a>"]
 
           _ ->
             render_nodes(children, context)
@@ -89,6 +98,21 @@ defmodule HWeb.Markdown do
   end
 
   defp render_node({_, _, children, _}, context), do: render_nodes(children, context)
+
+  defp inline_code(assigns) do
+    ~H"""
+    <span class="inline-code" data-inline-code><code>{@code}</code><button
+      type="button"
+      class="inline-code-copy-btn copy-btn"
+      data-copy-btn
+      aria-label="Copy inline code"
+      title="Copy inline code"
+    ><.icon name={:copy} class="toolbar-icon icon-copy" /><.icon
+      name={:check}
+      class="toolbar-icon icon-check"
+    /></button><span class="inline-code-copy-feedback" role="status" data-copy-status></span></span>
+    """
+  end
 
   defp code_block(assigns) do
     ~H"""

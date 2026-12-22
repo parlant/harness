@@ -1355,6 +1355,7 @@
 
   .markdown :is(.markdown-code-block, pre) {
     margin-block: 0.75em;
+    color: var(--text);
     background: var(--surface-2);
     border: 1px solid color-mix(in srgb, var(--h-border) 70%, transparent);
     border-radius: 10px;
@@ -1364,6 +1365,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     isolation: isolate;
+    overflow: clip;
   }
 
   .markdown-code-block > pre,
@@ -1379,11 +1381,12 @@
     tab-size: 4;
   }
 
-  .markdown-code-block > pre {
+  .markdown .markdown-code-block > pre {
     margin: 0;
     padding-inline-end: 46px;
     border: 0;
-    background: none;
+    background: transparent;
+    color: inherit;
     border-radius: inherit;
   }
 
@@ -1441,6 +1444,7 @@
   .markdown pre code {
     padding: 0;
     background: none;
+    color: inherit;
     font-size: 13px;
   }
 
@@ -1448,6 +1452,67 @@
     color: #e6edf3;
     background: #0d1117;
     border-color: #30363d;
+  }
+
+  .markdown .console-block > pre {
+    background: transparent;
+    color: inherit;
+  }
+
+  .inline-code {
+    display: inline;
+    white-space: normal;
+  }
+
+  .inline-code-copy-btn {
+    display: inline-flex;
+    vertical-align: middle;
+    align-items: center;
+    justify-content: center;
+    width: 1.3em;
+    height: 1.3em;
+    padding: 0;
+    margin-inline-start: 0.15em;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  .inline-code-copy-btn .toolbar-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  .inline-code:hover .inline-code-copy-btn,
+  .inline-code-copy-btn:focus-visible,
+  .inline-code-copy-btn[data-copied="true"],
+  .inline-code-copy-btn[data-copy-error] {
+    opacity: 1;
+  }
+
+  .inline-code-copy-btn:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .inline-code-copy-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  @media (hover: none) {
+    .inline-code-copy-btn {
+      opacity: 1;
+      min-width: 24px;
+      min-height: 24px;
+    }
+  }
+
+  .inline-code-copy-feedback {
+    @apply sr-only;
   }
 
   .markdown blockquote {
@@ -2340,6 +2405,16 @@
 
   .inbox-group-header {
     @apply flex items-center justify-between gap-2 py-2 px-3 bg-base-200 border-b border-base-300;
+  }
+
+  /* Match the header's horizontal inset when a filtered folder has no rows. */
+  .inbox-group > .inbox-empty {
+    margin: 0;
+    padding: 10px 12px;
+  }
+
+  .inbox-tree.is-compact .inbox-group > .inbox-empty {
+    padding-inline: 8px;
   }
 
   .inbox-tree.is-compact .inbox-group-header {

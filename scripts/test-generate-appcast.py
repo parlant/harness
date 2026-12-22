@@ -141,6 +141,8 @@ class GenerateAppcastTest(unittest.TestCase):
             zip_path = rel_dir / "H-v0.6.0-rc.1-darwin-arm64.app.zip"
             zip_path.write_bytes(b"prerelease-zip")
 
+            notes_path = td_path / "notes.md"
+            notes_path.write_text('# H v0.6.0-rc.1\n\n- Test prerelease notes & <script>.\n', encoding="utf-8")
             env = os.environ.copy()
             env.pop("H_SPARKLE_PRIVATE_KEY", None)
             env.pop("H_SIGNING_KEY", None)
@@ -153,6 +155,8 @@ class GenerateAppcastTest(unittest.TestCase):
                     str(rel_dir),
                     "--version",
                     "0.6.0-rc.1",
+                    "--notes-file",
+                    str(notes_path),
                     "--download-base-url",
                     "https://example.test/releases/v0.6.0-rc.1",
                 ],
@@ -163,12 +167,47 @@ class GenerateAppcastTest(unittest.TestCase):
             root = ET.parse(rel_dir / "appcast.xml").getroot()
             item = root.find("./channel/item")
             self.assertEqual(item.findtext(f"{SPARKLE_NS}channel"), "beta")
+            self.assertIn("Test prerelease notes &amp; &lt;script&gt;", item.findtext("description"))
             enc = item.find("enclosure")
             self.assertEqual(
                 enc.attrib["url"],
                 "https://example.test/releases/v0.6.0-rc.1/H-v0.6.0-rc.1-darwin-arm64.app.zip",
             )
             verify_ed25519_openssl(zip_path, pubkey_raw, enc.attrib[f"{SPARKLE_NS}edSignature"])
+
+    def test_v071_includes_changelog_in_sparkle_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rel_dir = Path(td)
+            (rel_dir / "H-v0.7.1-darwin-arm64.app.zip").write_bytes(b"test-zip")
+            (rel_dir / "release-manifest.json").write_text(
+                json.dumps({"version": "0.7.1", "git_commit": "candidate"}), encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env["H_ALLOW_UNSIGNED"] = "1"
+            env.pop("H_SIGNING_KEY", None)
+            env.pop("H_SIGNING_KEY_PEM", None)
+            env.pop("H_SPARKLE_PRIVATE_KEY", None)
+            subprocess.run([sys.executable, str(GEN_SCRIPT), str(rel_dir)], env=env, check=True)
+            description = ET.parse(rel_dir / "appcast.xml").getroot().findtext("./channel/item/description")
+            self.assertIn("Show the version changelog directly", description)
+            self.assertIn("Restore readable code-block text", description)
+            self.assertIn("Align the empty-folder message", description)
+            self.assertIn("Full release notes &amp; downloads", description)
+            self.assertNotIn("commit candidate", description)
+
+    def test_missing_changelog_fails_instead_of_publishing_link_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rel_dir = Path(td)
+            (rel_dir / "H-v9.9.9-darwin-arm64.app.zip").write_bytes(b"test-zip")
+            env = os.environ.copy()
+            env["H_ALLOW_UNSIGNED"] = "1"
+            result = subprocess.run(
+                [sys.executable, str(GEN_SCRIPT), str(rel_dir), "--version", "9.9.9"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("No changelog for H v9.9.9", result.stderr)
+            self.assertFalse((rel_dir / "appcast.xml").exists())
 
     def test_skips_cleanly_when_no_macos_app_zip_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:

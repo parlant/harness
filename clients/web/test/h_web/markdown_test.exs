@@ -80,12 +80,16 @@ defmodule HWeb.MarkdownTest do
         |> safe_to_string()
 
       assert html =~ "<h2>Summary</h2>"
-      assert html =~ "<li><strong>Changed</strong> <code>app.ex</code></li>"
+
+      assert html =~
+               "<li><strong>Changed</strong> <span class=\"inline-code\" data-inline-code><code>app.ex</code>"
+
+      assert html =~ ~s(aria-label="Copy inline code")
       assert html =~ ~s(href="https://example.org/docs?a=1&amp;b=2")
       assert html =~ "<table><thead><tr><th>Item</th>"
     end
 
-    test "adds one labeled copy button per code block, but not for inline code" do
+    test "adds one labeled copy button per code block and one for inline code" do
       html =
         "Inline `example`.\n\n```text\nfirst\n\t  second & <third>\n\n```\n\n    indented"
         |> Markdown.render()
@@ -99,10 +103,29 @@ defmodule HWeb.MarkdownTest do
                "Copy code"
              ]
 
-      assert LazyHTML.query(doc, "p code") |> LazyHTML.text() == "example"
+      assert LazyHTML.query(doc, "p [data-inline-code] > code") |> LazyHTML.text() == "example"
+
+      assert doc
+             |> LazyHTML.query("p [data-inline-code] button[data-copy-btn]")
+             |> LazyHTML.attribute("aria-label") == ["Copy inline code"]
+
       refute html =~ "data-copy-text"
       assert html =~ "<pre><code>first\n\t  second &amp; &lt;third&gt;\n</code></pre>"
       assert html =~ "<pre><code>indented</code></pre>"
+    end
+
+    test "escapes inline code and avoids nested buttons inside links" do
+      html =
+        Markdown.render("`<x & y>` [open `file.txt`](https://example.org)") |> safe_to_string()
+
+      doc = LazyHTML.from_fragment(html)
+      assert LazyHTML.query(doc, "[data-inline-code] code") |> LazyHTML.text() == "<x & y>"
+
+      assert LazyHTML.query(doc, "[data-inline-code] button") |> LazyHTML.attribute("aria-label") ==
+               ["Copy inline code"]
+
+      assert LazyHTML.query(doc, "a button") |> LazyHTML.attribute("aria-label") == []
+      assert html =~ "&lt;x &amp; y&gt;"
     end
 
     test "renders a partial console fence as copyable text without interpreting its contents" do

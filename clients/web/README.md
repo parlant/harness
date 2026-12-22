@@ -146,10 +146,12 @@ width) and assistant replies as full-width Markdown prose. Assistant replies
 render Markdown while streaming and after commit; fenced `console` and shell
 blocks use a scrollable terminal style and are never executed. Use **Copy code**
 in a block's top-right corner to copy just that block. The button stays visible
-while scrolling through the block. The separate message copy button below the
-card still copies the full reply as Markdown. User text stays plain, and attached
-screenshots display in the transcript. Markdown does not render raw HTML or fetch
-arbitrary image URLs. Message status and **Fork** remain below the card.
+while scrolling through the block. Inline code has its own small copy button on
+hover (always visible on touch devices); it copies only that code fragment. The
+separate message copy button below the card still copies the full reply as
+Markdown. User text stays plain, and attached screenshots display in the
+transcript. Markdown does not render raw HTML or fetch arbitrary image URLs.
+Message status and **Fork** remain below the card.
 
 ### Show screenshots and recordings in an assistant reply
 

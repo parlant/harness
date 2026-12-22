@@ -151,8 +151,43 @@ def _render_inline(text: str) -> str:
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
 
 
-def load_release_notes_html(repo_root: Path, version: str, commit: str) -> str:
-    """Render concise HTML release notes from websites/shared/data/releases.yml if present."""
+def render_markdown_notes(path: Path) -> str:
+    """Render the small, controlled Markdown subset used by versioned appcast notes."""
+    parts: list[str] = []
+    in_list = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("- "):
+            if not in_list:
+                parts.append("<ul>")
+                in_list = True
+            parts.append(f"<li>{_render_inline(line[2:])}</li>")
+            continue
+        if in_list:
+            parts.append("</ul>")
+            in_list = False
+        if line.startswith("## "):
+            parts.append(f"<h3>{_render_inline(line[3:])}</h3>")
+        elif line.startswith("# "):
+            parts.append(f"<h2>{_render_inline(line[2:])}</h2>")
+        elif line:
+            parts.append(f"<p>{_render_inline(line)}</p>")
+    if in_list:
+        parts.append("</ul>")
+    if not any(part.startswith("<li>") for part in parts):
+        raise SystemExit(f"Appcast notes must contain changelog items: {path}")
+    return "\n".join(parts)
+
+def load_release_notes_html(repo_root: Path, version: str, notes_file: Path | None = None) -> str:
+    """Render versioned appcast notes, or an already-published release ledger entry."""
+    if notes_file is None:
+        notes_file = repo_root / "docs" / "announcements" / f"v{version}" / "appcast-notes.md"
+    if notes_file.is_file():
+        notes = render_markdown_notes(notes_file)
+        return notes + '\n<p><a href="https://hiness.dev/releases/">Full release notes &amp; downloads</a></p>'
+    if notes_file != repo_root / "docs" / "announcements" / f"v{version}" / "appcast-notes.md":
+        raise SystemExit(f"Appcast notes file not found: {notes_file}")
+
     releases_yml = repo_root / "websites" / "shared" / "data" / "releases.yml"
     title = None
     summary = None
@@ -198,9 +233,11 @@ def load_release_notes_html(repo_root: Path, version: str, commit: str) -> str:
         items_html = "".join(f"<li>{_render_inline(h)}</li>" for h in highlights)
         parts.append(f"<ul>{items_html}</ul>")
 
-    if not parts:
-        short_commit = f" (commit <code>{html.escape(commit[:12])}</code>)" if commit else ""
-        parts.append(f"<p>H v{html.escape(version)}{short_commit}.</p>")
+    if not highlights:
+        raise SystemExit(
+            f"No changelog for H v{version}; add docs/announcements/v{version}/appcast-notes.md "
+            "before publishing the Sparkle appcast"
+        )
 
     parts.append(
         f'<p><a href="https://hiness.dev/releases/">Full release notes &amp; downloads</a></p>'
@@ -228,6 +265,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=None, help="Output path (defaults to <release-dir>/appcast.xml)")
     parser.add_argument("--version", default="", help="Override release version")
     parser.add_argument("--tag", default="", help="Override git tag (defaults to v<version>)")
+    parser.add_argument("--notes-file", type=Path, help="Version-specific Markdown changelog for appcast (defaults to docs/announcements/v<version>/appcast-notes.md)")
     parser.add_argument(
         "--download-base-url",
         default="",
@@ -254,7 +292,6 @@ def main() -> int:
     if not version:
         raise SystemExit("Could not determine release version (pass --version or provide release-manifest.json)")
     tag = args.tag.strip() or str(manifest.get("git_tag") or "").strip() or f"v{version}"
-    commit = str(manifest.get("git_commit") or "").strip()
 
     app_zips = find_app_zips(rel_dir, version)
     if not app_zips:
@@ -273,7 +310,7 @@ def main() -> int:
         download_base = f"https://github.com/{args.github_repo}/releases/download/{tag}"
 
     pub_date = format_datetime(datetime.now(timezone.utc))
-    notes_html = load_release_notes_html(repo_root, version, commit)
+    notes_html = load_release_notes_html(repo_root, version, args.notes_file)
     # Guard against literal ']]>' in CDATA
     notes_cdata = notes_html.replace("]]>", "]]]]><![CDATA[>")
     is_prerelease = "-" in version

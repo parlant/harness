@@ -36,6 +36,7 @@ export function installCopyButtons(doc = document, win = window) {
     const button = event.target.closest("[data-copy-btn]");
     if (!button) return;
     const text = button.dataset.copyText ??
+      button.closest("[data-inline-code]")?.querySelector(":scope > code")?.textContent ??
       button.closest("[data-code-block]")?.querySelector(":scope > pre > code")?.textContent;
     if (typeof text !== "string") return;
     event.preventDefault();
