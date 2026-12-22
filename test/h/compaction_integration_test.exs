@@ -410,6 +410,163 @@ defmodule H.CompactionIntegrationTest do
     end)
   end
 
+  test "idle conversation with a queued inbox starts manual compact before draining follow-ups" do
+    gate = make_ref()
+    test_pid = self()
+
+    %{opts: opts, cwd: cwd} =
+      start_daemon_env([
+        {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+        {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+        {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "Cancelled summary"}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Summary"}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Follow-up answer"}]}}
+      ])
+
+    sid = "idle-inbox-compact"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "placed"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("cancelled", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    assert_receive {:gate_entered, ^gate, _worker}
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("follow", "submit", "1", %{
+          "type" => "input",
+          "content" => "After compact"
+        }),
+        opts
+      )
+
+    {:ok, detail} = Daemon.get_session_detail(sid, opts)
+    running = Enum.find(detail.tasks, &(&1.kind == "compaction" and &1.status != "terminal"))
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("abort", "abort", "1", %{
+          "task_id" => to_string(running.id),
+          "reason" => "cancelled"
+        }),
+        opts
+      )
+
+    {:ok, {:snapshot, seq, bin}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+    assert [_] = JSON.decode!(bin)["docs"]["inbox"]
+
+    assert {:ok, %{status: "placed"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("idle-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+      if Enum.map(Enum.drop(items, 4), & &1.kind) == ["compaction", "user", "assistant"], do: true
+    end)
+
+    assert {:ok, %{status: "done"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("idle-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+  end
+
+  test "manual compact queued during automatic compact settles and does not strand inbox" do
+    gate = make_ref()
+    test_pid = self()
+    call = %{id: "auto-read", name: "read", arguments: %{"path" => "large.txt"}}
+
+    %{opts: opts, cwd: cwd} =
+      start_daemon_env([
+        {:reply, [], %{tool_calls: [call], content: [], finish_reason: "tool_calls"}},
+        {:reply, [], %{content: [%{type: "text", text: "Investigate"}]}},
+        {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "Summary"}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Original answer"}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Second summary"}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Follow-up answer"}]}}
+      ])
+
+    opts =
+      Keyword.put(opts, :auto_compaction, %{
+        :default => 100_000,
+        {:cwd, cwd, "fake:coder"} => 2_000
+      })
+
+    File.write!(Path.join(cwd, "large.txt"), String.duplicate("detail ", 2_000))
+    sid = "auto-queued-manual"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("initial", "submit", "1", %{
+          "type" => "input",
+          "content" => "Read large.txt"
+        }),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, worker}, 5_000
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("manual", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("later", "submit", "1", %{
+          "type" => "input",
+          "content" => "Later follow-up"
+        }),
+        opts
+      )
+
+    send(worker, {:release, gate})
+
+    wait_until(
+      fn ->
+        {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+
+        if Enum.map(items, & &1.kind) == [
+             "user",
+             "assistant",
+             "tool_result",
+             "compaction",
+             "assistant",
+             "user",
+             "compaction",
+             "assistant"
+           ],
+           do: true
+      end,
+      5_000
+    )
+
+    assert {:ok, %{status: "unanswered", reason: "already_compacted"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("manual", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+  end
+
   test "queued manual compaction persists its boundary and precedes follow-up generation" do
     gate = make_ref()
     test_pid = self()

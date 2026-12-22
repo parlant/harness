@@ -167,6 +167,28 @@ defmodule H.Session.Server.Submissions do
     end
   end
 
+  @doc "Settles a queued manual compact that cannot run after another compact committed."
+  def fail_queued_compaction(cid, state, now, reason) do
+    queued =
+      Enum.find(state.tasks, fn {_id, t} ->
+        t.kind == "compaction" and t.status == "waiting" and
+          t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+      end)
+
+    case queued do
+      {_id, task} ->
+        done = Task.complete(task, %{"status" => "unanswered", "reason" => reason}, now)
+
+        {sub_writes, state} =
+          settle(task.checkpoint["submission_ids"] || [], :unanswered, reason, state, now)
+
+        {[{:put_task, done} | sub_writes], State.put_task(state, done)}
+
+      nil ->
+        {[], state}
+    end
+  end
+
   def drain_inbox(cid, state, now, filter_mode) do
     inbox = state.docs[cid]["inbox"] || []
 
@@ -177,12 +199,7 @@ defmodule H.Session.Server.Submissions do
         Enum.split_with(inbox, &(Map.get(&1, "when_busy") == filter_mode))
       end
 
-    if matching == [] or
-         (is_nil(filter_mode) and
-            Enum.any?(state.tasks, fn {_id, t} ->
-              t.kind == "compaction" and t.status == "waiting" and
-                t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
-            end)) do
+    if matching == [] do
       {[], [], [], [], state}
     else
       {entries, sub_writes, sub_ids, state} =

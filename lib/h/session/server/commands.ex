@@ -1318,7 +1318,7 @@ defmodule H.Session.Server.Commands do
              (State.conversation_busy?(state, cid) or inbox != [])) ->
         {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
 
-      State.conversation_busy?(state, cid) or inbox != [] ->
+      State.conversation_busy?(state, cid) ->
         now = System.system_time(:millisecond)
         {:ok, sub_id, store} = Storage.mint_id(state.store)
         {:ok, task_id, store} = Storage.mint_id(store)

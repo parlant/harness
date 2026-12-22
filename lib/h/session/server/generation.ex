@@ -1427,6 +1427,12 @@ defmodule H.Session.Server.Generation do
 
         state = State.put_task(state, done_task)
 
+        # An automatic checkpoint has already compacted this boundary. A manual
+        # request queued behind it cannot run against the same history; settle it
+        # before the automatic run resumes and leaves follow-ups in the inbox.
+        {queued_writes, state} =
+          Submissions.fail_queued_compaction(cid, state, now, "already_compacted")
+
         {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
           Submissions.drain_inbox(cid, state, now, if(automatic?, do: "steer", else: nil))
 
@@ -1470,6 +1476,7 @@ defmodule H.Session.Server.Generation do
             sub_writes ++
             drained_sub_writes ++
             [{:put_task, done_task}] ++
+            queued_writes ++
             next_run_writes ++
             [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}] ++
             if(inbox_ops == [],
