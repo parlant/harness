@@ -1,6 +1,6 @@
 # Extensions
 
-This is the entry point for extending H. **Existing** sections describe code you can use or test today. **Proposed** sections are design contracts to review, not APIs, route guarantees, or release commitments. For managed and manual Codex setup, see [provider setup](providers.md).
+This is the entry point for extending H. Start with [three short examples](extensions/examples/README.md): [configure a provider](extensions/examples/provider.md), [add a tool to a Coding-derived harness](extensions/examples/coding-tool.md), or [build a distinct harness profile](extensions/examples/custom-harness.md). **Existing** sections describe code you can use or test today. **Proposed** sections are design contracts to review, not APIs, route guarantees, or release commitments. For managed and manual Codex setup, see [provider setup](providers.md).
 
 ## Choose the smallest boundary that owns the behavior
 

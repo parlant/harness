@@ -12,6 +12,10 @@ Build a local startup extension when you want to register a custom harness profi
 * Contents
 {:toc}
 
+## Start with a recipe
+
+Want a new model endpoint, a single tool, or a different agent profile? Start with [three small recipes in the source tree](https://github.com/parlant/harness/blob/main/docs/extensions/examples/README.md): [provider catalog](https://github.com/parlant/harness/blob/main/docs/extensions/examples/provider.md), [Coding + one tool](https://github.com/parlant/harness/blob/main/docs/extensions/examples/coding-tool.md), and [your own harness profile](https://github.com/parlant/harness/blob/main/docs/extensions/examples/custom-harness.md). The first needs no package. The other two use a new profile ID and the existing [greeting template](#build-the-greeting-template). A profile customizes instructions and tools, not H's session engine or provider transport.
+
 ## Choose a contract
 
 At startup, H calls `H.Extension.configure/2` with your JSON settings, the extension ID, and the daemon data directory. Validate the settings and return contribution registrations or child specs for H to supervise:
