@@ -99,7 +99,7 @@ defmodule H.Session.Server.Submissions do
   end
 
   @doc "Promotes the oldest queued manual compaction at a turn boundary, before inbox follow-ups."
-  def promote_queued_compaction(cid, state, now) do
+  def promote_queued_compaction(cid, state, now, staged_entries \\ []) do
     queued =
       state.tasks
       |> Map.values()
@@ -112,7 +112,7 @@ defmodule H.Session.Server.Submissions do
     if queued do
       {:ok, entries, state} = State.load_visible_entries(state, cid)
 
-      case Compaction.prepare(entries,
+      case Compaction.prepare(entries ++ staged_entries,
              keep_recent_chars: state.compaction_keep_recent_chars,
              max_tokens: state.compaction_max_tokens
            ) do

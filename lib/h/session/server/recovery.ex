@@ -557,8 +557,34 @@ defmodule H.Session.Server.Recovery do
             {[], state, []}
           end
 
-        effects = [{:release_lease, cid}] ++ round_effects ++ collect_task_effect(state, tid)
-        all_writes = writes ++ round_writes
+        {queued_writes, state, queued_effects} =
+          if Enum.any?(state.tasks, fn {_id, t} ->
+               t.owner == {:conversation, cid} and t.status != "terminal" and
+                 not (t.kind == "compaction" and t.status == "waiting" and
+                        t.checkpoint["phase"] == "queued")
+             end) do
+            {[], state, []}
+          else
+            staged_entries =
+              Enum.flat_map(writes ++ round_writes, fn
+                {:append_entry, entry} -> [entry]
+                _ -> []
+              end)
+
+            case Submissions.promote_queued_compaction(cid, state, now, staged_entries) do
+              {:ok, w, _, eff, st} -> {w, st, eff}
+              {:error, w, st} -> {w, st, []}
+              :none -> {[], state, []}
+            end
+          end
+
+        effects =
+          [{:release_lease, cid}] ++
+            round_effects ++
+            queued_effects ++
+            collect_task_effect(state, tid)
+
+        all_writes = writes ++ round_writes ++ queued_writes
 
         appended =
           Enum.flat_map(all_writes, fn

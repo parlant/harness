@@ -550,8 +550,8 @@ defmodule H.CompactionIntegrationTest do
              "tool_result",
              "compaction",
              "assistant",
-             "user",
              "compaction",
+             "user",
              "assistant"
            ],
            do: true
@@ -559,7 +559,7 @@ defmodule H.CompactionIntegrationTest do
       5_000
     )
 
-    assert {:ok, %{status: "unanswered", reason: "already_compacted"}} =
+    assert {:ok, %{status: "done"}} =
              Daemon.execute_command(
                sid,
                cmd("manual", "compact", "1", %{"expected_seq" => seq}),
@@ -646,6 +646,181 @@ defmodule H.CompactionIntegrationTest do
              Daemon.execute_command(
                sid,
                cmd("q-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+  end
+
+  test "queued compact keeps steer input in the inbox until the marker commits" do
+    gate = make_ref()
+    summary_gate = make_ref()
+
+    script = [
+      {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+      {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+      {:gate, [], self(), gate, %{content: [%{type: "text", text: "Reply 3"}]}},
+      {:gate, [], self(), summary_gate, %{content: [%{type: "text", text: "Summary"}]}},
+      {:reply, [], %{content: [%{type: "text", text: "Steered answer"}]}}
+    ]
+
+    %{opts: opts, cwd: cwd} = start_daemon_env(script)
+    sid = "steer-queued-compact"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("steer-turn", "submit", "1", %{"type" => "input", "content" => "Third"}),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, worker}
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("steer-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("steer-input", "submit", "1", %{
+                 "type" => "input",
+                 "when_busy" => "steer",
+                 "content" => "Steer after compact"
+               }),
+               opts
+             )
+
+    send(worker, {:release, gate})
+    assert_receive {:gate_entered, ^summary_gate, summary_worker}
+    {:ok, {:snapshot, _, bin}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+    assert [_] = JSON.decode!(bin)["docs"]["inbox"]
+    send(summary_worker, {:release, summary_gate})
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+
+      if Enum.map(Enum.drop(items, 4), & &1.kind) == [
+           "user",
+           "assistant",
+           "compaction",
+           "user",
+           "assistant"
+         ],
+         do: items
+    end)
+
+    assert {:ok, %{status: "done"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("steer-input", "submit", "1", %{
+                 "type" => "input",
+                 "when_busy" => "steer",
+                 "content" => "Steer after compact"
+               }),
+               opts
+             )
+  end
+
+  test "queued compact selects boundary including the staged assistant" do
+    gate = make_ref()
+    # With a tiny keep budget, the final assistant is the chosen cut. Without
+    # the staged entry the cut would be the preceding user entry.
+    script = [
+      {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+      {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+      {:gate, [], self(), gate,
+       %{content: [%{type: "text", text: String.duplicate("Final ", 20)}]}},
+      {:reply, [], %{content: [%{type: "text", text: "Summary"}]}}
+    ]
+
+    %{opts: opts, cwd: cwd} = start_daemon_env(script, compaction_keep_recent_chars: 1)
+    sid = "staged-assistant-cut"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("cut-turn", "submit", "1", %{"type" => "input", "content" => "Third"}),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, worker}
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("cut-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    send(worker, {:release, gate})
+
+    items =
+      wait_until(fn ->
+        {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+        if length(items) == 7, do: items
+      end)
+
+    assert Enum.at(items, 6).data["kept_from_id"] == String.to_integer(Enum.at(items, 5).id)
+  end
+
+  test "terminal generation worker crash promotes queued compact" do
+    gate = make_ref()
+
+    script = [
+      {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+      {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+      {:gate, [], self(), gate, %{content: [%{type: "text", text: "Never returned"}]}},
+      {:reply, [], %{content: [%{type: "text", text: "Summary"}]}}
+    ]
+
+    %{opts: opts, cwd: cwd, registry: registry} = start_daemon_env(script, restart_limit: 0)
+    sid = "terminal-crash-compact"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("crash-turn", "submit", "1", %{"type" => "input", "content" => "Third"}),
+        opts
+      )
+
+    assert_receive {:gate_entered, ^gate, worker}
+    {:ok, {:snapshot, seq, _}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+
+    assert {:ok, %{status: "queued"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("crash-compact", "compact", "1", %{"expected_seq" => seq}),
+               opts
+             )
+
+    [{server, _}] = Registry.lookup(registry, {:session, sid})
+
+    wait_until(fn ->
+      if Enum.any?(:sys.get_state(server).workers, fn {_id, info} -> info.pid == worker end),
+        do: true
+    end)
+
+    Process.exit(worker, :kill)
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+      if List.last(items).kind == "compaction", do: items
+    end)
+
+    assert {:ok, %{status: "done"}} =
+             Daemon.execute_command(
+               sid,
+               cmd("crash-compact", "compact", "1", %{"expected_seq" => seq}),
                opts
              )
   end

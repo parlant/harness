@@ -932,7 +932,7 @@ defmodule H.Session.Server.Generation do
       {sub_writes, state} = Submissions.settle(sub_ids, :done, entry_id, state, now)
       state = State.put_task(state, done_gen)
 
-      promotion = Submissions.promote_queued_compaction(cid, state, now)
+      promotion = Submissions.promote_queued_compaction(cid, state, now, [entry])
 
       state =
         case promotion do
@@ -941,13 +941,14 @@ defmodule H.Session.Server.Generation do
           :none -> state
         end
 
+      # The queued compact owns this boundary. Leave every follow-up in the
+      # inbox until its marker is committed, including steer inputs.
       {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
-        Submissions.drain_inbox(
-          cid,
-          state,
-          now,
-          if(match?({:ok, _, _, _, _}, promotion), do: "steer", else: :all)
-        )
+        if match?({:ok, _, _, _, _}, promotion) do
+          {[], [], [], [], state}
+        else
+          Submissions.drain_inbox(cid, state, now, :all)
+        end
 
       {next_run_writes, next_live, next_effects, state} =
         case promotion do
@@ -982,7 +983,10 @@ defmodule H.Session.Server.Generation do
           [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}] ++
           if(inbox_ops == [],
             do: [],
-            else: [{:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", [])}]
+            else: [
+              {:put_doc, {:conversation, cid, "inbox"},
+               Document.wrap("inbox", state.docs[cid]["inbox"])}
+            ]
           )
 
       doc_ops =
