@@ -73,6 +73,8 @@ def smoke(source):
         assert "Usage:" in run(launcher, "--help").stdout
         assert run(launcher, "--invalid", check=False).returncode == 2
         assert "not running" in run(hi, "daemon", "status", check=False).stderr
+        assert "HTTPS MCP API client" in run(bundle / "bin/hi-mcp", "--help").stdout
+        assert json.loads(run(hi, "mcp", "servers").stdout) == {"servers": []}
         # The Scandir NIF must load after relocation without the build toolchain.
         run(bundle / "bin/harness", "eval", '{:ok, cursor} = Scandir.open(List.first(System.argv())); {:ok, [], :eof} = Scandir.next(cursor, 64); :ok = Scandir.close(cursor)', empty_dir)
         # Crypto and the native trust store must actually load off the bundled runtime.
