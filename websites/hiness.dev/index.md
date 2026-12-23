@@ -44,7 +44,7 @@ sections:
         platform: darwin-arm64 · linux-arm64 · linux-x86_64
         command: |
           curl -fsSL https://hiness.dev/install.sh | sh -s -- --service
-        body: The script verifies the OpenSSH Ed25519 signature (bingboombam@parlant.xyz) and SHA-256 digest, unpacks the release under ~/.local/opt/harness/current, links hi and hi-import into the first writable directory on PATH (/usr/local/bin, /opt/local/bin, /opt/homebrew/bin, or ~/.local/bin, falling back to ~/.bin), and registers a per-user macOS LaunchAgent or Linux systemd --user service.
+        body: The script verifies the OpenSSH Ed25519 signature (bingboombam@parlant.xyz) and SHA-256 digest, unpacks the release under ~/.local/opt/harness/current, links hi, hi-import, and hi-mcp into the first writable directory on PATH (/usr/local/bin, /opt/local/bin, /opt/homebrew/bin, or ~/.local/bin, falling back to ~/.bin), and registers a per-user macOS LaunchAgent or Linux systemd --user service.
         verify: hi daemon status
         links:
           - label: Review /install.sh
@@ -68,8 +68,8 @@ sections:
         label: macOS app
         meta: hiness.app · Apple Silicon
         heading: Install H.app from the disk image
-        platform: H-v0.7.2-darwin-arm64.dmg
-        body: Visit hiness.app or download H-v0.7.2-darwin-arm64.dmg from GitHub Releases or GitLab Releases, drag H.app to /Applications, and open it. H.app starts the bundled daemon on ~/.local/share/h, opens hiweb at http://127.0.0.1:4200/inbox, and adds the H menu-bar item to copy your sign-in token, link hi onto PATH, or drain and restart the daemon.
+        platform: H-v0.8.0-darwin-arm64.dmg
+        body: Visit hiness.app or download H-v0.8.0-darwin-arm64.dmg from GitHub Releases or GitLab Releases, drag H.app to /Applications, and open it. H.app starts the bundled daemon on ~/.local/share/h, opens hiweb at http://127.0.0.1:4200/inbox, and adds the H menu-bar item to copy your sign-in token, link hi onto PATH, or drain and restart the daemon.
         links:
           - label: Explore hiness.app for macOS
             url: https://hiness.app

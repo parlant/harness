@@ -1,4 +1,4 @@
-current_version: "0.7.2"
+current_version: "0.8.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -10,6 +10,14 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-8-0-https-mcp
+    date: "2026-12-23"
+    tag: "Release v0.8.0"
+    title: "H v0.8.0 adds an HTTPS MCP client for the shell"
+    summary: "Call explicitly configured HTTPS MCP APIs using hi-mcp or hi mcp through the existing bash tool. Manage exact-folder endpoints with a dotfiles fallback. JSON-returning MCP servers only; no native MCP approvals or tool registration."
+    links:
+      - label: Download H v0.8.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.8.0"
   - id: v0-7-2-workbench-compaction
     date: "2026-12-22"
     tag: "Release v0.7.2"
@@ -109,10 +117,41 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.8.0"
+    tag: "v0.8.0"
+    date: "2026-12-23"
+    status: "Current release"
+    title: "HTTPS MCP API client for the shell"
+    summary: "H v0.8.0 adds hi-mcp and hi mcp for explicit HTTPS MCP endpoints through the existing bash tool. Exact-folder configuration overrides dotfiles defaults; credentials are named environment variables. Only JSON-returning endpoints are supported. Calls are unsafe shell effects without native per-MCP approvals or tool registration."
+    artifacts:
+      - name: "H-v0.8.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.8.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.8.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.8.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.8.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.8.0.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "List, inspect, add, modify, and remove HTTPS MCP endpoints with hi-mcp or hi mcp; exact-folder settings override dotfiles defaults."
+      - "Discover advertised tools and invoke a JSON-returning MCP endpoint through the existing bash tool. No MCP tools are registered in H's model toolspace."
+      - "Use named environment variables for optional bearer credentials; configuration never stores tokens or executable commands."
+      - "JSON MCP responses only: no SSE, OAuth, or native MCP per-call approval. A remote call may have happened even if it times out."
+
   - version: "0.7.2"
     tag: "v0.7.2"
     date: "2026-12-22"
-    status: "Current release"
+    status: "Previous release"
     title: "Queued compaction, clearer web code, and H.app update notes"
     summary: "H v0.7.2 queues manual compaction behind active work, fixes web transcript code styling and copy controls, adds provider/tool/harness extension examples, validates configured network bind addresses before an upgrade, and updates Plug to 1.21.0. H.app displays the version changelog in its signed Sparkle update dialog."
     artifacts:
@@ -145,7 +184,7 @@ entries:
   - version: "0.7.0"
     tag: "v0.7.0"
     date: "2026-12-21"
-    status: "Previous release"
+    status: "Earlier release"
     title: "Model discovery, branch-aware Inbox, and clearer tool working directories"
     summary: "H v0.7.0 refreshes supported provider model listings and keeps the last successful result for offline use. Set model metadata in models.json. The Inbox shows branches, and coding tool descriptions explain how to choose a working directory for an independent subproject."
     artifacts:

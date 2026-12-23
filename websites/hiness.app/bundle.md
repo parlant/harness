@@ -28,12 +28,12 @@ specs:
 
 ## Install and verify H.app on macOS
 
-Download `H-v0.7.2-darwin-arm64.dmg` (or `H-v0.7.2-darwin-arm64.app.zip`), `SHA256SUMS`, `SHA256SUMS.sig`, and [`release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers) from the v0.7.2 release on [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.7.2) or [GitHub](https://github.com/parlant/harness/releases/tag/v0.7.2):
+Download `H-v0.8.0-darwin-arm64.dmg` (or `H-v0.8.0-darwin-arm64.app.zip`), `SHA256SUMS`, `SHA256SUMS.sig`, and [`release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers) from the v0.8.0 release on [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.8.0) or [GitHub](https://github.com/parlant/harness/releases/tag/v0.8.0):
 
 ```sh
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.7.2/downloads/H-v0.7.2-darwin-arm64.dmg
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.7.2/downloads/SHA256SUMS
-curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.7.2/downloads/SHA256SUMS.sig
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.8.0/downloads/H-v0.8.0-darwin-arm64.dmg
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.8.0/downloads/SHA256SUMS
+curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.8.0/downloads/SHA256SUMS.sig
 curl -fLO https://raw.githubusercontent.com/parlant/harness/main/packaging/keys/release-signers
 
 ssh-keygen -Y verify -f release-signers \
@@ -45,14 +45,14 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 Mount the disk image, copy `H.app` into `/Applications`, clear the browser quarantine attribute if present, and launch the menu-bar supervisor:
 
 ```sh
-hdiutil attach H-v0.7.2-darwin-arm64.dmg -nobrowse -mountpoint /Volumes/H
+hdiutil attach H-v0.8.0-darwin-arm64.dmg -nobrowse -mountpoint /Volumes/H
 ditto /Volumes/H/H.app /Applications/H.app
 hdiutil detach /Volumes/H
 xattr -dr com.apple.quarantine /Applications/H.app
 open /Applications/H.app
 ```
 
-After launch, click **H -> Copy Owner Sign-In Token** (`⌘C`) to authenticate `http://127.0.0.1:4200/inbox`, and click **H -> Install 'hi' Command Line Tool...** to symlink `hi` and `hi-import` onto your `PATH`.
+After launch, click **H -> Copy Owner Sign-In Token** (`⌘C`) to authenticate `http://127.0.0.1:4200/inbox`, and click **H -> Install 'hi' Command Line Tool...** to symlink `hi`, `hi-import`, and `hi-mcp` onto your `PATH`. The `hi-mcp` CLI contacts explicitly configured HTTPS MCP APIs; see the [CLI setup](https://github.com/parlant/harness/blob/v0.8.0/docs/hi/mcp.md).
 
 ## Set up workspace access
 
@@ -74,7 +74,7 @@ To upgrade `H.app` to a newer release:
 
 1. Choose **Stop Daemon & Quit H** (`⌘Q`) from the menu bar so active turns drain cleanly.
 2. Replace `/Applications/H.app` from the new `.dmg` or `.app.zip`.
-3. Reopen `/Applications/H.app`. Existing `hi` and `hi-import` symlinks into `/Applications/H.app/Contents/Resources/harness/bin/` resolve to the upgraded binaries automatically, and `~/.local/share/h` retains all sessions and credentials.
+3. Reopen `/Applications/H.app`. Existing `hi`, `hi-import`, and `hi-mcp` symlinks into `/Applications/H.app/Contents/Resources/harness/bin/` resolve to the upgraded binaries automatically, and `~/.local/share/h` retains all sessions and credentials.
 
 If you prefer the Mix archive bootstrap on an Elixir 1.20 / OTP 29 workstation, install [`h_setup.ez` from the release](https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/h_setup.ez) with `mix archive.install`, then run `mix h.setup --service`; `H.app` and `mix h.setup` share `~/.local/share/h` cooperatively.
 
