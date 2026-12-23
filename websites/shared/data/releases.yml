@@ -1,4 +1,4 @@
-current_version: "0.7.0"
+current_version: "0.7.2"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -10,6 +10,16 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-7-2-workbench-compaction
+    date: "2026-12-22"
+    tag: "Release v0.7.2"
+    title: "H v0.7.2 queues manual compaction and improves the web workbench"
+    summary: "Queue /compact behind active work without losing follow-up inputs. Read code blocks more clearly, copy inline code, start from simple extension recipes, and install the Plug security update. H.app shows these changes in its signed update dialog."
+    links:
+      - label: Download H v0.7.2
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.7.2"
+      - label: View hiness 0.7.2 on Hex
+        url: "https://hex.pm/packages/hiness/0.7.2"
   - id: v0-7-0-model-discovery
     date: "2026-12-21"
     tag: "Release v0.7.0"
@@ -99,10 +109,43 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.7.2"
+    tag: "v0.7.2"
+    date: "2026-12-22"
+    status: "Current release"
+    title: "Queued compaction, clearer web code, and H.app update notes"
+    summary: "H v0.7.2 queues manual compaction behind active work, fixes web transcript code styling and copy controls, adds provider/tool/harness extension examples, validates configured network bind addresses before an upgrade, and updates Plug to 1.21.0. H.app displays the version changelog in its signed Sparkle update dialog."
+    artifacts:
+      - name: "H-v0.7.2-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.7.2-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.7.2-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.7.2-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.7.2-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.7.2.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Queue a manual /compact while work is active. H summarizes at a safe turn boundary before follow-up inputs; when_busy: reject retains the previous conflict behavior."
+      - "Read code blocks with restored contrast and copy an inline code fragment on hover, keyboard focus, or touch. The Inbox empty state aligns with its folder heading."
+      - "Follow short examples for an OpenAI-compatible provider, a custom Coding-derived tool, and a standalone harness profile."
+      - "See this changelog inside the signed H.app Sparkle update dialog."
+      - "Detect unavailable configured IPv4 bind addresses before stopping an existing daemon during upgrade."
+      - "Update Plug to 1.21.0 to address the local temporary-upload file permissions advisory."
+
   - version: "0.7.0"
     tag: "v0.7.0"
     date: "2026-12-21"
-    status: "Current release"
+    status: "Previous release"
     title: "Model discovery, branch-aware Inbox, and clearer tool working directories"
     summary: "H v0.7.0 refreshes supported provider model listings and keeps the last successful result for offline use. Set model metadata in models.json. The Inbox shows branches, and coding tool descriptions explain how to choose a working directory for an independent subproject."
     artifacts:
@@ -135,7 +178,7 @@ entries:
   - version: "0.6.0"
     tag: "v0.6.0"
     date: "2026-12-01"
-    status: "Previous release"
+    status: "Earlier release"
     title: "Streaming Workspace browsing, provider visibility, FilePane review, and optional hiweb analytics"
     summary: "H v0.6.0 streams local Workspace directories through Scandir 0.2.0, upgrades provider settings and OpenRouter Auto support, introduces side-by-side FilePane code review, bundles optional hiweb turn-metrics and analytics extensions, and refreshes the web UI with Lucide icons and Tailwind CSS v4 + DaisyUI v5."
     artifacts:
