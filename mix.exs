@@ -39,7 +39,7 @@ defmodule H.MixProject do
       },
       # The native bundle Mix tasks need a source checkout (clients/, scripts/, rel/).
       files:
-        ~w(lib/h lib/h.ex docs/hexdocs.md docs/hexdocs-logo.svg .formatter.exs mix.exs README.md LICENSE)
+        ~w(lib/h lib/h.ex docs/hexdocs.md docs/hexdocs-logo.svg usage-rules.md usage-rules .formatter.exs mix.exs README.md LICENSE)
     ]
   end
 
@@ -50,10 +50,11 @@ defmodule H.MixProject do
       source_url: @source_url,
       homepage_url: @homepage_url,
       logo: "docs/hexdocs-logo.svg",
-      extras: [
-        "docs/hexdocs.md": [filename: "overview", title: "Overview"],
-        LICENSE: [title: "License"]
-      ],
+      extras:
+        [
+          "docs/hexdocs.md": [filename: "overview", title: "Overview"],
+          LICENSE: [title: "License"]
+        ] ++ usage_rule_extras(),
       groups_for_modules: [
         "Daemon & Entry Points": [
           H,
@@ -151,6 +152,14 @@ defmodule H.MixProject do
         ]
       ]
     ]
+  end
+
+  defp usage_rule_extras do
+    if System.get_env("H_VALIDATE_USAGE_RULES") in ["1", "true"] do
+      ["usage-rules.md" | Path.wildcard("usage-rules/*.md")]
+    else
+      []
+    end
   end
 
   def application do

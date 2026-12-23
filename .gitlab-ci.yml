@@ -56,6 +56,7 @@ test:elixir:
     - mix compile --warnings-as-errors
     - mix test
     - MIX_ENV=dev mix docs --warnings-as-errors --output /tmp/hiness-docs
+    - H_VALIDATE_USAGE_RULES=1 MIX_ENV=dev mix docs --warnings-as-errors --output /tmp/hiness-usage-rules-docs
     - |
       (
         cd clients/web

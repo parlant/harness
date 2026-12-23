@@ -39,8 +39,17 @@ With this configuration, `H.Application` starts the daemon without TCP or Unix A
 
 ```elixir
 {:ok, %{session_id: sid}} = H.Daemon.create_session(%{cwd: "/path/to/project"})
-{:ok, _} = H.Daemon.submit(sid, %{"content" => "Summarize this repository."})
-{:ok, session} = H.Daemon.get_session(sid)
+
+{:ok, _receipt} =
+  H.Daemon.execute_command(sid, %{
+    "version" => 1,
+    "request_id" => "req-1",
+    "conversation_id" => "1",
+    "command" => "submit",
+    "args" => %{"type" => "input", "content" => "Summarize this repository."}
+  })
+
+{:ok, detail} = H.Daemon.get_session_detail(sid)
 ```
 
 Give each instance its own `:data_dir`; `H.StoreLock` holds the store exclusively. Host tools execute with the OS user's file and shell permissions.

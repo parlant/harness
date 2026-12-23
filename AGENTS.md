@@ -9,6 +9,6 @@
 - Never replay an external side effect merely because an OTP worker restarted. Persist intent and replay policy first; unsafe interrupted work stays interrupted.
 - No PIDs, refs, functions, ports, secrets, or provider credentials in durable records or client payloads. Validate external data without creating atoms from input.
 - Tests use fake providers and disposable workspaces/storage. No real account stores, paid model calls, external shells with uncontrolled effects, or full-app startup in unit tests. Start only required children with `start_supervised!`.
-- Read the Elixir skill before editing `.ex`/`.exs` or adding Hex dependencies. Done means `mix format`, `mix compile --warnings-as-errors`, and relevant `mix test`. Tests default to `--no-start`.
+- Read the Elixir skill and [`usage-rules/elixir-otp.md`](usage-rules/elixir-otp.md) before editing `.ex`/`.exs` or adding Hex dependencies (and [`research/style-guides/README.md`](research/style-guides/README.md) when refactoring or designing modules across Elixir, OTP, LiveView, or Rust). Done means `mix format`, `mix compile --warnings-as-errors`, and relevant `mix test`. Tests default to `--no-start`.
 - Use `MIX_BUILD_PATH=/private/tmp/<unique-own-build>` for agent-owned runs on macOS. Track and stop only processes this agent started.
 - Agree on persistence/transport dependencies before adding them. Keep reference repositories read-only; pinned source links are design inputs, not runtime dependencies.
