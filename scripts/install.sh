@@ -149,7 +149,7 @@ fi
 RELEASE_ID="${TARBALL%.tar.gz}-$(date -u +%Y%m%d%H%M%S)-$$"
 DEST="$PREFIX/releases/$RELEASE_ID"; CURRENT="$PREFIX/current"
 [ ! -e "$CURRENT" ] || [ -L "$CURRENT" ] || die "refusing to replace non-symlink $CURRENT"
-for tool in hi hi-import; do
+for tool in hi hi-import hi-mcp; do
   [ ! -e "$BIN_DIR/$tool" ] || [ -L "$BIN_DIR/$tool" ] || die "refusing to replace non-symlink $BIN_DIR/$tool"
 done
 
@@ -159,6 +159,7 @@ ln -s "releases/$RELEASE_ID" "$STAGE_LINK"
 mv -Tf "$STAGE_LINK" "$CURRENT" 2>/dev/null || { rm -f "$STAGE_LINK"; ln -sfn "releases/$RELEASE_ID" "$CURRENT"; }
 ln -sfn "$CURRENT/bin/hi" "$BIN_DIR/hi"
 [ -x "$DEST/bin/hi-import" ] && ln -sfn "$CURRENT/bin/hi-import" "$BIN_DIR/hi-import"
+[ -x "$DEST/bin/hi-mcp" ] && ln -sfn "$CURRENT/bin/hi-mcp" "$BIN_DIR/hi-mcp"
 
 printf 'Installed %s -> %s (linked in %s)\n' "$RELEASE_ID" "$CURRENT" "$BIN_DIR"
 if [ "$INSTALL_SERVICE" = 1 ]; then

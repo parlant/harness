@@ -371,7 +371,8 @@ defmodule HSetup.Installer do
 
     with :ok <- check_not_non_symlink(current_link),
          :ok <- check_not_non_symlink(Path.join(bin_dir, "hi")),
-         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi-import")) do
+         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi-import")),
+         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi-mcp")) do
       with_temp_dir(fn tmp_dir ->
         extract_dir = Path.join(tmp_dir, "extract")
         File.mkdir_p!(extract_dir)
@@ -390,6 +391,7 @@ defmodule HSetup.Installer do
                :ok <- atomic_switch_symlink(current_link, Path.join("releases", release_id)),
                :ok <- link_tool(Path.join(current_link, "bin/hi"), Path.join(bin_dir, "hi")),
                :ok <- maybe_link_import(dest, current_link, bin_dir),
+               :ok <- maybe_link_mcp(dest, current_link, bin_dir),
                :ok <- maybe_setup_service(opts.service, os, current_link, data_dir, log) do
             log.("Installed #{release_id} -> #{current_link}")
 
@@ -639,6 +641,14 @@ defmodule HSetup.Installer do
   defp maybe_link_import(dest, current_link, bin_dir) do
     if executable_file?(Path.join(dest, "bin/hi-import")) do
       link_tool(Path.join(current_link, "bin/hi-import"), Path.join(bin_dir, "hi-import"))
+    else
+      :ok
+    end
+  end
+
+  defp maybe_link_mcp(dest, current_link, bin_dir) do
+    if executable_file?(Path.join(dest, "bin/hi-mcp")) do
+      link_tool(Path.join(current_link, "bin/hi-mcp"), Path.join(bin_dir, "hi-mcp"))
     else
       :ok
     end

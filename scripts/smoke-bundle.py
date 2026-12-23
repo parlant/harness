@@ -273,7 +273,8 @@ def smoke(source):
                     path_entries = api(f"sessions/path-smoke/conversations/{path_cid}/entries")["items"]
                     if not path_entries:
                         time.sleep(.05)
-                assert path_entries[0]["data"]["output"] == env["PATH"], path_entries
+                expected_path = str(bundle / "bin") + ":" + env["PATH"]
+                assert path_entries[0]["data"]["output"] == expected_path, path_entries
                 run(hi, "daemon", "stop")
                 assert bypass.wait(timeout=5) == 0
             finally:

@@ -85,8 +85,10 @@ defmodule HSetup.SetupTaskTest do
 
     hi_link = Path.join(bin_dir, "hi")
     import_link = Path.join(bin_dir, "hi-import")
+    mcp_link = Path.join(bin_dir, "hi-mcp")
     assert {:ok, _} = File.read_link(hi_link)
     assert {:ok, _} = File.read_link(import_link)
+    assert {:ok, _} = File.read_link(mcp_link)
     assert {"hi-0.1.0\n", 0} = System.cmd(hi_link, [])
     assert {"hi-import-0.1.0\n", 0} = System.cmd(import_link, [])
 
@@ -396,6 +398,10 @@ defmodule HSetup.SetupTaskTest do
     hi_import = Path.join(bundle_dir, "bin/hi-import")
     File.write!(hi_import, "#!/bin/sh\necho hi-import-#{version}\n")
     File.chmod!(hi_import, 0o755)
+
+    hi_mcp = Path.join(bundle_dir, "bin/hi-mcp")
+    File.write!(hi_mcp, "#!/bin/sh\necho hi-mcp-#{version}\n")
+    File.chmod!(hi_mcp, 0o755)
 
     daemon = Path.join(bundle_dir, "bin/h-daemon")
     File.write!(daemon, "#!/bin/sh\necho h-daemon-#{version}\n")

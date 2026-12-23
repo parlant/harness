@@ -241,6 +241,8 @@ def install(args):
     bin_dir = select_bin_dir(args.bin_dir, home=home)
     hi_link = bin_dir / "hi"
     import_link = bin_dir / "hi-import"
+    mcp_link = bin_dir / "hi-mcp"
+    mcp_bin = current / "bin/hi-mcp"
     import_bin = current / "bin/hi-import"
     hi = current / "bin/hi"
     launcher = current / "bin/h-daemon"
@@ -287,6 +289,10 @@ def install(args):
                 staged.rename(release)
             print(f"Staged {release.name}: {release}")
 
+        has_mcp = (release / "bin/hi-mcp").is_file() and os.access(release / "bin/hi-mcp", os.X_OK)
+        owned_mcp_link = mcp_link.is_symlink() and mcp_link.readlink() == mcp_bin
+        if has_mcp and os.path.lexists(mcp_link) and not owned_mcp_link:
+            raise RuntimeError(f"Refusing to replace the existing {mcp_link}")
         has_import = (release / "bin/hi-import").is_file() and os.access(release / "bin/hi-import", os.X_OK)
         owned_import_link = import_link.is_symlink() and import_link.readlink() == import_bin
         if has_import and os.path.lexists(import_link) and not owned_import_link:
@@ -327,6 +333,10 @@ def install(args):
             import_link.symlink_to(import_bin)
         elif not has_import and owned_import_link:
             import_link.unlink()
+        if has_mcp and not owned_mcp_link:
+            mcp_link.symlink_to(mcp_bin)
+        elif not has_mcp and owned_mcp_link:
+            mcp_link.unlink()
         print(f"Activated {release.name}; {hi_link} points through {current}")
         if old is not None and old != release:
             print(f"Previous bundle retained: {old.name} (mix h.install --activate {old.name})")

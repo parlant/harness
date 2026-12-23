@@ -1,0 +1,5 @@
+#!/bin/sh
+# HTTPS MCP CLI in the adjacent H release; no daemon session required.
+set -eu
+bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+exec "$bin/h-daemon" mcp "$@"
