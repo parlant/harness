@@ -5,9 +5,12 @@ defmodule H.Daemon.CLI do
   Usage:
     h-daemon [-ne | --no-extensions] [--data-dir DIR] [--port PORT] [--check-config]
     h-daemon remote-agent [--cwd DIR] [--id ID] [--bind IP] [--port PORT] [--socket PATH] [--token-file PATH]
+    h-daemon mcp [--help | servers | inspect ID | add ID --url URL | modify ID --url URL | remove ID | tools ID | call ID TOOL --args JSON]
   """
 
   @remote_usage "Usage: h-daemon remote-agent [--cwd DIR] [--id ID] [--bind IP] [--port PORT] [--socket PATH] [--token-file PATH]"
+
+  def main(["mcp" | rest]), do: H.MCP.CLI.main(rest)
 
   def main(["remote-agent" | rest]) do
     case parse_remote_agent(rest) do

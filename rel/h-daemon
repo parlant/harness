@@ -5,11 +5,13 @@ bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 # The app supplies its stable Contents/MacOS/hi-exec path; standalone bundles
 # use their adjacent helper. Source-checkout launchers do not set this variable.
 export H_FS_EXECUTABLE="${H_FS_EXECUTABLE:-$bin/hi-exec}"
-# ERTS prepends its own bin directories to PATH. Pass the operator PATH as
-# an argv item (not a service secret or an Erlang flag) and restore it in H.
+# ERTS prepends its own bin directories to PATH. Pass the operator PATH plus
+# this bundle's bin directory as an argv item (not a service secret or Erlang
+# flag) and restore it in H. This makes the HTTPS-only hi-mcp CLI available
+# to host bash tools without registering MCP tools with the agent.
 exec "$bin/harness" eval '
   Code.delete_path(".")
   [host_path | args] = System.argv()
   System.put_env("PATH", host_path)
   H.Daemon.CLI.main(args)
-' "${PATH:-/usr/bin:/bin}" "$@"
+' "$bin:${PATH:-/usr/bin:/bin}" "$@"

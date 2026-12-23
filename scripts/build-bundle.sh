@@ -44,6 +44,7 @@ install -m 755 "$CARGO_TARGET_DIR/release/hi" "$stage/otp/bin/hi"
 install -m 755 "$CARGO_TARGET_DIR/release/hi-exec" "$stage/otp/bin/hi-exec"
 cargo build --locked --release --manifest-path clients/import/Cargo.toml
 install -m 755 "$CARGO_TARGET_DIR/release/hi-import" "$stage/otp/bin/hi-import"
+install -m 755 rel/hi-mcp "$stage/otp/bin/hi-mcp"
 install -m 755 rel/h-daemon "$stage/otp/bin/h-daemon"
 cp rel/README.md "$stage/otp/README.md"
 if [ -f LICENSE ]; then

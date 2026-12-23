@@ -44,6 +44,10 @@ final class HAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, S
         harnessRoot.appendingPathComponent("bin/hi-import").path
     }
 
+    private var hiMcpPath: String {
+        harnessRoot.appendingPathComponent("bin/hi-mcp").path
+    }
+
     private var dataDir: URL {
         if let custom = ProcessInfo.processInfo.environment["H_DATA_DIR"], !custom.isEmpty {
             return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
@@ -186,7 +190,9 @@ final class HAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, S
 
     private func daemonEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        let basePath = env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let bundledBin = harnessRoot.appendingPathComponent("bin").path
+        env["PATH"] = bundledBin + ":" + (env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        let basePath = env["PATH"] ?? ""
         if !basePath.contains("/opt/homebrew/bin") {
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + basePath
         }
@@ -689,7 +695,7 @@ final class HAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, S
         let binDir = selection.url
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            for (name, target) in [("hi", hiPath), ("hi-import", hiImportPath)] {
+            for (name, target) in [("hi", hiPath), ("hi-import", hiImportPath), ("hi-mcp", hiMcpPath)] {
                 let linkURL = binDir.appendingPathComponent(name)
                 if let attrs = try? FileManager.default.attributesOfItem(atPath: linkURL.path) {
                     let fileType = attrs[.type] as? FileAttributeType

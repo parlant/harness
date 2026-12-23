@@ -17,9 +17,12 @@ releases do not acquire that identity through a symlink.
 
 With `bin` on `PATH`, `hi import --harness pi` runs the bundled `hi-import`
 client to copy pi history into the running daemon as read-only archives.
+`hi mcp` and `hi-mcp` access explicitly configured HTTPS MCP APIs without
+registering MCP tools in the agent; see [CLI MCP setup](../docs/hi/mcp.md).
 
 The bundled runtime does not put its internal Erlang tools on the `PATH`
-used by host shell commands. Supply your normal development toolchain on the
+used by host shell commands. It prepends its own `bin` to that PATH so
+`hi-mcp` is callable from H's `bash` tool. Supply your normal development toolchain on the
 launcher's `PATH` if a workspace needs it.
 
 Run `bin/hi` from the project directory using its full path, or add the bundle's

@@ -171,6 +171,9 @@ pub fn hi_main() -> ExitCode {
             crate::manage::run(crate::manage::Manage::parse_from(args)).map_err(AppError::Message),
         );
     }
+    if args.get(1).and_then(|arg| arg.to_str()) == Some("mcp") {
+        return report(crate::mcp::run(&args[2..]).map_err(AppError::Message));
+    }
     if args.get(1).and_then(|arg| arg.to_str()) == Some("inbox") {
         let mut inbox_args = Vec::with_capacity(args.len().saturating_sub(1));
         if let Some(bin) = args.first() {
@@ -191,7 +194,7 @@ pub fn hi_main() -> ExitCode {
         }
     }
     let cmd = Cli::command().after_help(
-        "Subcommands: hi inbox, hi login, hi logout, hi account, hi key, hi daemon. Extensions: hi <name> runs hi-<name> from PATH (e.g. hi import). Use -- for a literal prompt.",
+        "Subcommands: hi inbox, hi mcp, hi login, hi logout, hi account, hi key, hi daemon. Extensions: hi <name> runs hi-<name> from PATH (e.g. hi import). Use -- for a literal prompt.",
     );
     let cli = Cli::from_arg_matches(&cmd.get_matches_from(args)).unwrap_or_else(|err| err.exit());
     report(run(cli))
