@@ -262,16 +262,18 @@ defmodule H.Session.Server.Stream do
       end
 
     live
-    |> then(fn acc ->
-      Enum.reduce(eph.tool_outputs, acc, fn {call_id, output}, inner_acc ->
-        if get_in(inner_acc, ["tools", call_id]) do
-          put_in(inner_acc, ["tools", call_id, "output"], output)
-        else
-          inner_acc
-        end
-      end)
-    end)
+    |> merge_tool_outputs(eph.tool_outputs)
     |> merge_user_shell_ephemeral(eph)
+  end
+
+  defp merge_tool_outputs(live, tool_outputs) do
+    Enum.reduce(tool_outputs, live, fn {call_id, output}, acc ->
+      if get_in(acc, ["tools", call_id]) do
+        put_in(acc, ["tools", call_id, "output"], output)
+      else
+        acc
+      end
+    end)
   end
 
   def stage_flush_live(cid, state) do

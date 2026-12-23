@@ -20,11 +20,7 @@ defmodule HWeb.InboxFilter do
   end
 
   def from_form(filter, params) do
-    {env_id, cwd} =
-      case is_binary(params["workspace"]) && JSON.decode(params["workspace"]) do
-        {:ok, [env_id, cwd]} -> {env_id, cwd}
-        _ -> {nil, nil}
-      end
+    {env_id, cwd} = decode_workspace_param(params["workspace"])
 
     from_params(%{
       "filter" => Map.get(params, "filter", filter.mode),
@@ -36,18 +32,28 @@ defmodule HWeb.InboxFilter do
     })
   end
 
+  defp decode_workspace_param(raw) when is_binary(raw) do
+    case JSON.decode(raw) do
+      {:ok, [env_id, cwd]} -> {env_id, cwd}
+      _ -> {nil, nil}
+    end
+  end
+
+  defp decode_workspace_param(_), do: {nil, nil}
+
   def params(filter) do
     %{}
     |> put_nondefault(:filter, filter.mode, "inbox")
     |> put_nondefault(:q, filter.query, "")
     |> put_nondefault(:tag, filter.tag, nil)
     |> put_nondefault(:subsessions, if(filter.subsessions, do: "1", else: nil), nil)
-    |> then(fn params ->
-      case filter.workspace do
-        {env_id, cwd} -> params |> Map.put(:cwd, cwd) |> put_nondefault(:env_id, env_id, "host")
-        nil -> params
-      end
-    end)
+    |> maybe_put_workspace_params(filter.workspace)
+  end
+
+  defp maybe_put_workspace_params(params, nil), do: params
+
+  defp maybe_put_workspace_params(params, {env_id, cwd}) do
+    params |> Map.put(:cwd, cwd) |> put_nondefault(:env_id, env_id, "host")
   end
 
   def inbox_path(filter), do: ~p"/inbox?#{params(filter)}"

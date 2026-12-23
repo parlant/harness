@@ -96,9 +96,7 @@ defmodule H.Harness.Coding do
     cwd = ExecutionEnv.cwd(env)
     stop_dir = resolve_stop_dir(env, Keyword.get(opts, :stop_dir))
 
-    cwd
-    |> walk_ancestors(stop_dir, env, 0, [])
-    |> case do
+    case walk_ancestors(cwd, stop_dir, env, 0, []) do
       [] -> nil
       parts -> Enum.join(parts, "\n\n")
     end

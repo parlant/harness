@@ -16,22 +16,24 @@ defmodule HWeb.ComposerAttachment do
   def image_name?(name), do: String.downcase(Path.extname(name)) in @image_extensions
 
   def read_all(uploads) when is_list(uploads) do
-    Enum.reduce_while(uploads, {:ok, [], 0}, fn {meta, entry}, {:ok, blocks, total} ->
-      case read_bytes(meta, entry) do
-        {:ok, bytes} when total + byte_size(bytes) > @max_total_bytes ->
-          {:halt, {:error, "Total attachments must be 8 MiB or smaller."}}
+    result =
+      Enum.reduce_while(uploads, {:ok, [], 0}, fn {meta, entry}, {:ok, blocks, total} ->
+        case read_bytes(meta, entry) do
+          {:ok, bytes} when total + byte_size(bytes) > @max_total_bytes ->
+            {:halt, {:error, "Total attachments must be 8 MiB or smaller."}}
 
-        {:ok, bytes} ->
-          case content_block(bytes, entry.client_name) do
-            {:ok, block} -> {:cont, {:ok, [block | blocks], total + byte_size(bytes)}}
-            {:error, message} -> {:halt, {:error, "#{entry.client_name}: #{message}"}}
-          end
+          {:ok, bytes} ->
+            case content_block(bytes, entry.client_name) do
+              {:ok, block} -> {:cont, {:ok, [block | blocks], total + byte_size(bytes)}}
+              {:error, message} -> {:halt, {:error, "#{entry.client_name}: #{message}"}}
+            end
 
-        {:error, message} ->
-          {:halt, {:error, "#{entry.client_name}: #{message}"}}
-      end
-    end)
-    |> case do
+          {:error, message} ->
+            {:halt, {:error, "#{entry.client_name}: #{message}"}}
+        end
+      end)
+
+    case result do
       {:ok, blocks, _total} -> {:ok, Enum.reverse(blocks)}
       {:error, message} -> {:error, message}
     end

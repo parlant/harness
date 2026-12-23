@@ -17,12 +17,16 @@ defmodule H.Accounts.Codex do
       when status in 200..299 ->
         code = body["user_code"] || body["usercode"]
 
-        with true <- Vault.token?(id) and byte_size(id) <= 512,
-             true <- user_code?(code),
-             {:ok, seconds} <- parse_interval(interval) do
-          {:ok, %{device_id: id, user_code: code, interval_ms: seconds * 1000}}
-        else
-          _ -> {:error, :invalid_device_response}
+        case parse_interval(interval) do
+          {:ok, seconds} ->
+            if Vault.token?(id) and byte_size(id) <= 512 and user_code?(code) do
+              {:ok, %{device_id: id, user_code: code, interval_ms: seconds * 1000}}
+            else
+              {:error, :invalid_device_response}
+            end
+
+          :error ->
+            {:error, :invalid_device_response}
         end
 
       {:ok, status, _} when status in [403, 404] ->

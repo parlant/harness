@@ -513,14 +513,13 @@ defmodule H.HTTP.Router do
     path = conn.query_params["path"]
     source = Map.get(conn.query_params, "source", "working")
 
-    with true <- is_binary(path) and path != "" and is_binary(source) and source != "",
+    with :ok <- ensure_review_file_query(path, source),
          {:ok, offset_opts} <- parse_review_offset(conn.query_params) do
       case apply(daemon, :read_review_file, [sid, path, source, offset_opts ++ daemon_opts]) do
         {:ok, file} -> send_json(conn, 200, wire_review_file(file))
         {:error, reason} -> send_review_error(conn, reason)
       end
     else
-      false -> send_review_error(conn, :invalid_path)
       {:error, reason} -> send_review_error(conn, reason)
     end
   end
@@ -852,7 +851,7 @@ defmodule H.HTTP.Router do
         dir = Map.get(params, "dir", "")
         changes? = Map.get(params, "changes") in ["true", "1"]
 
-        with true <- is_binary(dir) || {:error, :invalid_path},
+        with :ok <- ensure_review_dir(dir),
              {:ok, page} <- parse_review_page(Map.get(params, "page", "0")) do
           base = %{dir: dir, page: page}
 
@@ -867,6 +866,15 @@ defmodule H.HTTP.Router do
         end
     end
   end
+
+  defp ensure_review_file_query(path, source)
+       when is_binary(path) and path != "" and is_binary(source) and source != "",
+       do: :ok
+
+  defp ensure_review_file_query(_path, _source), do: {:error, :invalid_path}
+
+  defp ensure_review_dir(dir) when is_binary(dir), do: :ok
+  defp ensure_review_dir(_dir), do: {:error, :invalid_path}
 
   defp parse_review_page(page) when is_integer(page) and page in 0..100_000, do: {:ok, page}
 

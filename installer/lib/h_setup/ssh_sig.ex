@@ -69,10 +69,7 @@ defmodule HSetup.SshSig do
       [@begin_marker | rest] ->
         case List.pop_at(rest, -1) do
           {@end_marker, body_lines} when body_lines != [] ->
-            body_lines
-            |> Enum.join()
-            |> Base.decode64()
-            |> case do
+            case Base.decode64(Enum.join(body_lines)) do
               {:ok, bin} -> {:ok, bin}
               :error -> {:error, "malformed base64 in SSH signature armor"}
             end

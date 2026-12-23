@@ -327,9 +327,8 @@ defmodule HWeb.Backend.InVM do
   defp ensure_catalog_registered(resolved, subscriber_pid) do
     pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
 
-    with true <-
-           subscriber_pid == self() and not is_nil(pubsub) and not is_nil(Process.whereis(pubsub)),
-         false <- :catalog in Registry.keys(pubsub, self()) do
+    if subscriber_pid == self() and not is_nil(pubsub) and not is_nil(Process.whereis(pubsub)) and
+         :catalog not in Registry.keys(pubsub, self()) do
       Registry.register(pubsub, :catalog, nil)
     end
 
@@ -339,11 +338,18 @@ defmodule HWeb.Backend.InVM do
   defp ensure_registered(resolved, session_id, conversation_id, subscriber_pid) do
     pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
 
-    with true <- subscriber_pid == self() and not is_nil(pubsub),
-         cid when is_integer(cid) <- parse_cid(conversation_id),
-         topic = {:conversation, session_id, cid},
-         false <- topic in Registry.keys(pubsub, self()) do
-      Registry.register(pubsub, topic, nil)
+    if subscriber_pid == self() and not is_nil(pubsub) do
+      case parse_cid(conversation_id) do
+        cid when is_integer(cid) ->
+          topic = {:conversation, session_id, cid}
+
+          if topic not in Registry.keys(pubsub, self()) do
+            Registry.register(pubsub, topic, nil)
+          end
+
+        nil ->
+          :ok
+      end
     end
 
     :ok

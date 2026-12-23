@@ -205,22 +205,24 @@ defmodule HSetup.Installer do
   def select_artifact(sums_bin, os, arch) do
     suffix = "-#{os}-#{arch}.tar.gz"
 
-    sums_bin
-    |> String.split(~r/\r?\n/, trim: true)
-    |> Enum.find_value(fn line ->
-      case String.split(String.trim(line), ~r/\s+/, parts: 2) do
-        [sha, raw_name] ->
-          name = String.trim_leading(raw_name, "*")
+    selected =
+      sums_bin
+      |> String.split(~r/\r?\n/, trim: true)
+      |> Enum.find_value(fn line ->
+        case String.split(String.trim(line), ~r/\s+/, parts: 2) do
+          [sha, raw_name] ->
+            name = String.trim_leading(raw_name, "*")
 
-          if String.ends_with?(name, suffix) and byte_size(name) > byte_size(suffix) do
-            {String.downcase(sha), name}
-          end
+            if String.ends_with?(name, suffix) and byte_size(name) > byte_size(suffix) do
+              {String.downcase(sha), name}
+            end
 
-        _ ->
-          nil
-      end
-    end)
-    |> case do
+          _ ->
+            nil
+        end
+      end)
+
+    case selected do
       nil ->
         {:error, "no release artifact for #{os}-#{arch} in SHA256SUMS"}
 

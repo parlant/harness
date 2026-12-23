@@ -95,41 +95,38 @@ defmodule H.MCP.Config do
 
   @doc "Writes a scoped change atomically; the caller must explicitly choose the scope."
   def change(path, operation, id, fields \\ %{}) do
-    with true <- valid_id?(id),
-         :ok <- ensure_private_dir(Path.dirname(path)),
+    with :ok <- ensure_valid_id(id),
          {:ok, servers} <- load(path),
          {:ok, updated} <- transition(servers, operation, id, fields),
-         :ok <- validate_servers(updated) do
+         :ok <- validate_servers(updated),
+         :ok <- ensure_private_dir(Path.dirname(path)) do
       bytes = Jason.encode!(%{"version" => 1, "servers" => updated})
 
       case H.Accounts.File.replace(Path.dirname(path), path, bytes) do
         :ok -> {:ok, updated}
         {:error, reason} -> {:error, "MCP config write failed: #{inspect(reason)}"}
       end
-    else
-      false -> {:error, "invalid MCP server ID"}
-      {:error, _} = error -> error
     end
   end
 
-  defp transition(servers, :add, id, fields) do
-    if Map.has_key?(servers, id),
-      do: {:error, "server already exists in this scope"},
-      else: {:ok, Map.put(servers, id, fields)}
+  defp ensure_valid_id(id) do
+    if valid_id?(id), do: :ok, else: {:error, "invalid MCP server ID"}
   end
 
-  defp transition(servers, :modify, id, fields) do
-    case Map.fetch(servers, id) do
-      {:ok, current} -> {:ok, Map.put(servers, id, Map.merge(current, fields))}
-      :error -> {:error, "server not found in this scope"}
-    end
-  end
+  defp transition(servers, :add, id, _fields) when is_map_key(servers, id),
+    do: {:error, "server already exists in this scope"}
 
-  defp transition(servers, :remove, id, _fields) do
-    if Map.has_key?(servers, id),
-      do: {:ok, Map.delete(servers, id)},
-      else: {:error, "server not found in this scope"}
-  end
+  defp transition(servers, :add, id, fields),
+    do: {:ok, Map.put(servers, id, fields)}
+
+  defp transition(servers, :modify, id, fields) when is_map_key(servers, id),
+    do: {:ok, Map.update!(servers, id, &Map.merge(&1, fields))}
+
+  defp transition(servers, :remove, id, _fields) when is_map_key(servers, id),
+    do: {:ok, Map.delete(servers, id)}
+
+  defp transition(_servers, op, _id, _fields) when op in [:modify, :remove],
+    do: {:error, "server not found in this scope"}
 
   defp ensure_private_dir(dir) do
     case File.lstat(dir) do

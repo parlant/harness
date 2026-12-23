@@ -76,10 +76,8 @@ defmodule H.Daemon.Validation do
     with {:ok, order} <- parse_order(param_get(params, "order", :order)),
          {:ok, cursor} <- parse_optional_pos_int(param_get(params, "cursor", :cursor), "cursor"),
          {:ok, limit} <- parse_limit(param_get(params, "limit", :limit)) do
-      query =
-        %{order: order, limit: limit}
-        |> then(fn q -> if is_nil(cursor), do: q, else: Map.put(q, :cursor, cursor) end)
-
+      base = %{order: order, limit: limit}
+      query = if is_nil(cursor), do: base, else: Map.put(base, :cursor, cursor)
       {:ok, query}
     end
   end

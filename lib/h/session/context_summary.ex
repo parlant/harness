@@ -182,36 +182,37 @@ defmodule H.Session.ContextSummary do
   defp render_paragraph(state) do
     parts =
       []
-      |> maybe_append(
+      |> maybe_prepend(
         state.last_user && state.last_user["text"],
         fn text -> "**Current ask:** #{text}" end
       )
-      |> maybe_append(
+      |> maybe_prepend(
         state.last_assistant && state.last_assistant["text"],
         fn text -> "**Latest reply:** #{text}" end
       )
-      |> maybe_append(
-        is_nil(state.last_user) && is_nil(state.last_assistant) && state.last_compaction,
+      |> maybe_prepend(
+        if(is_nil(state.last_user) and is_nil(state.last_assistant), do: state.last_compaction),
         fn text -> "**Compacted context:** #{text}" end
       )
-      |> maybe_append(
-        state.recent_tools != [] && state.tool_calls_since_message > 0,
+      |> maybe_prepend(
+        state.recent_tools != [] and state.tool_calls_since_message > 0,
         fn _ ->
           tools = Enum.map_join(state.recent_tools, ", ", &"`#{&1}`")
 
           "**Recent work:** #{state.tool_calls_since_message} tool #{if state.tool_calls_since_message == 1, do: "step", else: "steps"} since last message (#{tools})."
         end
       )
+      |> Enum.reverse()
 
     parts
     |> Enum.join(" ")
     |> truncate(@max_paragraph_chars)
   end
 
-  defp maybe_append(list, nil, _fun), do: list
-  defp maybe_append(list, false, _fun), do: list
-  defp maybe_append(list, "", _fun), do: list
-  defp maybe_append(list, value, fun), do: list ++ [fun.(value)]
+  defp maybe_prepend(list, nil, _fun), do: list
+  defp maybe_prepend(list, false, _fun), do: list
+  defp maybe_prepend(list, "", _fun), do: list
+  defp maybe_prepend(list, value, fun), do: [fun.(value) | list]
 
   defp entry_id_str(entry) do
     case Map.get(entry, :id) || Map.get(entry, "id") do

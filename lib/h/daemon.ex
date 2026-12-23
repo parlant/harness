@@ -285,11 +285,13 @@ defmodule H.Daemon do
                 include_subsessions: false
               )
               |> Enum.reduce(0, fn entry, latest ->
-                with true <- String.starts_with?(entry.session_id, prefix),
-                     {n, ""} <- Integer.parse(String.replace_prefix(entry.session_id, prefix, "")) do
-                  max(n, latest)
+                if String.starts_with?(entry.session_id, prefix) do
+                  case Integer.parse(String.replace_prefix(entry.session_id, prefix, "")) do
+                    {n, ""} -> max(n, latest)
+                    _ -> latest
+                  end
                 else
-                  _ -> latest
+                  latest
                 end
               end)
 
@@ -455,12 +457,21 @@ defmodule H.Daemon do
     with {:ok, validated, agent_opts} <- Validation.validate_create_session_params(params) do
       table = Keyword.get(opts, :catalog_table, @default_catalog_table)
 
-      case Map.get(validated, :session_id) && Catalog.get_session(validated.session_id, table) do
+      case lookup_existing_session(validated, table) do
         {:ok, existing} -> attach_session(existing, validated, opts)
-        _ -> create_new_session(validated, agent_opts || %{}, opts)
+        :none -> create_new_session(validated, agent_opts || %{}, opts)
       end
     end
   end
+
+  defp lookup_existing_session(%{session_id: sid}, table) when is_binary(sid) do
+    case Catalog.get_session(sid, table) do
+      {:ok, existing} -> {:ok, existing}
+      {:error, :not_found} -> :none
+    end
+  end
+
+  defp lookup_existing_session(_validated, _table), do: :none
 
   defp attach_session(%{status: "archived"}, _params, _opts),
     do: {:error, {:conflict, "session is archived"}}
@@ -661,37 +672,39 @@ defmodule H.Daemon do
           {:ok, requested_at_entry_id}
 
         :ok ->
-          call_session(parent_entry, opts, fn server ->
-            cond do
-              server == self() ->
-                {:ok, requested_at_entry_id}
+          call_result =
+            call_session(parent_entry, opts, fn server ->
+              cond do
+                server == self() ->
+                  {:ok, requested_at_entry_id}
 
-              is_nil(requested_at_entry_id) ->
-                case Server.scan_entries(server, parent_cid, %{order: :desc, limit: 1}) do
-                  {:ok, %{items: [latest | _]}} ->
-                    {:ok, latest.id}
+                is_nil(requested_at_entry_id) ->
+                  case Server.scan_entries(server, parent_cid, %{order: :desc, limit: 1}) do
+                    {:ok, %{items: [latest | _]}} ->
+                      {:ok, latest.id}
 
-                  {:error, :not_found} ->
-                    {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
+                    {:error, :not_found} ->
+                      {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
 
-                  _ ->
-                    {:ok, nil}
-                end
+                    _ ->
+                      {:ok, nil}
+                  end
 
-              true ->
-                case Server.verify_visible_entry(server, parent_cid, requested_at_entry_id) do
-                  {:error, :not_found} ->
-                    {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
+                true ->
+                  case Server.verify_visible_entry(server, parent_cid, requested_at_entry_id) do
+                    {:error, :not_found} ->
+                      {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
 
-                  {:error, :entry_not_visible} ->
-                    {:error, {:bad_request, "parent at_entry_id not visible"}}
+                    {:error, :entry_not_visible} ->
+                      {:error, {:bad_request, "parent at_entry_id not visible"}}
 
-                  _ ->
-                    {:ok, requested_at_entry_id}
-                end
-            end
-          end)
-          |> case do
+                    _ ->
+                      {:ok, requested_at_entry_id}
+                  end
+              end
+            end)
+
+          case call_result do
             {:error, {:bad_request, _}} = error -> error
             {:error, _} -> {:ok, requested_at_entry_id}
             result -> result
@@ -1070,17 +1083,9 @@ defmodule H.Daemon do
       session_id = entry.session_id
 
       session_entry =
-        case Catalog.get_session(session_id, table) do
-          {:ok, latest} -> latest
-          _ -> entry
-        end
-        |> then(fn current ->
-          if is_map(detail.session_meta) and Map.has_key?(detail.session_meta, :title) do
-            %{current | title: detail.session_meta.title}
-          else
-            current
-          end
-        end)
+        session_id
+        |> latest_catalog_entry(table, entry)
+        |> maybe_override_meta_title(detail.session_meta)
 
       resume_id = Conversation.resume_id(detail.conversations)
 
@@ -1134,17 +1139,9 @@ defmodule H.Daemon do
       session_id = entry.session_id
 
       session_entry =
-        case Catalog.get_session(session_id, table) do
-          {:ok, latest} -> latest
-          _ -> entry
-        end
-        |> then(fn current ->
-          if is_map(tree.session_meta) and Map.has_key?(tree.session_meta, :title) do
-            %{current | title: tree.session_meta.title}
-          else
-            current
-          end
-        end)
+        session_id
+        |> latest_catalog_entry(table, entry)
+        |> maybe_override_meta_title(tree.session_meta)
 
       wired_session =
         session_entry
@@ -1684,10 +1681,11 @@ defmodule H.Daemon do
   end
 
   defp ensure_runtime_open(opts) do
-    if opts[:maintenance_table] &&
-         not :ets.lookup_element(opts[:maintenance_table], :open, 2, false),
-       do: {:error, :daemon_draining},
-       else: :ok
+    table = opts[:maintenance_table]
+
+    if not is_nil(table) and not :ets.lookup_element(table, :open, 2, false),
+      do: {:error, :daemon_draining},
+      else: :ok
   end
 
   defp ensure_archive_unchanged(%{archived: archived}, %{archived: archived}), do: :ok
@@ -2057,17 +2055,25 @@ defmodule H.Daemon do
     end
   end
 
+  defp latest_catalog_entry(session_id, table, fallback) do
+    case Catalog.get_session(session_id, table) do
+      {:ok, latest} -> latest
+      _ -> fallback
+    end
+  end
+
+  defp maybe_override_meta_title(entry, %{title: title}), do: %{entry | title: title}
+  defp maybe_override_meta_title(entry, _meta), do: entry
+
   defp mint_session_id(cwd, table) do
-    base =
+    slug =
       cwd
       |> Path.basename()
       |> String.downcase()
       |> String.replace(~r/[^a-z0-9_-]+/, "-")
       |> String.trim("-")
-      |> case do
-        "" -> "session"
-        slug -> String.slice(slug, 0, 32)
-      end
+
+    base = if slug == "", do: "session", else: String.slice(slug, 0, 32)
 
     suffix = :crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower)
     candidate = "#{base}-#{suffix}"

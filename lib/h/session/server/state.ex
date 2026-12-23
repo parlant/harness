@@ -552,16 +552,16 @@ defmodule H.Session.Server.State do
   # Internal pagination & ancestry helpers
 
   defp collect_all_pages(state, cid, cursor, acc) do
-    query =
-      %{conversation_id: cid, order: :asc, limit: 200}
-      |> then(fn q -> if cursor, do: Map.put(q, :cursor, cursor), else: q end)
+    base = %{conversation_id: cid, order: :asc, limit: 200}
+    query = if cursor, do: Map.put(base, :cursor, cursor), else: base
 
     case Storage.scan_entries(state.store, query) do
       {:ok, %{items: items, next_cursor: nil}, next_store} ->
-        {:ok, acc ++ items, %{state | store: next_store}}
+        {:ok, acc |> Enum.reverse() |> List.flatten() |> Kernel.++(items),
+         %{state | store: next_store}}
 
       {:ok, %{items: items, next_cursor: next_cursor}, next_store} ->
-        collect_all_pages(%{state | store: next_store}, cid, next_cursor, acc ++ items)
+        collect_all_pages(%{state | store: next_store}, cid, next_cursor, [items | acc])
     end
   end
 

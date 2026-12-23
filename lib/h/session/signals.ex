@@ -102,16 +102,14 @@ defmodule H.Session.Signals do
           "consumed_by_task_id" => if(waiting_task, do: to_string(waiting_task.id), else: nil)
         }
 
+        recorded_doc = put_record(signals_doc, req_id, record)
+
         next_signals_doc =
-          signals_doc
-          |> put_record(req_id, record)
-          |> then(fn doc ->
-            if waiting_task do
-              doc
-            else
-              enqueue_unconsumed(doc, topic, record)
-            end
-          end)
+          if waiting_task do
+            recorded_doc
+          else
+            enqueue_unconsumed(recorded_doc, topic, record)
+          end
 
         state = %{state | signals: next_signals_doc}
 
@@ -252,9 +250,8 @@ defmodule H.Session.Signals do
     call_id = tool_task.checkpoint["call_id"]
     until_ms = if is_integer(timeout_ms), do: now + timeout_ms, else: nil
 
-    wake =
-      %{"on" => "signal", "topic" => topic}
-      |> then(fn w -> if until_ms, do: Map.put(w, "until", until_ms), else: w end)
+    base_wake = %{"on" => "signal", "topic" => topic}
+    wake = if until_ms, do: Map.put(base_wake, "until", until_ms), else: base_wake
 
     waiting_task = %{
       Task.start_waiting(tool_task, now, %{"phase" => "waiting", "replay" => "safe"})

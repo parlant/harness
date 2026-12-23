@@ -65,16 +65,11 @@ defmodule H.MCP.CLI do
           end
 
         ["call", id, tool, "--args", json] when byte_size(json) <= 1_048_576 ->
-          with {:ok, args} <- Jason.decode(json),
-               true <- is_map(args),
+          with {:ok, args} <- decode_tool_args(json),
                {:ok, servers} <- Config.effective(cwd, home()),
                {:ok, {server, _}} <- fetch(servers, id),
                {:ok, result} <- HTTP.call(server, tool, args) do
             {:ok, %{"server" => id, "tool" => tool, "result" => result}}
-          else
-            false -> {:error, "tool arguments must be a JSON object"}
-            {:error, %Jason.DecodeError{}} -> {:error, "invalid JSON tool arguments"}
-            {:error, _} = error -> error
           end
 
         [op, id | rest] when op in ["add", "modify", "remove"] ->
@@ -97,6 +92,14 @@ defmodule H.MCP.CLI do
   defp operation("add"), do: :add
   defp operation("modify"), do: :modify
   defp operation("remove"), do: :remove
+
+  defp decode_tool_args(json) do
+    case Jason.decode(json) do
+      {:ok, args} when is_map(args) -> {:ok, args}
+      {:ok, _} -> {:error, "tool arguments must be a JSON object"}
+      {:error, %Jason.DecodeError{}} -> {:error, "invalid JSON tool arguments"}
+    end
+  end
 
   defp fetch(servers, id) do
     case Map.fetch(servers, id) do

@@ -23,8 +23,8 @@ defmodule Extensions.EditorHost.Broker.Endpoint do
 
     children =
       []
-      |> maybe_add_unix(socket_path, broker)
       |> maybe_add_http(http_port, broker)
+      |> maybe_add_unix(socket_path, broker)
 
     Supervisor.init(children, strategy: :one_for_one)
   end
@@ -73,7 +73,7 @@ defmodule Extensions.EditorHost.Broker.Endpoint do
       type: :supervisor
     }
 
-    children ++ [spec]
+    [spec | children]
   end
 
   defp maybe_add_http(children, nil, _broker), do: children
@@ -89,6 +89,6 @@ defmodule Extensions.EditorHost.Broker.Endpoint do
         id: :editor_host_http
       )
 
-    children ++ [spec]
+    [spec | children]
   end
 end

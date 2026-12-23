@@ -76,16 +76,18 @@ defmodule H.RemoteAgent.HTTP do
   end
 
   defp listener_info(supervisor) do
-    supervisor
-    |> Supervisor.which_children()
-    |> Enum.find_value(fn
-      {:http_listener, pid, _type, _mods} when is_pid(pid) ->
-        ThousandIsland.listener_info(pid)
+    info =
+      supervisor
+      |> Supervisor.which_children()
+      |> Enum.find_value(fn
+        {:http_listener, pid, _type, _mods} when is_pid(pid) ->
+          ThousandIsland.listener_info(pid)
 
-      _ ->
-        nil
-    end)
-    |> case do
+        _ ->
+          nil
+      end)
+
+    case info do
       {:ok, {_ip, _port}} = ok -> ok
       _ -> :error
     end

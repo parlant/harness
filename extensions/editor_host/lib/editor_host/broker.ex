@@ -514,12 +514,11 @@ defmodule Extensions.EditorHost.Broker do
   defp maybe_start_endpoint(%{socket_path: nil, http_port: nil} = state), do: {:ok, state}
 
   defp maybe_start_endpoint(state) do
-    Endpoint.start_link_with_info(
-      broker: self(),
-      socket_path: state.socket_path,
-      http_port: state.http_port
-    )
-    |> case do
+    case Endpoint.start_link_with_info(
+           broker: self(),
+           socket_path: state.socket_path,
+           http_port: state.http_port
+         ) do
       {:ok, pid, bound_port} ->
         {:ok, %{state | endpoint_pid: pid, bound_http_port: bound_port}}
 

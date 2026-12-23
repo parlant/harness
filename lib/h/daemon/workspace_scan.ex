@@ -196,15 +196,21 @@ defmodule H.Daemon.WorkspaceScan do
 
     with {:ok, env, desc} <- EnvRegistry.fetch_env(id, opts),
          raw = if(raw in [nil, ""], do: desc.default_cwd, else: raw),
-         true <- is_binary(raw) and String.valid?(raw) and byte_size(raw) <= 4096,
+         :ok <- validate_raw_scan_path(raw),
          {:ok, path} <- ExecutionEnv.resolve_path(env, raw) do
       {:ok, env, desc, path, hidden?}
     else
-      false -> {:error, :invalid_path}
       {:error, :einval} -> {:error, :invalid_path}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp validate_raw_scan_path(raw)
+       when is_binary(raw) and byte_size(raw) <= 4096 do
+    if String.valid?(raw), do: :ok, else: {:error, :invalid_path}
+  end
+
+  defp validate_raw_scan_path(_), do: {:error, :invalid_path}
 
   defp scan(scanner, id, path, hidden?, opts, emit, check) do
     with {:ok, cursor} <- scanner.open.(path) do

@@ -106,16 +106,12 @@ defmodule H.ExecutionEnv.Host.Fs do
              {:ok, fd} <- :file.open(resolved, [:read, :raw, :binary]) do
           try do
             with {:ok, info} <- :file.read_file_info(fd, [:raw, time: :posix]),
-                 %File.Stat{type: :regular, size: size} <- File.Stat.from_record(info),
-                 true <- offset <= size || {:error, :invalid_offset},
+                 {:ok, size} <- regular_file_size(File.Stat.from_record(info)),
+                 :ok <- ensure_range_offset(offset, size),
                  requested = min(max_bytes, size - offset),
                  {:ok, bytes} <- pread_range(fd, offset, requested),
-                 true <- byte_size(bytes) == requested || {:error, :file_changed} do
+                 :ok <- ensure_full_read(bytes, requested) do
               {:ok, %{bytes: bytes, offset: offset, eof?: offset + byte_size(bytes) == size}}
-            else
-              %File.Stat{type: :directory} -> {:error, :eisdir}
-              %File.Stat{} -> {:error, :not_regular_file}
-              {:error, _} = error -> error
             end
           after
             :file.close(fd)
@@ -123,6 +119,16 @@ defmodule H.ExecutionEnv.Host.Fs do
         end
     end
   end
+
+  defp regular_file_size(%File.Stat{type: :regular, size: size}), do: {:ok, size}
+  defp regular_file_size(%File.Stat{type: :directory}), do: {:error, :eisdir}
+  defp regular_file_size(%File.Stat{}), do: {:error, :not_regular_file}
+
+  defp ensure_range_offset(offset, size) when offset <= size, do: :ok
+  defp ensure_range_offset(_offset, _size), do: {:error, :invalid_offset}
+
+  defp ensure_full_read(bytes, requested) when byte_size(bytes) == requested, do: :ok
+  defp ensure_full_read(_bytes, _requested), do: {:error, :file_changed}
 
   defp pread_range(_fd, _offset, 0), do: {:ok, <<>>}
 
@@ -168,16 +174,14 @@ defmodule H.ExecutionEnv.Host.Fs do
       true ->
         with {:ok, resolved} <- resolve_path(cwd, path),
              {:ok, names} <- FileSystem.ls(resolved) do
+          sorted = Enum.sort(names)
+
           candidates =
-            names
-            |> Enum.sort()
-            |> then(fn sorted ->
-              if include_hidden do
-                sorted
-              else
-                Enum.reject(sorted, &String.starts_with?(&1, "."))
-              end
-            end)
+            if include_hidden do
+              sorted
+            else
+              Enum.reject(sorted, &String.starts_with?(&1, "."))
+            end
 
           {page_entries, has_more} =
             if only_dirs do

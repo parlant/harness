@@ -271,8 +271,8 @@ defmodule Extensions.MultiCodex do
 
         {false, {:ok, capacity, valid_ms, meta}} ->
           reset_at_ms =
-            case is_map(meta) && meta[:reset_ms] do
-              ms when is_integer(ms) and ms > 0 -> now_sys + ms
+            case meta do
+              %{reset_ms: ms} when is_integer(ms) and ms > 0 -> now_sys + ms
               _ -> nil
             end
 

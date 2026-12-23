@@ -659,16 +659,14 @@ defmodule H.Catalog do
   def handle_call({:set_triage, session_id, attrs}, _from, state) do
     with {:ok, updates} <-
            Schema.validate_map(attrs, [{:needs_attention, :boolean}, {:tags, :session_tags}]),
-         true <- map_size(updates) > 0 || {:error, "expected needs_attention or tags"},
-         {:ok, existing} <- Map.fetch(state.entries, session_id),
-         false <- existing.status == "archived" and Map.has_key?(updates, :needs_attention) do
+         :ok <- ensure_non_empty_triage(updates),
+         {:ok, existing} <- fetch_entry(state.entries, session_id),
+         :ok <- ensure_triage_allowed(existing, updates) do
       updated =
         existing
         |> Map.merge(updates)
         |> set_branch_triage(updates[:needs_attention])
-        |> then(fn entry ->
-          if updates[:needs_attention] == true, do: %{entry | archived: false}, else: entry
-        end)
+        |> maybe_unarchive_for_attention(updates[:needs_attention])
         |> Map.put(:updated_at, System.system_time(:millisecond))
 
       entries = Map.put(state.entries, session_id, updated)
@@ -679,8 +677,6 @@ defmodule H.Catalog do
 
       {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
     else
-      :error -> {:reply, {:error, :not_found}, state}
-      true -> {:reply, {:error, {:conflict, "session is archived"}}, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -772,6 +768,25 @@ defmodule H.Catalog do
       {:reply, :ok, state}
     end
   end
+
+  defp ensure_non_empty_triage(updates) when map_size(updates) > 0, do: :ok
+  defp ensure_non_empty_triage(_), do: {:error, "expected needs_attention or tags"}
+
+  defp fetch_entry(entries, session_id) do
+    case Map.fetch(entries, session_id) do
+      {:ok, entry} -> {:ok, entry}
+      :error -> {:error, :not_found}
+    end
+  end
+
+  defp ensure_triage_allowed(%{status: "archived"}, updates)
+       when is_map_key(updates, :needs_attention),
+       do: {:error, {:conflict, "session is archived"}}
+
+  defp ensure_triage_allowed(_existing, _updates), do: :ok
+
+  defp maybe_unarchive_for_attention(entry, true), do: %{entry | archived: false}
+  defp maybe_unarchive_for_attention(entry, _), do: entry
 
   defp validate_put_attrs(attrs) do
     with {:ok, base} <-
@@ -917,9 +932,7 @@ defmodule H.Catalog do
 
   defp build_entry(existing, validated, now) do
     # `parent` and `role` are immutable once written on an existing entry.
-    mutable_updates =
-      validated
-      |> Map.drop([:parent, :role])
+    mutable_updates = Map.drop(validated, [:parent, :role])
 
     existing
     |> Map.put_new(:parent, nil)
@@ -927,10 +940,13 @@ defmodule H.Catalog do
     |> Map.merge(mutable_updates)
     |> enforce_status_attention()
     |> enforce_archived_triage()
-    |> then(fn entry ->
-      if Map.has_key?(validated, :updated_at), do: entry, else: %{entry | updated_at: now}
-    end)
+    |> maybe_stamp_updated_at(validated, now)
   end
+
+  defp maybe_stamp_updated_at(entry, validated, _now) when is_map_key(validated, :updated_at),
+    do: entry
+
+  defp maybe_stamp_updated_at(entry, _validated, now), do: %{entry | updated_at: now}
 
   defp extract_runtime_fields(input, existing_status) do
     @worker_fields

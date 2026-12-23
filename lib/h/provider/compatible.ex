@@ -52,7 +52,7 @@ defmodule H.Provider.Compatible do
       )
       when map_size(edit) == 5 and is_binary(models_json) and byte_size(models_json) <= @max_bytes and
              is_binary(revision) and byte_size(revision) == 43 do
-    with true <- provider_id?(id),
+    with :ok <- ensure_provider_id(id),
          {:ok, models} <- JSON.decode(models_json),
          provider = %{"name" => name, "base_url" => url, "models" => models},
          {:ok, {^id, parsed}} <- parse_provider(id, provider) do
@@ -63,6 +63,10 @@ defmodule H.Provider.Compatible do
   end
 
   def parse_edit(_), do: {:error, :invalid_provider_config}
+
+  defp ensure_provider_id(id) do
+    if provider_id?(id), do: :ok, else: {:error, :invalid_provider_config}
+  end
 
   def parse_remove(%{"id" => id, "revision" => revision} = params)
       when map_size(params) == 2 and is_binary(revision) and byte_size(revision) == 43 do
@@ -92,7 +96,7 @@ defmodule H.Provider.Compatible do
   def remove(dir, {id, expected}) do
     with {:ok, document, _saved} <- read(dir),
          :ok <- check_revision(document, expected),
-         true <- Map.has_key?(document["providers"], id),
+         :ok <- ensure_known_provider(document["providers"], id),
          next = update_in(document["providers"], &Map.delete(&1, id)),
          {:ok, _} <- parse(next),
          bytes when byte_size(bytes) <= @max_bytes <- JSON.encode!(next) <> "\n" do
@@ -101,11 +105,13 @@ defmodule H.Provider.Compatible do
         _ -> {:error, :provider_config_unavailable}
       end
     else
-      false -> {:error, :unknown_provider_config}
       {:error, _} = error -> error
       _ -> {:error, :invalid_provider_config}
     end
   end
+
+  defp ensure_known_provider(providers, id) when is_map_key(providers, id), do: :ok
+  defp ensure_known_provider(_providers, _id), do: {:error, :unknown_provider_config}
 
   defp check_revision(document, expected) do
     if revision(document) == expected, do: :ok, else: {:error, :stale_provider_config}
@@ -161,12 +167,17 @@ defmodule H.Provider.Compatible do
 
   defp parse_provider(id, %{"name" => name, "base_url" => url, "models" => models} = raw)
        when map_size(raw) == 3 and is_map(models) and map_size(models) in 1..64 do
-    with true <- label?(name),
-         true <- valid_base_url?(url),
-         {:ok, models} <- reduce_valid(models, &parse_model/1) do
-      {:ok, {id, %{name: name, base_url: String.trim_trailing(url, "/"), models: models}}}
+    if label?(name) and valid_base_url?(url) do
+      case reduce_valid(models, &parse_model/1) do
+        {:ok, parsed_models} ->
+          {:ok,
+           {id, %{name: name, base_url: String.trim_trailing(url, "/"), models: parsed_models}}}
+
+        :error ->
+          :error
+      end
     else
-      _ -> :error
+      :error
     end
   end
 

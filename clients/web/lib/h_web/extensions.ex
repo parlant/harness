@@ -53,11 +53,13 @@ defmodule HWeb.Extensions do
   def find_page(slug, opts \\ [])
 
   def find_page(slug, opts) when is_binary(slug) do
-    opts
-    |> list()
-    |> Enum.flat_map(&Map.get(&1, :pages, []))
-    |> Enum.find(&(&1.slug == slug))
-    |> case do
+    found =
+      opts
+      |> list()
+      |> Enum.flat_map(&Map.get(&1, :pages, []))
+      |> Enum.find(&(&1.slug == slug))
+
+    case found do
       nil -> :error
       page -> {:ok, page}
     end

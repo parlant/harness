@@ -358,26 +358,28 @@ defmodule Extensions.Analytics.Scanner do
   defp pread_all_entries(_fd, []), do: {:ok, []}
 
   defp pread_all_entries(fd, locations) do
-    locations
-    |> Enum.chunk_every(@archive_chunk_size)
-    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, acc} ->
-      case :file.pread(fd, chunk) do
-        {:ok, bins} ->
-          decoded =
-            Enum.map(bins, fn bin ->
-              case JSON.decode(bin) do
-                {:ok, map} when is_map(map) -> map
-                _ -> %{}
-              end
-            end)
+    result =
+      locations
+      |> Enum.chunk_every(@archive_chunk_size)
+      |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, acc} ->
+        case :file.pread(fd, chunk) do
+          {:ok, bins} ->
+            decoded =
+              Enum.map(bins, fn bin ->
+                case JSON.decode(bin) do
+                  {:ok, map} when is_map(map) -> map
+                  _ -> %{}
+                end
+              end)
 
-          {:cont, {:ok, [decoded | acc]}}
+            {:cont, {:ok, [decoded | acc]}}
 
-        {:error, reason} ->
-          {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
+      end)
+
+    case result do
       {:ok, chunks} -> {:ok, chunks |> Enum.reverse() |> List.flatten()}
       {:error, _} = err -> err
     end
@@ -808,15 +810,17 @@ defmodule Extensions.Analytics.Scanner do
   defp latest_snapshot_sig(dir) do
     case File.ls(dir) do
       {:ok, files} ->
-        files
-        |> Enum.flat_map(fn name ->
-          case Regex.run(~r/^snapshot\.(\d+)\.json$/, name) do
-            [_, seq_str] -> [{String.to_integer(seq_str), Path.join(dir, name)}]
-            _ -> []
-          end
-        end)
-        |> Enum.max_by(&elem(&1, 0), fn -> nil end)
-        |> case do
+        latest =
+          files
+          |> Enum.flat_map(fn name ->
+            case Regex.run(~r/^snapshot\.(\d+)\.json$/, name) do
+              [_, seq_str] -> [{String.to_integer(seq_str), Path.join(dir, name)}]
+              _ -> []
+            end
+          end)
+          |> Enum.max_by(&elem(&1, 0), fn -> nil end)
+
+        case latest do
           nil -> nil
           {seq, path} -> {seq, file_sig(path)}
         end

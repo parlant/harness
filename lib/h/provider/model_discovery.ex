@@ -219,14 +219,12 @@ defmodule H.Provider.ModelDiscovery do
   defp save_cache(dir, cached) do
     body = JSON.encode!(%{"version" => 1, "providers" => cached})
 
-    case byte_size(body) <= @max_file_bytes &&
-           H.Accounts.File.replace(dir, Path.join(dir, @cache_file), body) do
-      :ok ->
-        true
-
-      _ ->
-        Logger.warning("Could not save H's provider model cache")
-        false
+    if byte_size(body) <= @max_file_bytes and
+         H.Accounts.File.replace(dir, Path.join(dir, @cache_file), body) == :ok do
+      true
+    else
+      Logger.warning("Could not save H's provider model cache")
+      false
     end
   end
 

@@ -23,27 +23,29 @@ defmodule H.MCP.HTTP do
       server,
       fn request ->
         with {:ok, tools, next_id} <- list_tools(request),
-             true <- Enum.any?(tools, &(Map.get(&1, "name") == name)),
+             :ok <- ensure_advertised_tool(tools, name),
              {:ok, result, _} <-
                rpc(request, next_id, "tools/call", %{"name" => name, "arguments" => args}) do
           {:ok, result}
-        else
-          false -> {:error, "tool not advertised by this MCP server"}
-          {:error, _} = error -> error
         end
       end,
       opts
     )
   end
 
+  defp ensure_advertised_tool(tools, name) do
+    if Enum.any?(tools, &(Map.get(&1, "name") == name)),
+      do: :ok,
+      else: {:error, "tool not advertised by this MCP server"}
+  end
+
   defp with_client(server, fun, opts) do
     if H.MCP.Config.valid_server?(server) do
       url = server["url"]
-      token = if server["token_env"], do: System.get_env(server["token_env"])
+      token_env = server["token_env"]
+      token = if is_binary(token_env), do: System.get_env(token_env)
 
-      if server["token_env"] &&
-           (not is_binary(token) or token == "" or
-              String.contains?(token, ["\r", "\n", "\0"])) do
+      if not is_nil(token_env) and not valid_bearer_token?(token) do
         {:error, "MCP credential unavailable"}
       else
         start_client(url, token, fun, opts)
@@ -53,6 +55,12 @@ defmodule H.MCP.HTTP do
     end
   end
 
+  defp valid_bearer_token?(token) when is_binary(token) and token != "" do
+    not String.contains?(token, ["\r", "\n", "\0"])
+  end
+
+  defp valid_bearer_token?(_), do: false
+
   defp start_client(url, token, fun, opts) do
     headers = [
       {"content-type", "application/json"},
@@ -61,7 +69,7 @@ defmodule H.MCP.HTTP do
     ]
 
     headers =
-      if token && token != "",
+      if is_binary(token) and token != "",
         do: [{"authorization", "Bearer #{token}"} | headers],
         else: headers
 
@@ -156,15 +164,10 @@ defmodule H.MCP.HTTP do
     case post(request, payload) do
       {:ok, 200, body, response} ->
         with {:ok, value} <- decode_body(body, response),
-             true <- value["jsonrpc"] == "2.0" and value["id"] == id,
-             nil <- value["error"],
-             result when is_map(result) <- value["result"],
+             :ok <- ensure_rpc_envelope(value, id),
+             {:ok, result} <- extract_rpc_result(value),
              {:ok, session} <- validate_session(request, response) do
           {:ok, result, session}
-        else
-          false -> {:error, "mismatched MCP response ID or envelope"}
-          {:error, _} = error -> error
-          _ -> {:error, "invalid MCP response or server error"}
         end
 
       {:ok, _status, _body, _headers} ->
@@ -251,6 +254,18 @@ defmodule H.MCP.HTTP do
         {:error, "unsupported MCP response content type (JSON required; SSE unsupported)"}
     end
   end
+
+  defp ensure_rpc_envelope(%{"jsonrpc" => "2.0", "id" => id}, id), do: :ok
+  defp ensure_rpc_envelope(_, _), do: {:error, "mismatched MCP response ID or envelope"}
+
+  defp extract_rpc_result(%{"error" => nil, "result" => result}) when is_map(result),
+    do: {:ok, result}
+
+  defp extract_rpc_result(%{"result" => result} = value)
+       when is_map(result) and not is_map_key(value, "error"),
+       do: {:ok, result}
+
+  defp extract_rpc_result(_), do: {:error, "invalid MCP response or server error"}
 
   defp header(response, name), do: response |> Req.Response.get_header(name) |> List.first()
 end

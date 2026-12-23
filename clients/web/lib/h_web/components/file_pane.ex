@@ -298,12 +298,13 @@ defmodule HWeb.FilePane do
       when not is_nil(cid) and action in ["save", "ask"] and is_binary(note) and
              byte_size(note) in 1..8000 and is_binary(request_id) and
              byte_size(request_id) == 36 do
-    with true <- comment_source?(commit, source) || {:error, :invalid_comment},
-         true <- (String.valid?(note) and String.trim(note) != "") || {:error, :empty_comment},
+    with :ok <- ensure_comment_source(commit, source),
+         :ok <- ensure_non_empty_note(note),
          {:ok, %{kind: :text, revision: ^revision, text: text, archived: false}} <-
            Backend.read_review_file(sid, path, source),
          {:ok, location, excerpt} <- extract(text, range) do
-      context = if commit && source != commit.id, do: " · parent of #{commit.id}", else: ""
+      context =
+        if not is_nil(commit) and source != commit.id, do: " · parent of #{commit.id}", else: ""
 
       content =
         "File review · #{path}:#{location} (#{source}, sha256 #{revision})#{context}\n\n#{String.trim(note)}\n\nSelected text:\n#{excerpt}"
@@ -326,6 +327,14 @@ defmodule HWeb.FilePane do
   end
 
   def comment(_, _), do: {:error, :invalid_comment}
+
+  defp ensure_comment_source(commit, source) do
+    if comment_source?(commit, source), do: :ok, else: {:error, :invalid_comment}
+  end
+
+  defp ensure_non_empty_note(note) do
+    if String.valid?(note) and String.trim(note) != "", do: :ok, else: {:error, :empty_comment}
+  end
 
   defp comment_source?(nil, source), do: source in ["working", "head"]
 

@@ -105,7 +105,7 @@ defmodule H.Session.Server.Commands do
   defp dispatch(from, "workspace_wait", cid, req_id, fp, args, state, _staged_rev) do
     wait = get_in(state.docs, [cid, "live", "workspace_wait"])
 
-    if wait && wait["task_id"] == to_string(args.task_id) &&
+    if not is_nil(wait) and wait["task_id"] == to_string(args.task_id) and
          (args.action == "cancel" or wait["lease_id"] == args.lease_id) do
       case args.action do
         "cancel" ->
@@ -338,7 +338,7 @@ defmodule H.Session.Server.Commands do
 
         doc_ops =
           %{"live" => [["replace", next_live]]}
-          |> then(fn m -> if inbox_ops == [], do: m, else: Map.put(m, "inbox", inbox_ops) end)
+          |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
         staged = %{
           raw_item:
@@ -404,7 +404,7 @@ defmodule H.Session.Server.Commands do
 
         doc_ops =
           %{"live" => [["replace", next_live]]}
-          |> then(fn m -> if inbox_ops == [], do: m, else: Map.put(m, "inbox", inbox_ops) end)
+          |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
         staged = %{
           raw_item:
@@ -720,7 +720,7 @@ defmodule H.Session.Server.Commands do
       now = System.system_time(:millisecond)
 
       {entries, state} =
-        Enum.reduce(raw_entries, {[], state}, fn raw, {acc_e, acc_st} ->
+        Enum.map_reduce(raw_entries, state, fn raw, acc_st ->
           {:ok, entry_id, store} = Storage.mint_id(acc_st.store)
           acc_st = %{acc_st | store: store}
           kind = Map.get(raw, :kind) || Map.get(raw, "kind")
@@ -729,7 +729,7 @@ defmodule H.Session.Server.Commands do
 
           entry = State.build_entry(entry_id, cid, kind, data, created_at)
           acc_st = State.record_entry(acc_st, cid, entry_id)
-          {acc_e ++ [entry], acc_st}
+          {entry, acc_st}
         end)
 
       writes = Enum.map(entries, &{:append_entry, &1})
@@ -1044,11 +1044,7 @@ defmodule H.Session.Server.Commands do
                 (task.memos || %{})
                 |> Map.put("approval_decision", "allow")
                 |> Map.put("approved_at", now)
-                |> then(fn m ->
-                  if is_binary(reason) and reason != "",
-                    do: Map.put(m, "approval_reason", reason),
-                    else: m
-                end)
+                |> maybe_put_non_empty_string("approval_reason", reason)
 
               pending_task = %{
                 task
@@ -1111,11 +1107,7 @@ defmodule H.Session.Server.Commands do
                     "denied" => true,
                     "diagnostic" => "tool_denied"
                   }
-                  |> then(fn d ->
-                    if is_binary(reason) and reason != "",
-                      do: Map.put(d, "reason", reason),
-                      else: d
-                  end),
+                  |> maybe_put_non_empty_string("reason", reason),
                 "is_error" => true,
                 "diagnostic" => "tool_denied"
               }
@@ -1190,7 +1182,7 @@ defmodule H.Session.Server.Commands do
         |> Enum.flat_map(& &1.submissions)
         |> Map.new(&{&1.request_id, &1})
 
-      {orig_sub_writes, state} =
+      {orig_sub_writes_rev, state} =
         Enum.reduce(withdrawn_items, {[], state}, fn item, {acc_w, acc_st} ->
           orig_req_id = Map.get(item, "request_id")
 
@@ -1198,12 +1190,14 @@ defmodule H.Session.Server.Commands do
             {:ok, orig_sub, next_st} ->
               withdrawn_orig = Submission.mark_withdrawn(orig_sub, now)
               next_st = Submissions.cache(next_st, [withdrawn_orig], withdrawn_orig.seq)
-              {acc_w ++ [{:put_submission, withdrawn_orig}], next_st}
+              {[{:put_submission, withdrawn_orig} | acc_w], next_st}
 
             {:not_found, next_st} ->
               {acc_w, next_st}
           end
         end)
+
+      orig_sub_writes = Enum.reverse(orig_sub_writes_rev)
 
       sub =
         Submission.new(%{
@@ -1553,4 +1547,12 @@ defmodule H.Session.Server.Commands do
       {:batch, next_staged, state}
     end
   end
+
+  defp maybe_put_non_empty_ops(map, _key, []), do: map
+  defp maybe_put_non_empty_ops(map, key, ops), do: Map.put(map, key, ops)
+
+  defp maybe_put_non_empty_string(map, key, value) when is_binary(value) and value != "",
+    do: Map.put(map, key, value)
+
+  defp maybe_put_non_empty_string(map, _key, _value), do: map
 end

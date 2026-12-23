@@ -193,9 +193,8 @@ defmodule H.Schema do
 
   defp validate_value(:session_tags, tags) when is_list(tags) do
     if length(tags) <= 32 do
-      validate_value({:list, :session_tag}, tags)
-      |> case do
-        {:ok, tags} -> {:ok, Enum.uniq(tags)}
+      case validate_value({:list, :session_tag}, tags) do
+        {:ok, validated} -> {:ok, Enum.uniq(validated)}
         error -> error
       end
     else
@@ -276,15 +275,17 @@ defmodule H.Schema do
   defp validate_value({:map, _specs}, _), do: {:error, "must be a map"}
 
   defp validate_value({:list, item_type}, value) when is_list(value) do
-    value
-    |> Enum.with_index()
-    |> Enum.reduce_while({:ok, []}, fn {item, idx}, {:ok, acc} ->
-      case validate_value(item_type, item) do
-        {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
-        {:error, reason} -> {:halt, {:error, "item #{idx}: #{reason}"}}
-      end
-    end)
-    |> case do
+    result =
+      value
+      |> Enum.with_index()
+      |> Enum.reduce_while({:ok, []}, fn {item, idx}, {:ok, acc} ->
+        case validate_value(item_type, item) do
+          {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
+          {:error, reason} -> {:halt, {:error, "item #{idx}: #{reason}"}}
+        end
+      end)
+
+    case result do
       {:ok, items} -> {:ok, Enum.reverse(items)}
       err -> err
     end

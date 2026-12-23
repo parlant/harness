@@ -277,18 +277,20 @@ defmodule H.Harness do
   end
 
   defp normalize_text_list(list) when is_list(list) do
-    Enum.reduce_while(list, {:ok, []}, fn
-      item, {:ok, acc} when is_binary(item) ->
-        if String.valid?(item) do
-          if item == "", do: {:cont, {:ok, acc}}, else: {:cont, {:ok, [item | acc]}}
-        else
-          {:halt, {:error, :invalid_utf8}}
-        end
+    result =
+      Enum.reduce_while(list, {:ok, []}, fn
+        item, {:ok, acc} when is_binary(item) ->
+          if String.valid?(item) do
+            if item == "", do: {:cont, {:ok, acc}}, else: {:cont, {:ok, [item | acc]}}
+          else
+            {:halt, {:error, :invalid_utf8}}
+          end
 
-      _, _ ->
-        {:halt, {:error, :invalid_text_item}}
-    end)
-    |> case do
+        _, _ ->
+          {:halt, {:error, :invalid_text_item}}
+      end)
+
+    case result do
       {:ok, rev} -> {:ok, Enum.reverse(rev)}
       err -> err
     end

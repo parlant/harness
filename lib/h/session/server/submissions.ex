@@ -55,22 +55,27 @@ defmodule H.Session.Server.Submissions do
   def settle(sub_ids, mode, val, state, now) do
     {by_id, state} = load_submissions_by_id(sub_ids, state)
 
-    Enum.reduce(sub_ids, {[], state}, fn sid, {acc_w, acc_s} ->
-      case Map.get(by_id, sid) do
-        nil ->
-          {acc_w, acc_s}
+    {writes_rev, state} =
+      Enum.reduce(sub_ids, {[], state}, fn sid, {acc_w, acc_s} ->
+        case Map.get(by_id, sid) do
+          nil ->
+            {acc_w, acc_s}
 
-        sub ->
-          updated =
-            case mode do
-              :done -> Submission.mark_done(sub, val, now)
-              :unanswered -> Submission.mark_unanswered(sub, val, now)
-            end
+          sub ->
+            updated =
+              case mode do
+                :done -> Submission.mark_done(sub, val, now)
+                :unanswered -> Submission.mark_unanswered(sub, val, now)
+              end
 
-          next_cache = trim_cache(Map.put(acc_s.recent_submissions, updated.request_id, updated))
-          {acc_w ++ [{:put_submission, updated}], %{acc_s | recent_submissions: next_cache}}
-      end
-    end)
+            next_cache =
+              trim_cache(Map.put(acc_s.recent_submissions, updated.request_id, updated))
+
+            {[{:put_submission, updated} | acc_w], %{acc_s | recent_submissions: next_cache}}
+        end
+      end)
+
+    {Enum.reverse(writes_rev), state}
   end
 
   defp load_submissions_by_id(sub_ids, state) do
@@ -202,7 +207,7 @@ defmodule H.Session.Server.Submissions do
     if matching == [] do
       {[], [], [], [], state}
     else
-      {entries, sub_writes, sub_ids, state} =
+      {entries_rev, sub_writes_rev, sub_ids_rev, state} =
         Enum.reduce(matching, {[], [], [], state}, fn item, {acc_e, acc_sw, acc_sids, acc_st} ->
           {:ok, entry_id, store} = Storage.mint_id(acc_st.store)
           acc_st = %{acc_st | store: store}
@@ -219,22 +224,29 @@ defmodule H.Session.Server.Submissions do
           acc_st = State.record_entry(acc_st, cid, entry_id)
           req_id = Map.get(item, "request_id")
 
-          {sw, sids, acc_st} =
+          {acc_sw, acc_sids, acc_st} =
             case lookup(acc_st, req_id) do
               {:ok, sub, acc_st} ->
                 placed = Submission.mark_placed(sub, entry_id, now)
                 acc_st = cache(acc_st, [placed], placed.seq)
-                {[{:put_submission, placed}], [placed.id], acc_st}
+                {[{:put_submission, placed} | acc_sw], [placed.id | acc_sids], acc_st}
 
               {:not_found, acc_st} ->
-                {[], [], acc_st}
+                {acc_sw, acc_sids, acc_st}
             end
 
-          {acc_e ++ [entry], acc_sw ++ sw, acc_sids ++ sids, acc_st}
+          {[entry | acc_e], acc_sw, acc_sids, acc_st}
         end)
 
       state = State.put_doc(state, cid, "inbox", remaining)
-      {entries, sub_writes, sub_ids, [["replace", remaining]], state}
+
+      {
+        Enum.reverse(entries_rev),
+        Enum.reverse(sub_writes_rev),
+        Enum.reverse(sub_ids_rev),
+        [["replace", remaining]],
+        state
+      }
     end
   end
 

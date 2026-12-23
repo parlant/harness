@@ -32,15 +32,11 @@ defmodule H.Accounts.Config do
     path = Path.join(dir, "accounts.json")
 
     with {:ok, existing} <- read_all(dir),
-         allow_credits = Keyword.get(opts, :allow_credits, existing.allow_credits),
-         true <- is_nil(allow_credits) or is_boolean(allow_credits),
+         {:ok, allow_credits} <-
+           resolve_allow_credits(Keyword.get(opts, :allow_credits, existing.allow_credits)),
          codex =
            %{sources: sources, active: active}
-           |> then(fn map ->
-             if is_boolean(allow_credits),
-               do: Map.put(map, :allow_credits, allow_credits),
-               else: map
-           end),
+           |> maybe_put_allow_credits(allow_credits),
          :ok <-
            H.Accounts.File.replace(
              dir,
@@ -52,6 +48,14 @@ defmodule H.Accounts.Config do
       _ -> {:error, :account_config_unavailable}
     end
   end
+
+  defp resolve_allow_credits(val) when is_nil(val) or is_boolean(val), do: {:ok, val}
+  defp resolve_allow_credits(_), do: {:error, :invalid_allow_credits}
+
+  defp maybe_put_allow_credits(map, val) when is_boolean(val),
+    do: Map.put(map, :allow_credits, val)
+
+  defp maybe_put_allow_credits(map, _), do: map
 
   def delete(dir) do
     path = Path.join(dir, "accounts.json")

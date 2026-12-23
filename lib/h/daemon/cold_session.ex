@@ -276,9 +276,11 @@ defmodule H.Daemon.ColdSession do
     data_dir = Keyword.get(opts, :data_dir) || Application.get_env(:harness, :data_dir)
 
     full_opts =
-      opts
-      |> Keyword.put(:cwd, entry.cwd)
-      |> then(fn kw -> if data_dir, do: Keyword.put(kw, :data_dir, data_dir), else: kw end)
+      if data_dir do
+        opts |> Keyword.put(:cwd, entry.cwd) |> Keyword.put(:data_dir, data_dir)
+      else
+        Keyword.put(opts, :cwd, entry.cwd)
+      end
 
     storage_opts = Recovery.build_storage_opts(full_opts, entry.session_id)
 

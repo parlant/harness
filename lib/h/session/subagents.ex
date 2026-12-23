@@ -857,9 +857,7 @@ defmodule H.Session.Subagents do
         %{}
         |> maybe_put("model", memos["model"])
         |> maybe_put("thinking", memos["thinking"])
-        |> then(fn m ->
-          if memos["read_only"] == true, do: Map.put(m, "tools", @read_only_tools), else: m
-        end)
+        |> maybe_put_read_only_tools(memos["read_only"] == true)
 
       parent_param =
         %{
@@ -878,9 +876,7 @@ defmodule H.Session.Subagents do
           "parent" => parent_param
         }
         |> maybe_put("title", memos["title"])
-        |> then(fn m ->
-          if map_size(child_agent) > 0, do: Map.put(m, "agent", child_agent), else: m
-        end)
+        |> maybe_put_non_empty_map("agent", child_agent)
 
       case Daemon.create_session(create_params, child_opts) do
         {:ok, _} -> :ok
@@ -1241,4 +1237,12 @@ defmodule H.Session.Subagents do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, val), do: Map.put(map, key, val)
+
+  defp maybe_put_read_only_tools(map, true), do: Map.put(map, "tools", @read_only_tools)
+  defp maybe_put_read_only_tools(map, false), do: map
+
+  defp maybe_put_non_empty_map(map, key, submap) when map_size(submap) > 0,
+    do: Map.put(map, key, submap)
+
+  defp maybe_put_non_empty_map(map, _key, _submap), do: map
 end

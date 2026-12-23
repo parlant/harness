@@ -198,17 +198,18 @@ defmodule H.Session.Compaction do
         base_prompt
       end
 
-    prompt_text =
-      ["<conversation>\n#{conversation_text}\n</conversation>"]
-      |> then(fn parts ->
-        if previous_summary do
-          parts ++ ["<previous-summary>\n#{previous_summary}\n</previous-summary>"]
-        else
-          parts
-        end
-      end)
-      |> Kernel.++([prompt])
-      |> Enum.join("\n\n")
+    prompt_sections =
+      if previous_summary do
+        [
+          "<conversation>\n#{conversation_text}\n</conversation>",
+          "<previous-summary>\n#{previous_summary}\n</previous-summary>",
+          prompt
+        ]
+      else
+        ["<conversation>\n#{conversation_text}\n</conversation>", prompt]
+      end
+
+    prompt_text = Enum.join(prompt_sections, "\n\n")
 
     %{
       model: Keyword.get(opts, :model) || fetch(agent, :model),
@@ -292,20 +293,19 @@ defmodule H.Session.Compaction do
       "summary" => result.summary,
       "kept_from_id" => result.kept_from_id
     }
-    |> then(fn map ->
-      case result[:instructions] do
-        text when is_binary(text) and text != "" -> Map.put(map, "instructions", text)
-        _ -> map
-      end
-    end)
-    |> then(fn map ->
-      usage = stringify_json(result[:usage] || %{})
-      if map_size(usage) > 0, do: Map.put(map, "usage", usage), else: map
-    end)
-    |> then(fn map ->
-      meta = stringify_json(result[:provider_meta] || %{})
-      if map_size(meta) > 0, do: Map.put(map, "provider_meta", meta), else: map
-    end)
+    |> maybe_put_non_empty_instructions(result[:instructions])
+    |> maybe_put_non_empty_json_map("usage", result[:usage])
+    |> maybe_put_non_empty_json_map("provider_meta", result[:provider_meta])
+  end
+
+  defp maybe_put_non_empty_instructions(map, text) when is_binary(text) and text != "",
+    do: Map.put(map, "instructions", text)
+
+  defp maybe_put_non_empty_instructions(map, _), do: map
+
+  defp maybe_put_non_empty_json_map(map, key, raw) do
+    normalized = stringify_json(raw || %{})
+    if map_size(normalized) > 0, do: Map.put(map, key, normalized), else: map
   end
 
   defp maybe_put_openrouter_model(result, resp) do
@@ -458,20 +458,22 @@ defmodule H.Session.Compaction do
   end
 
   defp walk_backwards(active_entries, cut_points, default_cut, budget) do
-    active_entries
-    |> Enum.with_index()
-    |> Enum.reverse()
-    |> Enum.reduce_while(0, fn {entry, idx}, acc ->
-      next = acc + entry_chars(entry)
+    reduced =
+      active_entries
+      |> Enum.with_index()
+      |> Enum.reverse()
+      |> Enum.reduce_while(0, fn {entry, idx}, acc ->
+        next = acc + entry_chars(entry)
 
-      if next >= budget do
-        chosen = Enum.find(cut_points, &(&1 >= idx)) || List.last(cut_points)
-        {:halt, {:found, chosen}}
-      else
-        {:cont, next}
-      end
-    end)
-    |> case do
+        if next >= budget do
+          chosen = Enum.find(cut_points, &(&1 >= idx)) || List.last(cut_points)
+          {:halt, {:found, chosen}}
+        else
+          {:cont, next}
+        end
+      end)
+
+    case reduced do
       {:found, idx} -> idx
       _total -> default_cut
     end
@@ -547,14 +549,10 @@ defmodule H.Session.Compaction do
       |> Enum.map(&format_tool_call/1)
 
     []
-    |> then(fn acc -> if text == "", do: acc, else: acc ++ ["[Assistant]: #{text}"] end)
-    |> then(fn acc ->
-      if tool_calls == [] do
-        acc
-      else
-        acc ++ ["[Assistant tool calls]: #{Enum.join(tool_calls, "; ")}"]
-      end
+    |> maybe_prepend_line(tool_calls != [], fn ->
+      "[Assistant tool calls]: #{Enum.join(tool_calls, "; ")}"
     end)
+    |> maybe_prepend_line(text != "", fn -> "[Assistant]: #{text}" end)
   end
 
   defp serialize_message(%{role: "tool", content: blocks}) do
@@ -563,6 +561,9 @@ defmodule H.Session.Compaction do
   end
 
   defp serialize_message(_), do: []
+
+  defp maybe_prepend_line(acc, true, build_fn), do: [build_fn.() | acc]
+  defp maybe_prepend_line(acc, false, _build_fn), do: acc
 
   defp format_tool_call(tc) when is_map(tc) do
     name = fetch(tc, :name, "") |> to_string()

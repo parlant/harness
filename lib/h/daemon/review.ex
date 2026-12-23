@@ -52,8 +52,8 @@ defmodule H.Daemon.Review do
 
   def browse(%{env: env}, %{commit: hash, dir: dir, page: page})
       when is_integer(page) and page in 0..100_000 do
-    with true <- object_id?(hash) || {:error, :invalid_commit},
-         true <- (dir == "" or valid_path?(dir)) || {:error, :invalid_path},
+    with :ok <- ensure_object_id(hash),
+         :ok <- ensure_dir_path(dir),
          {:ok, %{exit_code: 0, truncated: false, output: output}} <-
            git(
              env,
@@ -86,11 +86,11 @@ defmodule H.Daemon.Review do
   end
 
   def browse(%{env: env}, %{commit: ref}) do
-    with true <- commit_input?(ref) || {:error, :invalid_commit},
+    with :ok <- ensure_commit_input(ref),
          {:ok, %{exit_code: 0, truncated: false, output: id_line}} <-
            git(env, ["rev-parse", "--disambiguate=" <> ref], @max_git_output),
          [hash, ""] <- :binary.split(id_line, "\n", [:global]),
-         true <- object_id?(hash),
+         :ok <- ensure_resolved_commit_hash(hash),
          {:ok, %{exit_code: 0, truncated: false, output: output}} <-
            git(
              env,
@@ -154,8 +154,8 @@ defmodule H.Daemon.Review do
     ref = if head?, do: "HEAD", else: source
     missing = if head?, do: :not_in_head, else: :not_in_commit
 
-    with true <- (head? or object_id?(ref)) || {:error, :invalid_commit},
-         true <- valid_path?(path) || {:error, :invalid_path},
+    with :ok <- ensure_source_ref(head?, ref),
+         :ok <- ensure_valid_path(path),
          {:ok, output} <- blob_entry(env, ref, path, missing),
          [{"file", ^path, id}] <- Enum.map(nul_fields(output), &tree_entry/1),
          {:ok, %{exit_code: 0, truncated: false, output: bytes}} <-
@@ -172,8 +172,8 @@ defmodule H.Daemon.Review do
 
   defp read_page(env, path, source, offset)
        when source in [:working, "working"] and is_integer(offset) and offset >= 0 do
-    with true <- valid_path?(path) || {:error, :invalid_path},
-         true <- partial_text_type?(path) || {:error, :partial_unsupported},
+    with :ok <- ensure_valid_path(path),
+         :ok <- ensure_partial_text_type(path),
          {:ok, resolved} <- target(env, path, :file),
          {:ok, %{bytes: bytes, eof?: eof?}} <-
            ExecutionEnv.read_file_range(env, resolved,
@@ -182,7 +182,7 @@ defmodule H.Daemon.Review do
              no_follow: true
            ),
          {:ok, text} <- text_page(bytes, eof?),
-         true <- (eof? or byte_size(text) > 0) || {:error, :unsupported_binary} do
+         :ok <- ensure_non_empty_page(text, eof?) do
       next_offset = if eof?, do: nil, else: offset + byte_size(text)
 
       {:ok, %{kind: :text_page, text: text, offset: offset, next_offset: next_offset}}
@@ -191,9 +191,8 @@ defmodule H.Daemon.Review do
 
   defp read_page(_env, path, source, offset)
        when is_binary(path) and is_integer(offset) and offset >= 0 do
-    with true <- valid_path?(path) || {:error, :invalid_path},
-         true <-
-           (source in [:head, "head"] or object_id?(source)) || {:error, :invalid_commit} do
+    with :ok <- ensure_valid_path(path),
+         :ok <- ensure_source_ref(source in [:head, "head"], source) do
       {:error, :partial_unsupported}
     end
   end
@@ -239,8 +238,8 @@ defmodule H.Daemon.Review do
       when is_binary(text) and byte_size(text) <= @max_text and is_binary(rev) do
     key = {id, cwd}
 
-    with true <- text?(text) || {:error, :not_text},
-         true <- not is_nil(GenServer.whereis(lease)) || {:error, :workspace_unavailable},
+    with :ok <- ensure_text(text),
+         :ok <- ensure_lease_available(lease),
          :ok <- WorkspaceLease.acquire(lease, key, holder, self()) do
       try do
         with {:ok, _} <- ExecutionEnv.bind_canonical_cwd(env, cwd, exact: true),
@@ -269,7 +268,7 @@ defmodule H.Daemon.Review do
   defp target(env, path, :directory) when path == "", do: ExecutionEnv.canonical_path(env, ".")
 
   defp target(env, path, _kind) do
-    with true <- valid_path?(path) || {:error, :invalid_path},
+    with :ok <- ensure_valid_path(path),
          {:ok, root} <- ExecutionEnv.canonical_path(env, "."),
          expected = Path.join(root, path),
          {:ok, ^expected} <- ExecutionEnv.canonical_path(env, expected) do
@@ -279,6 +278,33 @@ defmodule H.Daemon.Review do
       {:error, _} = error -> error
     end
   end
+
+  defp ensure_object_id(hash), do: if(object_id?(hash), do: :ok, else: {:error, :invalid_commit})
+
+  defp ensure_commit_input(ref),
+    do: if(commit_input?(ref), do: :ok, else: {:error, :invalid_commit})
+
+  defp ensure_resolved_commit_hash(hash),
+    do: if(object_id?(hash), do: :ok, else: {:error, :commit_unavailable})
+
+  defp ensure_source_ref(true, _ref), do: :ok
+  defp ensure_source_ref(false, ref), do: ensure_object_id(ref)
+
+  defp ensure_dir_path(""), do: :ok
+  defp ensure_dir_path(dir), do: ensure_valid_path(dir)
+
+  defp ensure_valid_path(path), do: if(valid_path?(path), do: :ok, else: {:error, :invalid_path})
+
+  defp ensure_partial_text_type(path),
+    do: if(partial_text_type?(path), do: :ok, else: {:error, :partial_unsupported})
+
+  defp ensure_non_empty_page(text, eof?),
+    do: if(eof? or byte_size(text) > 0, do: :ok, else: {:error, :unsupported_binary})
+
+  defp ensure_text(text), do: if(text?(text), do: :ok, else: {:error, :not_text})
+
+  defp ensure_lease_available(lease),
+    do: if(is_nil(GenServer.whereis(lease)), do: {:error, :workspace_unavailable}, else: :ok)
 
   defp valid_path?(path) when is_binary(path) and byte_size(path) in 1..4096 do
     String.valid?(path) and not String.contains?(path, [<<0>>, <<13>>, <<10>>]) and

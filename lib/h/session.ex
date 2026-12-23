@@ -83,7 +83,7 @@ defmodule H.Session do
           {:ok, t(), Conversation.t()} | {:error, error()}
   def fork(%__MODULE__{} = session, conversation_id, at) do
     with {:ok, visible} <- entries(session, conversation_id),
-         true <- Enum.any?(visible, &(&1.id == at)) do
+         :ok <- ensure_entry_visible(visible, at) do
       conversation = %Conversation{
         id: session.next_id,
         parent: %{conversation_id: conversation_id, at: at}
@@ -96,10 +96,11 @@ defmodule H.Session do
       }
 
       {:ok, updated, conversation}
-    else
-      false -> {:error, :entry_not_visible}
-      {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp ensure_entry_visible(visible, at) do
+    if Enum.any?(visible, &(&1.id == at)), do: :ok, else: {:error, :entry_not_visible}
   end
 
   @doc "Returns visible entries oldest first, respecting every ancestor's fork cutoff."

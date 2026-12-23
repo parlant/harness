@@ -271,13 +271,15 @@ defmodule HWeb.WorkspaceLive do
   end
 
   def handle_event("save_session_agents", %{"text" => text}, socket) when is_binary(text) do
-    draft = socket.assigns.new_session
+    case socket.assigns.new_session do
+      %{agents: agents} = draft when not is_nil(agents) ->
+        {_, updated_agents} =
+          HWeb.AgentSettings.save_agents(agents, draft.env_id, draft.cwd, text)
 
-    case draft && draft.agents &&
-           HWeb.AgentSettings.save_agents(draft.agents, draft.env_id, draft.cwd, text) do
-      {:ok, agents} -> {:noreply, assign(socket, :new_session, %{draft | agents: agents})}
-      {:error, agents} -> {:noreply, assign(socket, :new_session, %{draft | agents: agents})}
-      _ -> {:noreply, socket}
+        {:noreply, assign(socket, :new_session, %{draft | agents: updated_agents})}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 

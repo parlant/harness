@@ -787,6 +787,9 @@ defmodule HWeb.Backend.HTTP do
 
   # --- HTTP request plumbing ---
 
+  defp maybe_prepend_header(headers, name, value, true), do: [{name, value} | headers]
+  defp maybe_prepend_header(headers, _name, _value, false), do: headers
+
   @doc false
   def build_req_opts(cfg, path, extra \\ []) do
     %Redacted{value: raw_token} = cfg.token
@@ -794,22 +797,9 @@ defmodule HWeb.Backend.HTTP do
     extra_headers = Keyword.get(extra, :headers, [])
 
     headers =
-      []
-      |> then(fn h ->
-        if bearer? and raw_token != "" do
-          [{"authorization", "Bearer #{raw_token}"} | h]
-        else
-          h
-        end
-      end)
-      |> then(fn h ->
-        if is_binary(cfg.host) and cfg.host != "" do
-          [{"host", cfg.host} | h]
-        else
-          h
-        end
-      end)
-      |> Kernel.++(extra_headers)
+      extra_headers
+      |> maybe_prepend_header("host", cfg.host, is_binary(cfg.host) and cfg.host != "")
+      |> maybe_prepend_header("authorization", "Bearer #{raw_token}", bearer? and raw_token != "")
 
     base =
       [

@@ -840,18 +840,16 @@ defmodule HWeb.SessionLive do
   end
 
   def handle_event("save_agent_instructions", %{"text" => text}, socket) when is_binary(text) do
-    session = socket.assigns.session
+    case {socket.assigns.agents_file, socket.assigns.session} do
+      {agents_file, %{status: status} = session}
+      when not is_nil(agents_file) and status != "archived" ->
+        {_, file} =
+          AgentSettings.save_agents(agents_file, session.env_id || "host", session.cwd, text)
 
-    case socket.assigns.agents_file && session && session.status != "archived" &&
-           AgentSettings.save_agents(
-             socket.assigns.agents_file,
-             session.env_id || "host",
-             session.cwd,
-             text
-           ) do
-      {:ok, file} -> {:noreply, assign(socket, :agents_file, file)}
-      {:error, file} -> {:noreply, assign(socket, :agents_file, file)}
-      _ -> {:noreply, socket}
+        {:noreply, assign(socket, :agents_file, file)}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 
@@ -1526,13 +1524,7 @@ defmodule HWeb.SessionLive do
         socket =
           socket
           |> assign(:error_banner, nil)
-          |> then(fn s ->
-            if s.assigns.session && Map.get(s.assigns.session, :archived) == true do
-              refresh_detail(s)
-            else
-              s
-            end
-          end)
+          |> maybe_refresh_archived_detail()
 
         socket =
           if Keyword.get(opts, :clear_composer?, false) do
@@ -1557,14 +1549,18 @@ defmodule HWeb.SessionLive do
             error_banner:
               "Working directory no longer exists. Select a directory below to fork and continue."
           )
-          |> then(fn s -> init_directory_picker(s, s.assigns.session) end)
 
-        {:noreply, socket}
+        {:noreply, init_directory_picker(socket, socket.assigns.session)}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, format_error(reason))}
     end
   end
+
+  defp maybe_refresh_archived_detail(%{assigns: %{session: %{archived: true}}} = socket),
+    do: refresh_detail(socket)
+
+  defp maybe_refresh_archived_detail(socket), do: socket
 
   defp init_directory_picker(socket, nil), do: socket
 
@@ -1594,15 +1590,17 @@ defmodule HWeb.SessionLive do
   end
 
   defp browse_nearest_existing(env_id, cwd) when is_binary(cwd) and cwd != "" do
-    cwd
-    |> ancestor_paths()
-    |> Enum.reduce_while({:error, :not_found}, fn candidate, _acc ->
-      case Backend.browse_workspace(%{"env_id" => env_id, "path" => candidate}) do
-        {:ok, view} -> {:halt, {:ok, view}}
-        {:error, _} -> {:cont, {:error, :not_found}}
-      end
-    end)
-    |> case do
+    found =
+      cwd
+      |> ancestor_paths()
+      |> Enum.reduce_while({:error, :not_found}, fn candidate, _acc ->
+        case Backend.browse_workspace(%{"env_id" => env_id, "path" => candidate}) do
+          {:ok, view} -> {:halt, {:ok, view}}
+          {:error, _} -> {:cont, {:error, :not_found}}
+        end
+      end)
+
+    case found do
       {:ok, view} -> {:ok, view}
       {:error, _} -> Backend.browse_workspace(%{"env_id" => env_id})
     end
@@ -1878,11 +1876,9 @@ defmodule HWeb.SessionLive do
   end
 
   defp begin_fork_edit(socket, entry_id_str, source_cid) do
-    session = socket.assigns.session
-
-    with true <- session != nil and session.status != "archived",
-         {:ok, items} <- scan_through_entry(socket.assigns.session_id, source_cid, entry_id_str),
-         [%{"id" => ^entry_id_str, "kind" => "user", "data" => data} | predecessors] <- items do
+    with :ok <- ensure_fork_editable_session(socket.assigns.session),
+         {:ok, data, predecessors} <-
+           fetch_fork_edit_user_entry(socket.assigns.session_id, source_cid, entry_id_str) do
       full_text = extract_entry_plain_text(data) || ""
       previous_edit = socket.assigns.fork_edit
 
@@ -1899,9 +1895,26 @@ defmodule HWeb.SessionLive do
       |> assign(fork_edit: fork_edit, error_banner: nil, info_banner: nil)
       |> set_composer_draft(full_text, open_reply?: true)
     else
-      false -> assign(socket, :error_banner, "Cannot fork-edit an archived session.")
+      {:error, {:banner, msg}} -> assign(socket, :error_banner, msg)
       {:error, reason} -> assign(socket, :error_banner, format_error(reason))
-      _ -> assign(socket, :error_banner, "User prompt ##{entry_id_str} not found.")
+    end
+  end
+
+  defp ensure_fork_editable_session(%{status: status}) when status != "archived", do: :ok
+
+  defp ensure_fork_editable_session(_),
+    do: {:error, {:banner, "Cannot fork-edit an archived session."}}
+
+  defp fetch_fork_edit_user_entry(session_id, source_cid, entry_id_str) do
+    case scan_through_entry(session_id, source_cid, entry_id_str) do
+      {:ok, [%{"id" => ^entry_id_str, "kind" => "user", "data" => data} | predecessors]} ->
+        {:ok, data, predecessors}
+
+      {:ok, _} ->
+        {:error, {:banner, "User prompt ##{entry_id_str} not found."}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -2910,39 +2923,41 @@ defmodule HWeb.SessionLive do
     else
       tokens = String.split(trimmed, ~r/\s+/, trim: true)
 
-      Enum.reduce_while(tokens, {:ok, %{}}, fn token, {:ok, acc} ->
-        case String.split(token, "=", parts: 2) do
-          [k, v] ->
-            key = String.downcase(k)
+      parsed =
+        Enum.reduce_while(tokens, {:ok, %{}}, fn token, {:ok, acc} ->
+          case String.split(token, "=", parts: 2) do
+            [k, v] ->
+              key = String.downcase(k)
 
-            case {key, v} do
-              {turns_key, raw_int} when turns_key in ["turns", "max_turns"] ->
-                case parse_pos_int(raw_int) do
-                  {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_turns", n)}}
-                  :error -> {:halt, {:error, "Invalid turns value: #{raw_int}"}}
-                end
+              case {key, v} do
+                {turns_key, raw_int} when turns_key in ["turns", "max_turns"] ->
+                  case parse_pos_int(raw_int) do
+                    {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_turns", n)}}
+                    :error -> {:halt, {:error, "Invalid turns value: #{raw_int}"}}
+                  end
 
-              {ms_key, raw_int} when ms_key in ["ms", "max_elapsed_ms"] ->
-                case parse_pos_int(raw_int) do
-                  {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_elapsed_ms", n)}}
-                  :error -> {:halt, {:error, "Invalid ms value: #{raw_int}"}}
-                end
+                {ms_key, raw_int} when ms_key in ["ms", "max_elapsed_ms"] ->
+                  case parse_pos_int(raw_int) do
+                    {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_elapsed_ms", n)}}
+                    :error -> {:halt, {:error, "Invalid ms value: #{raw_int}"}}
+                  end
 
-              {cost_key, raw_float} when cost_key in ["cost", "max_cost_usd"] ->
-                case parse_pos_float(raw_float) do
-                  {:ok, f} -> {:cont, {:ok, Map.put(acc, "max_cost_usd", f)}}
-                  :error -> {:halt, {:error, "Invalid cost value: #{raw_float}"}}
-                end
+                {cost_key, raw_float} when cost_key in ["cost", "max_cost_usd"] ->
+                  case parse_pos_float(raw_float) do
+                    {:ok, f} -> {:cont, {:ok, Map.put(acc, "max_cost_usd", f)}}
+                    :error -> {:halt, {:error, "Invalid cost value: #{raw_float}"}}
+                  end
 
-              _ ->
-                {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
-            end
+                _ ->
+                  {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
+              end
 
-          _ ->
-            {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
-        end
-      end)
-      |> case do
+            _ ->
+              {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
+          end
+        end)
+
+      case parsed do
         {:ok, map} when map_size(map) == 0 ->
           {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}
 
@@ -3000,20 +3015,18 @@ defmodule HWeb.SessionLive do
   defp format_budget_summary(budget) when is_map(budget) and map_size(budget) > 0 do
     parts =
       []
-      |> then(fn acc ->
-        if budget["max_turns"], do: acc ++ ["turns=#{budget["max_turns"]}"], else: acc
-      end)
-      |> then(fn acc ->
-        if budget["max_cost_usd"], do: acc ++ ["cost=$#{budget["max_cost_usd"]}"], else: acc
-      end)
-      |> then(fn acc ->
-        if budget["max_elapsed_ms"], do: acc ++ ["ms=#{budget["max_elapsed_ms"]}"], else: acc
-      end)
+      |> maybe_prepend_budget_part(budget["max_elapsed_ms"], &"ms=#{&1}")
+      |> maybe_prepend_budget_part(budget["max_cost_usd"], &"cost=$#{&1}")
+      |> maybe_prepend_budget_part(budget["max_turns"], &"turns=#{&1}")
 
     if parts == [], do: "none", else: Enum.join(parts, ", ")
   end
 
   defp format_budget_summary(_), do: "none"
+
+  defp maybe_prepend_budget_part(acc, nil, _fmt), do: acc
+  defp maybe_prepend_budget_part(acc, false, _fmt), do: acc
+  defp maybe_prepend_budget_part(acc, val, fmt), do: [fmt.(val) | acc]
 
   defp refresh_extension_status(socket) do
     case Backend.get_extension_status(socket.assigns.session_id, socket.assigns.conversation_id) do

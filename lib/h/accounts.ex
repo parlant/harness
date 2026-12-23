@@ -354,8 +354,8 @@ defmodule H.Accounts do
 
   def handle_call({:api_key, provider}, _from, state) do
     result =
-      case provider in state.key_providers && state.keys[provider] do
-        %{active: source, keys: keys} -> {:ok, %{api_key: Map.fetch!(keys, source)}}
+      case active_key_profile(state, provider) do
+        {:ok, %{active: source, keys: keys}} -> {:ok, %{api_key: Map.fetch!(keys, source)}}
         _ -> :not_configured
       end
 
@@ -382,11 +382,11 @@ defmodule H.Accounts do
   end
 
   def handle_call({:use_api_key, provider, source}, _from, state) do
-    case provider in state.key_providers && state.keys[provider] do
-      false ->
+    case active_key_profile(state, provider) do
+      {:error, :invalid_provider} ->
         {:reply, {:error, :invalid_api_key_profile}, state}
 
-      %{keys: keys} = profile when is_map_key(keys, source) ->
+      {:ok, %{keys: keys} = profile} when is_map_key(keys, source) ->
         persist_keys(state, provider, %{profile | active: source})
 
       _ ->
@@ -395,11 +395,8 @@ defmodule H.Accounts do
   end
 
   def handle_call({:remove_api_key, provider, source}, _from, state) do
-    case provider in state.key_providers && state.keys[provider] do
-      false ->
-        {:reply, {:error, :unknown_account_source}, state}
-
-      %{keys: keys, active: active} = profile when is_map_key(keys, source) ->
+    case active_key_profile(state, provider) do
+      {:ok, %{keys: keys, active: active} = profile} when is_map_key(keys, source) ->
         remaining = Map.delete(keys, source)
 
         {next_all, next_active} =
@@ -455,11 +452,7 @@ defmodule H.Accounts do
 
     codex =
       %{id: "openai_codex", interaction: "device_code_v1", sources: sources}
-      |> then(fn provider ->
-        if is_boolean(state.allow_credits),
-          do: Map.put(provider, :allow_credits, state.allow_credits),
-          else: provider
-      end)
+      |> maybe_put_allow_credits(state.allow_credits)
 
     {:reply, {:ok, %{providers: [codex]}}, state}
   end
@@ -1017,6 +1010,22 @@ defmodule H.Accounts do
   end
 
   defp sanitize_status_note(_, _), do: nil
+
+  defp active_key_profile(state, provider) do
+    if provider in state.key_providers do
+      case Map.fetch(state.keys, provider) do
+        {:ok, profile} -> {:ok, profile}
+        :error -> {:error, :not_configured}
+      end
+    else
+      {:error, :invalid_provider}
+    end
+  end
+
+  defp maybe_put_allow_credits(provider, allow_credits) when is_boolean(allow_credits),
+    do: Map.put(provider, :allow_credits, allow_credits)
+
+  defp maybe_put_allow_credits(provider, _), do: provider
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 end

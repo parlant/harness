@@ -111,13 +111,12 @@ defmodule HWeb.ModelCatalog do
   defp rate(_, _), do: "unknown"
 
   defp mark(name) do
-    name
-    |> String.split(~r/[^[:alnum:]]+/, trim: true)
-    |> Enum.take(2)
-    |> Enum.map_join(&(&1 |> String.first() |> String.upcase()))
-    |> case do
-      "" -> "?"
-      letters -> letters
-    end
+    letters =
+      name
+      |> String.split(~r/[^[:alnum:]]+/, trim: true)
+      |> Enum.take(2)
+      |> Enum.map_join(&(&1 |> String.first() |> String.upcase()))
+
+    if letters == "", do: "?", else: letters
   end
 end

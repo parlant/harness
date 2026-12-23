@@ -242,9 +242,7 @@ defmodule H.Extensions do
           status_projections: projections,
           web_extensions: web_extensions
         )
-        |> then(fn o ->
-          if policy, do: Keyword.put(o, :codex_account_policy, policy), else: o
-        end)
+        |> maybe_put_kw(:codex_account_policy, policy)
 
       ext_state = %{
         no_extensions: false,
@@ -534,15 +532,19 @@ defmodule H.Extensions do
     end
   end
 
+  defp maybe_put_kw(opts, _key, nil), do: opts
+  defp maybe_put_kw(opts, key, value), do: Keyword.put(opts, key, value)
+
   defp map_ok(items, fun) do
-    items
-    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
-      case fun.(item) do
-        {:ok, value} -> {:cont, {:ok, [value | acc]}}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
-    |> case do
+    result =
+      Enum.reduce_while(items, {:ok, []}, fn item, {:ok, acc} ->
+        case fun.(item) do
+          {:ok, value} -> {:cont, {:ok, [value | acc]}}
+          {:error, _} = err -> {:halt, err}
+        end
+      end)
+
+    case result do
       {:ok, values} -> {:ok, Enum.reverse(values)}
       {:error, _} = err -> err
     end

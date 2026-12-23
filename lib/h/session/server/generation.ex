@@ -415,16 +415,8 @@ defmodule H.Session.Server.Generation do
 
     blocks =
       []
-      |> then(fn acc ->
-        if is_binary(thinking) and thinking != "",
-          do: acc ++ [%{"type" => "thinking", "text" => thinking}],
-          else: acc
-      end)
-      |> then(fn acc ->
-        if is_binary(text) and text != "",
-          do: acc ++ [%{"type" => "text", "text" => text}],
-          else: acc
-      end)
+      |> maybe_prepend_block("text", text)
+      |> maybe_prepend_block("thinking", thinking)
 
     if blocks != [] or (is_list(tool_calls) and tool_calls != []) do
       {:ok, entry_id, store} = Storage.mint_id(state.store)
@@ -474,11 +466,12 @@ defmodule H.Session.Server.Generation do
     }
 
     sleeping_task =
-      Task.sleep_until(task, until_ms, "retry", now, %{
+      task
+      |> Task.sleep_until(until_ms, "retry", now, %{
         "retry_count" => retry_count,
         "retry" => retry
       })
-      |> then(fn t -> %{t | checkpoint: Map.delete(t.checkpoint, "wait")} end)
+      |> clear_task_wait()
 
     next_live =
       case task.kind do
@@ -991,8 +984,8 @@ defmodule H.Session.Server.Generation do
 
       doc_ops =
         %{"live" => [["replace", next_live]]}
-        |> then(fn m -> if usage_ops == [], do: m, else: Map.put(m, "usage", usage_ops) end)
-        |> then(fn m -> if inbox_ops == [], do: m, else: Map.put(m, "inbox", inbox_ops) end)
+        |> maybe_put_non_empty_ops("usage", usage_ops)
+        |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
       staged = %{
         raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
@@ -1009,7 +1002,7 @@ defmodule H.Session.Server.Generation do
       case check_run_budget(gen_task, cid, state, now, check_turns?: false) do
         {:exceeded, failure} ->
           {synthetic_entries, state} =
-            Enum.reduce(tool_calls, {[], state}, fn tc, {acc_e, acc_st} ->
+            Enum.map_reduce(tool_calls, state, fn tc, acc_st ->
               {:ok, tr_id, next_store} = Storage.mint_id(acc_st.store)
               acc_st = %{acc_st | store: next_store}
               call_id = tc["id"] || "call_#{tr_id}"
@@ -1029,7 +1022,7 @@ defmodule H.Session.Server.Generation do
 
               tr_entry = State.build_entry(tr_id, cid, "tool_result", tr_data, now)
               acc_st = State.record_entry(acc_st, cid, tr_id)
-              {acc_e ++ [tr_entry], acc_st}
+              {tr_entry, acc_st}
             end)
 
           done_gen =
@@ -1075,7 +1068,7 @@ defmodule H.Session.Server.Generation do
 
           doc_ops =
             %{"live" => [["replace", next_live]]}
-            |> then(fn m -> if usage_ops == [], do: m, else: Map.put(m, "usage", usage_ops) end)
+            |> maybe_put_non_empty_ops("usage", usage_ops)
 
           staged = %{
             raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
@@ -1152,7 +1145,7 @@ defmodule H.Session.Server.Generation do
 
           doc_ops =
             %{"live" => [["replace", next_live]]}
-            |> then(fn m -> if usage_ops == [], do: m, else: Map.put(m, "usage", usage_ops) end)
+            |> maybe_put_non_empty_ops("usage", usage_ops)
 
           staged = %{
             raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
@@ -1493,8 +1486,8 @@ defmodule H.Session.Server.Generation do
 
         doc_ops =
           %{"live" => [["replace", next_live]]}
-          |> then(fn m -> if usage_ops == [], do: m, else: Map.put(m, "usage", usage_ops) end)
-          |> then(fn m -> if inbox_ops == [], do: m, else: Map.put(m, "inbox", inbox_ops) end)
+          |> maybe_put_non_empty_ops("usage", usage_ops)
+          |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
         staged = %{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:ok, result}}},
@@ -1650,4 +1643,14 @@ defmodule H.Session.Server.Generation do
         {:batch, staged, state}
     end
   end
+
+  defp maybe_prepend_block(acc, type, value) when is_binary(value) and value != "",
+    do: [%{"type" => type, "text" => value} | acc]
+
+  defp maybe_prepend_block(acc, _type, _value), do: acc
+
+  defp clear_task_wait(task), do: %{task | checkpoint: Map.delete(task.checkpoint, "wait")}
+
+  defp maybe_put_non_empty_ops(map, _key, []), do: map
+  defp maybe_put_non_empty_ops(map, key, ops), do: Map.put(map, key, ops)
 end

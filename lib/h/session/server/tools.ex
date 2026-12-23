@@ -356,8 +356,11 @@ defmodule H.Session.Server.Tools do
           end)
 
         doc_ops =
-          %{"live" => [["replace", next_live]]}
-          |> then(fn m -> if inbox_ops == [], do: m, else: Map.put(m, "inbox", inbox_ops) end)
+          if inbox_ops == [] do
+            %{"live" => [["replace", next_live]]}
+          else
+            %{"live" => [["replace", next_live]], "inbox" => inbox_ops}
+          end
 
         writes = [{:append_entry, entry}, {:put_task, done_tool_task}] ++ round_writes
 
@@ -543,71 +546,79 @@ defmodule H.Session.Server.Tools do
   end
 
   def abort_child_tools(child_ids, cid, live, reason, state, now) do
-    Enum.reduce(child_ids, {[], state, []}, fn tid, {acc_w, acc_s, acc_k} ->
-      case Map.get(acc_s.tasks, tid) do
-        nil ->
-          {acc_w, acc_s, acc_k}
+    {writes_chunks_rev, state, kill_chunks_rev} =
+      Enum.reduce(child_ids, {[], state, []}, fn tid, {acc_w, acc_s, acc_k} ->
+        case Map.get(acc_s.tasks, tid) do
+          nil ->
+            {acc_w, acc_s, acc_k}
 
-        %{status: "terminal"} ->
-          {acc_w, acc_s, acc_k}
+          %{status: "terminal"} ->
+            {acc_w, acc_s, acc_k}
 
-        tool_task ->
-          call_id = tool_task.checkpoint["call_id"]
-          name = tool_task.checkpoint["name"]
-          partial_out = get_in(live, ["tools", call_id, "output"]) || ""
+          tool_task ->
+            call_id = tool_task.checkpoint["call_id"]
+            name = tool_task.checkpoint["name"]
+            partial_out = get_in(live, ["tools", call_id, "output"]) || ""
 
-          {:ok, entry_id, store} = Storage.mint_id(acc_s.store)
-          acc_s = %{acc_s | store: store}
+            {:ok, entry_id, store} = Storage.mint_id(acc_s.store)
+            acc_s = %{acc_s | store: store}
 
-          entry_data = %{
-            "tool_call_id" => call_id,
-            "name" => name,
-            "content" => [
-              %{"type" => "text", "text" => aborted_tool_message(name, partial_out)}
-            ],
-            "details" =>
-              put_result_cwd(%{"aborted" => true, "partial_output" => partial_out}, tool_task),
-            "is_error" => true,
-            "diagnostic" => "aborted"
-          }
+            entry_data = %{
+              "tool_call_id" => call_id,
+              "name" => name,
+              "content" => [
+                %{"type" => "text", "text" => aborted_tool_message(name, partial_out)}
+              ],
+              "details" =>
+                put_result_cwd(%{"aborted" => true, "partial_output" => partial_out}, tool_task),
+              "is_error" => true,
+              "diagnostic" => "aborted"
+            }
 
-          entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-          acc_s = State.record_entry(acc_s, cid, entry_id)
-          aborted_tool = Task.abort(tool_task, reason, now)
-          acc_s = State.put_task(acc_s, aborted_tool)
+            entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+            acc_s = State.record_entry(acc_s, cid, entry_id)
+            aborted_tool = Task.abort(tool_task, reason, now)
+            acc_s = State.put_task(acc_s, aborted_tool)
 
-          {acc_s, subagent_effects} =
-            case tool_task.memos do
-              %{"child_session_id" => child_sid, "mode" => mode} = memos
-              when is_binary(child_sid) and mode in ["wait", "await"] ->
-                child_cid = memos["child_conversation_id"] || 1
-                child_req_id = memos["child_request_id"]
+            {acc_s, subagent_effects} =
+              case tool_task.memos do
+                %{"child_session_id" => child_sid, "mode" => mode} = memos
+                when is_binary(child_sid) and mode in ["wait", "await"] ->
+                  child_cid = memos["child_conversation_id"] || 1
+                  child_req_id = memos["child_request_id"]
 
-                acc_s =
-                  if is_binary(child_req_id),
-                    do: Subagents.remove_watch(acc_s, child_sid, child_req_id, tid),
-                    else: acc_s
+                  acc_s =
+                    if is_binary(child_req_id),
+                      do: Subagents.remove_watch(acc_s, child_sid, child_req_id, tid),
+                      else: acc_s
 
-                unwatch_eff =
-                  if is_binary(child_req_id),
-                    do: [{:unwatch_subagent, child_sid, child_req_id}],
-                    else: []
+                  unwatch_eff =
+                    if is_binary(child_req_id),
+                      do: [{:unwatch_subagent, child_sid, child_req_id}],
+                      else: []
 
-                {acc_s,
-                 unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
+                  {acc_s,
+                   unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
 
-              _ ->
-                {acc_s, []}
-            end
+                _ ->
+                  {acc_s, []}
+              end
 
-          kill_eff =
-            State.worker_kill_effects(acc_s, tid) ++
-              subagent_effects ++
-              [{:cancel_wake_timer, tid}]
+            kill_eff =
+              State.worker_kill_effects(acc_s, tid) ++
+                subagent_effects ++
+                [{:cancel_wake_timer, tid}]
 
-          {acc_w ++ [{:append_entry, entry}, {:put_task, aborted_tool}], acc_s, acc_k ++ kill_eff}
-      end
-    end)
+            {[[{:append_entry, entry}, {:put_task, aborted_tool}] | acc_w], acc_s,
+             [kill_eff | acc_k]}
+        end
+      end)
+
+    {
+      writes_chunks_rev |> Enum.reverse() |> List.flatten(),
+      state,
+      kill_chunks_rev |> Enum.reverse() |> List.flatten()
+    }
   end
 
   @doc """
@@ -674,7 +685,7 @@ defmodule H.Session.Server.Tools do
       live
       |> State.put_tool_status(call_id, "done")
       |> clear_approval_entry(tool_task.id)
-      |> then(fn l -> if was_waiting_workspace?, do: Map.delete(l, "workspace_wait"), else: l end)
+      |> maybe_drop_workspace_wait(was_waiting_workspace?)
 
     state = State.put_doc(state, cid, "live", live)
 
@@ -879,4 +890,7 @@ defmodule H.Session.Server.Tools do
         %{state | storage_failed: true}
     end
   end
+
+  defp maybe_drop_workspace_wait(live, true), do: Map.delete(live, "workspace_wait")
+  defp maybe_drop_workspace_wait(live, false), do: live
 end
