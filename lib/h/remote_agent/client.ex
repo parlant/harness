@@ -649,14 +649,13 @@ defmodule H.RemoteAgent.Client do
       {^ref, _} = msg ->
         case Req.parse_message(resp, msg) do
           {:ok, parts} ->
-            reduced =
-              Enum.reduce_while(parts, acc, fn
-                {:data, chunk}, buf -> {:cont, buf <> chunk}
-                :done, buf -> {:halt, {:done, buf}}
-                _, buf -> {:cont, buf}
-              end)
-
-            case reduced do
+            parts
+            |> Enum.reduce_while(acc, fn
+              {:data, chunk}, buf -> {:cont, buf <> chunk}
+              :done, buf -> {:halt, {:done, buf}}
+              _, buf -> {:cont, buf}
+            end)
+            |> case do
               {:done, body} -> body
               next_acc -> collect_async_body(resp, async, next_acc)
             end

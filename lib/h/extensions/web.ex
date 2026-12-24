@@ -65,15 +65,14 @@ defmodule H.Extensions.Web do
   def valid_slug?(value), do: is_binary(value) and Regex.match?(@slug_regex, value)
 
   defp validate_list(list, fun) when is_list(list) do
-    result =
-      Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
-        case fun.(item) do
-          {:ok, value} -> {:cont, {:ok, [value | acc]}}
-          {:error, _} = err -> {:halt, err}
-        end
-      end)
-
-    case result do
+    list
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      case fun.(item) do
+        {:ok, value} -> {:cont, {:ok, [value | acc]}}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
       {:ok, items} -> {:ok, Enum.reverse(items)}
       {:error, _} = err -> err
     end

@@ -99,13 +99,31 @@ defp transition(_servers, op, _id, _fields) when op in [:modify, :remove],
 
 ---
 
-## 3. Pipe hygiene: start with data, avoid anonymous `then/2` chains, and don't pipe into `case`
+## 3. Pipe hygiene: inline throwaway bindings with `|> case do`, avoid anonymous `then/2` chains
 
-Pipes (`|>`) highlight a linear transformation of a value. Avoid single-step pipes (`x |> foo()`), avoid piping `{:ok, _} | {:error, _}` tuples into functions that have to unwrap them, avoid piping into `case`, and replace multi-line `|> then(fn acc -> if ..., else: ... end)` chains with small named `maybe_*` helpers. Also avoid `acc ++ [item]` inside reductions ($O(N^2)$ copying); prepend `[item | acc]` and `Enum.reverse/1` or use `Enum.map_reduce/3`.
+Pipes (`|>`) highlight a linear transformation of a value from top to bottom:
+- **Prefer `|> case do` over throwaway local bindings:** When a multi-step pipeline produces a value whose *only* purpose is to be pattern-matched at the end, pipe directly into `|> case do ... end` rather than inventing a single-use intermediate variable (`result = ...`, `found = ...`, `cleaned = ...`) just to write `case result do`.
+- **No single-step pipes:** For a single call with no pipeline, write `case walk_ancestors(cwd, stop_dir, env, 0, []) do` directly rather than `cwd |> walk_ancestors(...) |> case do`.
+- **Keep steps pure and named:** Avoid piping `{:ok, _} | {:error, _}` tuples blindly into functions that expect unwrapped values (use `with` or terminate the pipe with `|> case do`), and replace multi-line `|> then(fn acc -> if ..., else: ... end)` chains with small named `maybe_*` helpers.
+- **Avoid $O(N^2)$ list appends:** Never accumulate with `acc ++ [item]` inside reductions; prepend `[item | acc]` and `Enum.reverse/1` or use `Enum.map_reduce/3`.
 
 ### Bad
 
 ```elixir
+# Throwaway `cleaned` binding breaks linear flow and adds a one-use name to track:
+cleaned =
+  val
+  |> H.Credentials.sanitize()
+  |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+  |> String.replace(~r/\s+/, " ")
+  |> String.trim()
+
+case cleaned do
+  "" -> nil
+  str -> String.slice(str, 0, max_len)
+end
+
+# Anonymous `then/2` chains + O(N^2) list appends:
 blocks =
   []
   |> then(fn acc ->
@@ -118,27 +136,33 @@ blocks =
       do: acc ++ [%{"type" => "text", "text" => text}],
       else: acc
   end)
-
-cwd
-|> walk_ancestors(stop_dir, env, 0, [])
-|> case do
-  [] -> nil
-  parts -> Enum.join(parts, "\n\n")
-end
 ```
 
 ### Good
 
 ```elixir
-blocks =
-  []
-  |> maybe_prepend_block("text", text)
-  |> maybe_prepend_block("thinking", thinking)
+# Multi-step pipeline flows directly into `|> case do` without a throwaway variable:
+val
+|> H.Credentials.sanitize()
+|> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+|> String.replace(~r/\s+/, " ")
+|> String.trim()
+|> case do
+  "" -> nil
+  str -> String.slice(str, 0, max_len)
+end
 
+# Single call (not a pipeline) uses direct `case`:
 case walk_ancestors(cwd, stop_dir, env, 0, []) do
   [] -> nil
   parts -> Enum.join(parts, "\n\n")
 end
+
+# Named helpers + O(1) list prepend:
+blocks =
+  []
+  |> maybe_prepend_block("text", text)
+  |> maybe_prepend_block("thinking", thinking)
 
 defp maybe_prepend_block(acc, type, text) when is_binary(text) and text != "",
   do: [%{"type" => type, "text" => text} | acc]

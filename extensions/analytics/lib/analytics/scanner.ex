@@ -284,13 +284,10 @@ defmodule Extensions.Analytics.Scanner do
   defp lookup_agent_doc(state, cid, seq) do
     as_of = if is_integer(seq) and seq > 0, do: seq, else: nil
 
-    record =
-      case Engine.get_doc(state, {:conversation, cid, "agent"}, as_of_seq: as_of) do
-        nil -> Engine.get_doc(state, {:conversation, cid, "agent"})
-        doc -> doc
-      end
-
-    case record do
+    state
+    |> Engine.get_doc({:conversation, cid, "agent"}, as_of_seq: as_of)
+    |> Kernel.||(Engine.get_doc(state, {:conversation, cid, "agent"}))
+    |> case do
       %{"value" => value} when is_map(value) -> value
       %{value: value} when is_map(value) -> value
       doc when is_map(doc) -> doc
@@ -358,28 +355,26 @@ defmodule Extensions.Analytics.Scanner do
   defp pread_all_entries(_fd, []), do: {:ok, []}
 
   defp pread_all_entries(fd, locations) do
-    result =
-      locations
-      |> Enum.chunk_every(@archive_chunk_size)
-      |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, acc} ->
-        case :file.pread(fd, chunk) do
-          {:ok, bins} ->
-            decoded =
-              Enum.map(bins, fn bin ->
-                case JSON.decode(bin) do
-                  {:ok, map} when is_map(map) -> map
-                  _ -> %{}
-                end
-              end)
+    locations
+    |> Enum.chunk_every(@archive_chunk_size)
+    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, acc} ->
+      case :file.pread(fd, chunk) do
+        {:ok, bins} ->
+          decoded =
+            Enum.map(bins, fn bin ->
+              case JSON.decode(bin) do
+                {:ok, map} when is_map(map) -> map
+                _ -> %{}
+              end
+            end)
 
-            {:cont, {:ok, [decoded | acc]}}
+          {:cont, {:ok, [decoded | acc]}}
 
-          {:error, reason} ->
-            {:halt, {:error, reason}}
-        end
-      end)
-
-    case result do
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
       {:ok, chunks} -> {:ok, chunks |> Enum.reverse() |> List.flatten()}
       {:error, _} = err -> err
     end
@@ -683,19 +678,18 @@ defmodule Extensions.Analytics.Scanner do
   end
 
   defp normalize_cost(usage) do
-    raw =
-      case Map.get(usage, "cost") do
-        %{"total" => total} -> total
-        num when is_number(num) -> num
-        _ -> Map.get(usage, "total_cost")
-      end
-
-    case raw do
+    usage
+    |> extract_raw_cost()
+    |> case do
       n when is_integer(n) -> n * 1.0
       n when is_float(n) -> n
       _ -> 0.0
     end
   end
+
+  defp extract_raw_cost(%{"cost" => %{"total" => total}}), do: total
+  defp extract_raw_cost(%{"cost" => num}) when is_number(num), do: num
+  defp extract_raw_cost(usage), do: Map.get(usage, "total_cost")
 
   defp resolve_duration_ms(data, ts, prev_ts) do
     case pos_int_or_nil(data["duration_ms"] || data["durationMs"]) do
@@ -810,17 +804,15 @@ defmodule Extensions.Analytics.Scanner do
   defp latest_snapshot_sig(dir) do
     case File.ls(dir) do
       {:ok, files} ->
-        latest =
-          files
-          |> Enum.flat_map(fn name ->
-            case Regex.run(~r/^snapshot\.(\d+)\.json$/, name) do
-              [_, seq_str] -> [{String.to_integer(seq_str), Path.join(dir, name)}]
-              _ -> []
-            end
-          end)
-          |> Enum.max_by(&elem(&1, 0), fn -> nil end)
-
-        case latest do
+        files
+        |> Enum.flat_map(fn name ->
+          case Regex.run(~r/^snapshot\.(\d+)\.json$/, name) do
+            [_, seq_str] -> [{String.to_integer(seq_str), Path.join(dir, name)}]
+            _ -> []
+          end
+        end)
+        |> Enum.max_by(&elem(&1, 0), fn -> nil end)
+        |> case do
           nil -> nil
           {seq, path} -> {seq, file_sig(path)}
         end

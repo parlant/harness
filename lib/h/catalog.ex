@@ -202,13 +202,11 @@ defmodule H.Catalog do
   def sanitize_activity_label(nil), do: nil
 
   def sanitize_activity_label(val) when is_binary(val) do
-    cleaned =
-      val
-      |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-      |> String.replace(~r/\s+/, " ")
-      |> String.trim()
-
-    case cleaned do
+    val
+    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> case do
       "" -> nil
       str -> String.slice(str, 0, @max_activity_label_length)
     end

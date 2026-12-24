@@ -742,14 +742,7 @@ defmodule HWeb.SessionLive do
   end
 
   def handle_event("configure_budget", params, socket) do
-    budget_res =
-      if params["clear"] in [true, "true", "1"] do
-        {:ok, nil}
-      else
-        parse_budget_params(params)
-      end
-
-    case budget_res do
+    case parse_or_clear_budget_params(params) do
       {:ok, budget} ->
         envelope =
           build_envelope(socket, "configure", %{"budget" => budget}, params["request_id"])
@@ -1590,17 +1583,15 @@ defmodule HWeb.SessionLive do
   end
 
   defp browse_nearest_existing(env_id, cwd) when is_binary(cwd) and cwd != "" do
-    found =
-      cwd
-      |> ancestor_paths()
-      |> Enum.reduce_while({:error, :not_found}, fn candidate, _acc ->
-        case Backend.browse_workspace(%{"env_id" => env_id, "path" => candidate}) do
-          {:ok, view} -> {:halt, {:ok, view}}
-          {:error, _} -> {:cont, {:error, :not_found}}
-        end
-      end)
-
-    case found do
+    cwd
+    |> ancestor_paths()
+    |> Enum.reduce_while({:error, :not_found}, fn candidate, _acc ->
+      case Backend.browse_workspace(%{"env_id" => env_id, "path" => candidate}) do
+        {:ok, view} -> {:halt, {:ok, view}}
+        {:error, _} -> {:cont, {:error, :not_found}}
+      end
+    end)
+    |> case do
       {:ok, view} -> {:ok, view}
       {:error, _} -> Backend.browse_workspace(%{"env_id" => env_id})
     end
@@ -2595,15 +2586,10 @@ defmodule HWeb.SessionLive do
     if is_nil(session) or session.status == "archived" do
       {:noreply, assign(socket, :error_banner, "Archived sessions are read-only.")}
     else
-      target =
-        case String.downcase(arg) do
-          "" -> {:ok, not CatalogState.marked_for_attention?(session)}
-          v when v in ["on", "true", "yes", "1"] -> {:ok, true}
-          v when v in ["off", "false", "no", "0"] -> {:ok, false}
-          _ -> :error
-        end
-
-      case target do
+      arg
+      |> String.downcase()
+      |> parse_attention_target(session)
+      |> case do
         {:ok, bool} ->
           case Backend.triage_session(socket.assigns.session_id, %{"needs_attention" => bool}) do
             {:ok, %{session: updated}} ->
@@ -2923,41 +2909,40 @@ defmodule HWeb.SessionLive do
     else
       tokens = String.split(trimmed, ~r/\s+/, trim: true)
 
-      parsed =
-        Enum.reduce_while(tokens, {:ok, %{}}, fn token, {:ok, acc} ->
-          case String.split(token, "=", parts: 2) do
-            [k, v] ->
-              key = String.downcase(k)
+      tokens
+      |> Enum.reduce_while({:ok, %{}}, fn token, {:ok, acc} ->
+        case String.split(token, "=", parts: 2) do
+          [k, v] ->
+            key = String.downcase(k)
 
-              case {key, v} do
-                {turns_key, raw_int} when turns_key in ["turns", "max_turns"] ->
-                  case parse_pos_int(raw_int) do
-                    {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_turns", n)}}
-                    :error -> {:halt, {:error, "Invalid turns value: #{raw_int}"}}
-                  end
+            case {key, v} do
+              {turns_key, raw_int} when turns_key in ["turns", "max_turns"] ->
+                case parse_pos_int(raw_int) do
+                  {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_turns", n)}}
+                  :error -> {:halt, {:error, "Invalid turns value: #{raw_int}"}}
+                end
 
-                {ms_key, raw_int} when ms_key in ["ms", "max_elapsed_ms"] ->
-                  case parse_pos_int(raw_int) do
-                    {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_elapsed_ms", n)}}
-                    :error -> {:halt, {:error, "Invalid ms value: #{raw_int}"}}
-                  end
+              {ms_key, raw_int} when ms_key in ["ms", "max_elapsed_ms"] ->
+                case parse_pos_int(raw_int) do
+                  {:ok, n} -> {:cont, {:ok, Map.put(acc, "max_elapsed_ms", n)}}
+                  :error -> {:halt, {:error, "Invalid ms value: #{raw_int}"}}
+                end
 
-                {cost_key, raw_float} when cost_key in ["cost", "max_cost_usd"] ->
-                  case parse_pos_float(raw_float) do
-                    {:ok, f} -> {:cont, {:ok, Map.put(acc, "max_cost_usd", f)}}
-                    :error -> {:halt, {:error, "Invalid cost value: #{raw_float}"}}
-                  end
+              {cost_key, raw_float} when cost_key in ["cost", "max_cost_usd"] ->
+                case parse_pos_float(raw_float) do
+                  {:ok, f} -> {:cont, {:ok, Map.put(acc, "max_cost_usd", f)}}
+                  :error -> {:halt, {:error, "Invalid cost value: #{raw_float}"}}
+                end
 
-                _ ->
-                  {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
-              end
+              _ ->
+                {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
+            end
 
-            _ ->
-              {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
-          end
-        end)
-
-      case parsed do
+          _ ->
+            {:halt, {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}}
+        end
+      end)
+      |> case do
         {:ok, map} when map_size(map) == 0 ->
           {:error, "Usage: /budget [turns=N] [cost=USD] [ms=N] | clear"}
 
@@ -2966,6 +2951,18 @@ defmodule HWeb.SessionLive do
       end
     end
   end
+
+  defp parse_or_clear_budget_params(%{"clear" => clear}) when clear in [true, "true", "1"],
+    do: {:ok, nil}
+
+  defp parse_or_clear_budget_params(params), do: parse_budget_params(params)
+
+  defp parse_attention_target("", session),
+    do: {:ok, not CatalogState.marked_for_attention?(session)}
+
+  defp parse_attention_target(v, _session) when v in ["on", "true", "yes", "1"], do: {:ok, true}
+  defp parse_attention_target(v, _session) when v in ["off", "false", "no", "0"], do: {:ok, false}
+  defp parse_attention_target(_v, _session), do: :error
 
   defp parse_budget_params(params) do
     turns_raw = non_empty(params["max_turns"] || params["turns"])

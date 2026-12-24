@@ -536,15 +536,14 @@ defmodule H.Extensions do
   defp maybe_put_kw(opts, key, value), do: Keyword.put(opts, key, value)
 
   defp map_ok(items, fun) do
-    result =
-      Enum.reduce_while(items, {:ok, []}, fn item, {:ok, acc} ->
-        case fun.(item) do
-          {:ok, value} -> {:cont, {:ok, [value | acc]}}
-          {:error, _} = err -> {:halt, err}
-        end
-      end)
-
-    case result do
+    items
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      case fun.(item) do
+        {:ok, value} -> {:cont, {:ok, [value | acc]}}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
       {:ok, values} -> {:ok, Enum.reverse(values)}
       {:error, _} = err -> err
     end

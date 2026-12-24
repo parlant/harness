@@ -680,15 +680,13 @@ defmodule H.Session.Server.Generation do
   defp sanitize_bounded_string(nil, _max), do: nil
 
   defp sanitize_bounded_string(val, max_len) do
-    cleaned =
-      val
-      |> to_string()
-      |> H.Credentials.sanitize()
-      |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-      |> String.replace(~r/\s+/, " ")
-      |> String.trim()
-
-    case cleaned do
+    val
+    |> to_string()
+    |> H.Credentials.sanitize()
+    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> case do
       "" -> nil
       str -> String.slice(str, 0, max_len)
     end

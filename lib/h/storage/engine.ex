@@ -463,12 +463,10 @@ defmodule H.Storage.Engine do
   end
 
   defp lookup_doc(doc_histories, address, as_of_seq) when is_integer(as_of_seq) do
-    found =
-      doc_histories
-      |> Map.get(address, [])
-      |> Enum.find(&(&1.seq <= as_of_seq))
-
-    case found do
+    doc_histories
+    |> Map.get(address, [])
+    |> Enum.find(&(&1.seq <= as_of_seq))
+    |> case do
       %{value: value} -> value
       _ -> nil
     end

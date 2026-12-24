@@ -848,32 +848,33 @@ defmodule H.Context do
           |> fetch(:provider)
           |> normalize_provider_atom()
 
-        details =
-          blocks
-          |> Enum.filter(&(&1.type == "thinking"))
-          |> Enum.with_index()
-          |> Enum.flat_map(fn {block, idx} ->
-            pmeta = fetch(block, :provider_meta, %{})
-            signature = fetch(block, :signature) || fetch(pmeta, :signature)
+        blocks
+        |> Enum.filter(&(&1.type == "thinking"))
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {block, idx} ->
+          pmeta = fetch(block, :provider_meta, %{})
+          signature = fetch(block, :signature) || fetch(pmeta, :signature)
 
-            if is_binary(signature) or (is_map(pmeta) and map_size(pmeta) > 0) do
-              [
-                %ReasoningDetails{
-                  text: fetch(block, :text, ""),
-                  signature: signature,
-                  encrypted?: fetch(block, :encrypted?, false) == true,
-                  provider: normalize_provider_atom(fetch(block, :provider)) || msg_provider,
-                  format: fetch(block, :format) || fetch(pmeta, :format),
-                  index: fetch(block, :index, idx),
-                  provider_data: if(is_map(pmeta), do: pmeta, else: %{})
-                }
-              ]
-            else
-              []
-            end
-          end)
-
-        if details == [], do: nil, else: details
+          if is_binary(signature) or (is_map(pmeta) and map_size(pmeta) > 0) do
+            [
+              %ReasoningDetails{
+                text: fetch(block, :text, ""),
+                signature: signature,
+                encrypted?: fetch(block, :encrypted?, false) == true,
+                provider: normalize_provider_atom(fetch(block, :provider)) || msg_provider,
+                format: fetch(block, :format) || fetch(pmeta, :format),
+                index: fetch(block, :index, idx),
+                provider_data: if(is_map(pmeta), do: pmeta, else: %{})
+              }
+            ]
+          else
+            []
+          end
+        end)
+        |> case do
+          [] -> nil
+          list -> list
+        end
     end
   end
 

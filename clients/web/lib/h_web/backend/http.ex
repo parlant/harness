@@ -827,13 +827,7 @@ defmodule HWeb.Backend.HTTP do
           Keyword.take(opts, [:params, :json, :headers, :receive_timeout])
         )
 
-      result =
-        case method do
-          :get -> Req.get(req_opts)
-          :post -> Req.post(req_opts)
-        end
-
-      case result do
+      case dispatch_http(method, req_opts) do
         {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
           {:ok, body}
 
@@ -845,6 +839,9 @@ defmodule HWeb.Backend.HTTP do
       end
     end
   end
+
+  defp dispatch_http(:get, req_opts), do: Req.get(req_opts)
+  defp dispatch_http(:post, req_opts), do: Req.post(req_opts)
 
   defp decode_error(status, %{"code" => code} = body) when is_binary(code) do
     case Map.fetch(@error_codes, code) do

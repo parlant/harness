@@ -171,14 +171,7 @@ defmodule H.Document do
     Enum.reduce(allowed, {agent, []}, fn atom_key, {acc_doc, acc_ops} ->
       key = Atom.to_string(atom_key)
 
-      raw_val =
-        cond do
-          Map.has_key?(updates, key) -> {:ok, Map.fetch!(updates, key)}
-          Map.has_key?(updates, atom_key) -> {:ok, Map.fetch!(updates, atom_key)}
-          true -> :error
-        end
-
-      case raw_val do
+      case fetch_agent_update(updates, key, atom_key) do
         {:ok, val} ->
           val = normalize_agent_field(atom_key, val)
           {next_doc, ops} = set(acc_doc, [key], val)
@@ -189,6 +182,14 @@ defmodule H.Document do
       end
     end)
   end
+
+  defp fetch_agent_update(updates, key, _atom_key) when is_map_key(updates, key),
+    do: {:ok, Map.fetch!(updates, key)}
+
+  defp fetch_agent_update(updates, _key, atom_key) when is_map_key(updates, atom_key),
+    do: {:ok, Map.fetch!(updates, atom_key)}
+
+  defp fetch_agent_update(_updates, _key, _atom_key), do: :error
 
   defp normalize_agent_field(:budget, nil), do: nil
 

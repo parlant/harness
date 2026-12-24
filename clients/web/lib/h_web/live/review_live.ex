@@ -383,13 +383,13 @@ defmodule HWeb.ReviewLive do
   end
 
   defp reveal_initial_file(%{assigns: %{file: %{path: path}}} = socket) do
-    ancestors =
-      case Path.dirname(path) do
-        "." -> []
-        dir -> dir |> Path.split() |> Enum.scan(&Path.join(&2, &1))
-      end
-
-    Enum.reduce(ancestors, socket, fn dir, acc ->
+    path
+    |> Path.dirname()
+    |> case do
+      "." -> []
+      dir -> dir |> Path.split() |> Enum.scan(&Path.join(&2, &1))
+    end
+    |> Enum.reduce(socket, fn dir, acc ->
       parent = Path.dirname(dir)
       parent = if parent == ".", do: "", else: parent
 

@@ -78,17 +78,7 @@ defmodule H.Provider.ModelListings do
   defp resolve_key(provider, config) do
     opts = Keyword.take(config[:credentials_opts] || [], [:env])
 
-    result =
-      if config[:accounts] do
-        case Accounts.resolve_api_key(config.accounts, provider) do
-          :not_configured -> Credentials.resolve(provider, opts)
-          result -> result
-        end
-      else
-        Credentials.resolve(provider, opts)
-      end
-
-    case result do
+    case resolve_raw_key(provider, config[:accounts], opts) do
       {:ok, %{api_key: key}} ->
         if Vault.api_key?(key), do: {:ok, key}, else: {:error, :credentials_unavailable}
 
@@ -100,6 +90,15 @@ defmodule H.Provider.ModelListings do
 
       _ ->
         {:error, :credentials_unavailable}
+    end
+  end
+
+  defp resolve_raw_key(provider, nil, opts), do: Credentials.resolve(provider, opts)
+
+  defp resolve_raw_key(provider, accounts, opts) do
+    case Accounts.resolve_api_key(accounts, provider) do
+      :not_configured -> Credentials.resolve(provider, opts)
+      result -> result
     end
   end
 

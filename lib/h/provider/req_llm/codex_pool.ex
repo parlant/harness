@@ -258,14 +258,12 @@ defmodule H.Provider.ReqLLM.CodexPool do
   defp sanitize_code(_), do: nil
 
   defp sanitize_text(val, max_len) when is_binary(val) do
-    cleaned =
-      val
-      |> H.Credentials.sanitize()
-      |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-      |> String.replace(~r/\s+/, " ")
-      |> String.trim()
-
-    case cleaned do
+    val
+    |> H.Credentials.sanitize()
+    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> case do
       "" -> nil
       str -> String.slice(str, 0, max_len)
     end

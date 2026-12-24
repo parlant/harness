@@ -275,17 +275,15 @@ defmodule H.Schema do
   defp validate_value({:map, _specs}, _), do: {:error, "must be a map"}
 
   defp validate_value({:list, item_type}, value) when is_list(value) do
-    result =
-      value
-      |> Enum.with_index()
-      |> Enum.reduce_while({:ok, []}, fn {item, idx}, {:ok, acc} ->
-        case validate_value(item_type, item) do
-          {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
-          {:error, reason} -> {:halt, {:error, "item #{idx}: #{reason}"}}
-        end
-      end)
-
-    case result do
+    value
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {item, idx}, {:ok, acc} ->
+      case validate_value(item_type, item) do
+        {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
+        {:error, reason} -> {:halt, {:error, "item #{idx}: #{reason}"}}
+      end
+    end)
+    |> case do
       {:ok, items} -> {:ok, Enum.reverse(items)}
       err -> err
     end

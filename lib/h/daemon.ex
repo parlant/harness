@@ -672,39 +672,37 @@ defmodule H.Daemon do
           {:ok, requested_at_entry_id}
 
         :ok ->
-          call_result =
-            call_session(parent_entry, opts, fn server ->
-              cond do
-                server == self() ->
-                  {:ok, requested_at_entry_id}
+          call_session(parent_entry, opts, fn server ->
+            cond do
+              server == self() ->
+                {:ok, requested_at_entry_id}
 
-                is_nil(requested_at_entry_id) ->
-                  case Server.scan_entries(server, parent_cid, %{order: :desc, limit: 1}) do
-                    {:ok, %{items: [latest | _]}} ->
-                      {:ok, latest.id}
+              is_nil(requested_at_entry_id) ->
+                case Server.scan_entries(server, parent_cid, %{order: :desc, limit: 1}) do
+                  {:ok, %{items: [latest | _]}} ->
+                    {:ok, latest.id}
 
-                    {:error, :not_found} ->
-                      {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
+                  {:error, :not_found} ->
+                    {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
 
-                    _ ->
-                      {:ok, nil}
-                  end
+                  _ ->
+                    {:ok, nil}
+                end
 
-                true ->
-                  case Server.verify_visible_entry(server, parent_cid, requested_at_entry_id) do
-                    {:error, :not_found} ->
-                      {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
+              true ->
+                case Server.verify_visible_entry(server, parent_cid, requested_at_entry_id) do
+                  {:error, :not_found} ->
+                    {:error, {:bad_request, "parent conversation not found: #{parent_cid}"}}
 
-                    {:error, :entry_not_visible} ->
-                      {:error, {:bad_request, "parent at_entry_id not visible"}}
+                  {:error, :entry_not_visible} ->
+                    {:error, {:bad_request, "parent at_entry_id not visible"}}
 
-                    _ ->
-                      {:ok, requested_at_entry_id}
-                  end
-              end
-            end)
-
-          case call_result do
+                  _ ->
+                    {:ok, requested_at_entry_id}
+                end
+            end
+          end)
+          |> case do
             {:error, {:bad_request, _}} = error -> error
             {:error, _} -> {:ok, requested_at_entry_id}
             result -> result
@@ -2066,14 +2064,16 @@ defmodule H.Daemon do
   defp maybe_override_meta_title(entry, _meta), do: entry
 
   defp mint_session_id(cwd, table) do
-    slug =
+    base =
       cwd
       |> Path.basename()
       |> String.downcase()
       |> String.replace(~r/[^a-z0-9_-]+/, "-")
       |> String.trim("-")
-
-    base = if slug == "", do: "session", else: String.slice(slug, 0, 32)
+      |> case do
+        "" -> "session"
+        slug -> String.slice(slug, 0, 32)
+      end
 
     suffix = :crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower)
     candidate = "#{base}-#{suffix}"

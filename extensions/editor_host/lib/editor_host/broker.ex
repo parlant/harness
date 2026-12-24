@@ -808,16 +808,15 @@ defmodule Extensions.EditorHost.Broker do
     candidate_digest = sha256(candidate)
 
     # Constant-time scan over active grants to avoid timing leaks on token lookup
-    matched =
-      Enum.reduce(grants, nil, fn {grant_id, grant}, acc ->
-        if Plug.Crypto.secure_compare(candidate_digest, grant.digest) do
-          {grant_id, grant}
-        else
-          acc
-        end
-      end)
-
-    case matched do
+    grants
+    |> Enum.reduce(nil, fn {grant_id, grant}, acc ->
+      if Plug.Crypto.secure_compare(candidate_digest, grant.digest) do
+        {grant_id, grant}
+      else
+        acc
+      end
+    end)
+    |> case do
       nil ->
         {:error, :unauthorized}
 

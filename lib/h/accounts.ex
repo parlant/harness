@@ -244,39 +244,34 @@ defmodule H.Accounts do
     compatible_providers = Keyword.get(opts, :compatible_providers, %{})
     providers = Enum.sort(H.Credentials.api_key_providers() ++ Map.keys(compatible_providers))
 
-    result =
-      with {:ok, vault, credentials} <- Vault.open(dir, sources),
-           {:ok, keys} <- Vault.read_api_keys(vault),
-           do: {:ok, vault, credentials, keys}
+    with {:ok, vault, credentials} <- Vault.open(dir, sources),
+         {:ok, keys} <- Vault.read_api_keys(vault) do
+      table = if name = opts[:name], do: :ets.new(name, [:named_table, :protected])
 
-    case result do
-      {:ok, vault, credentials, keys} ->
-        table = if name = opts[:name], do: :ets.new(name, [:named_table, :protected])
+      if table do
+        :ets.insert(table, [{:configured, sources != []}, {:key_providers, Map.keys(keys)}])
+      end
 
-        if table do
-          :ets.insert(table, [{:configured, sources != []}, {:key_providers, Map.keys(keys)}])
-        end
-
-        {:ok,
-         %{
-           dir: dir,
-           table: table,
-           sources: sources,
-           active: Keyword.get(opts, :active, List.first(sources)),
-           allow_credits: Keyword.get(opts, :allow_credits),
-           vault: vault,
-           credentials: credentials,
-           keys: keys,
-           key_providers: providers,
-           compatible_providers: compatible_providers,
-           http: Keyword.get(opts, :http, &Req.post/1),
-           ttl: Keyword.get(opts, :login_ttl, @login_ttl),
-           poll_cap: Keyword.get(opts, :test_poll_cap, 120_000),
-           login: nil,
-           receipts: %{},
-           refreshes: %{}
-         }}
-
+      {:ok,
+       %{
+         dir: dir,
+         table: table,
+         sources: sources,
+         active: Keyword.get(opts, :active, List.first(sources)),
+         allow_credits: Keyword.get(opts, :allow_credits),
+         vault: vault,
+         credentials: credentials,
+         keys: keys,
+         key_providers: providers,
+         compatible_providers: compatible_providers,
+         http: Keyword.get(opts, :http, &Req.post/1),
+         ttl: Keyword.get(opts, :login_ttl, @login_ttl),
+         poll_cap: Keyword.get(opts, :test_poll_cap, 120_000),
+         login: nil,
+         receipts: %{},
+         refreshes: %{}
+       }}
+    else
       {:error, reason} ->
         {:stop, reason}
     end
@@ -996,14 +991,12 @@ defmodule H.Accounts do
   defp sanitize_source_notes(_), do: %{}
 
   defp sanitize_status_note(val, max_len) when is_binary(val) do
-    cleaned =
-      val
-      |> H.Credentials.sanitize()
-      |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-      |> String.replace(~r/\s+/, " ")
-      |> String.trim()
-
-    case cleaned do
+    val
+    |> H.Credentials.sanitize()
+    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> case do
       "" -> nil
       str -> String.slice(str, 0, max_len)
     end

@@ -59,17 +59,18 @@ defmodule HSetup.SshSig do
   end
 
   defp decode_armor(armored) do
-    lines =
-      armored
-      |> String.split(~r/\r?\n/)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
-    case lines do
+    armored
+    |> String.split(~r/\r?\n/)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> case do
       [@begin_marker | rest] ->
         case List.pop_at(rest, -1) do
           {@end_marker, body_lines} when body_lines != [] ->
-            case Base.decode64(Enum.join(body_lines)) do
+            body_lines
+            |> Enum.join()
+            |> Base.decode64()
+            |> case do
               {:ok, bin} -> {:ok, bin}
               :error -> {:error, "malformed base64 in SSH signature armor"}
             end

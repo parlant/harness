@@ -440,24 +440,23 @@ defmodule H.RemoteAgent.HTTP.Router do
   end
 
   defp build_opts(params, specs) do
-    result =
-      Enum.reduce_while(specs, {:ok, []}, fn {json_key, opt_key, type}, {:ok, acc} ->
-        case Map.fetch(params, json_key) do
-          :error ->
-            {:cont, {:ok, acc}}
+    specs
+    |> Enum.reduce_while({:ok, []}, fn {json_key, opt_key, type}, {:ok, acc} ->
+      case Map.fetch(params, json_key) do
+        :error ->
+          {:cont, {:ok, acc}}
 
-          {:ok, nil} ->
-            {:cont, {:ok, acc}}
+        {:ok, nil} ->
+          {:cont, {:ok, acc}}
 
-          {:ok, val} ->
-            case validate_opt_value(type, val) do
-              {:ok, checked} -> {:cont, {:ok, [{opt_key, checked} | acc]}}
-              :error -> {:halt, {:error, {:bad_request, "invalid #{json_key}"}}}
-            end
-        end
-      end)
-
-    case result do
+        {:ok, val} ->
+          case validate_opt_value(type, val) do
+            {:ok, checked} -> {:cont, {:ok, [{opt_key, checked} | acc]}}
+            :error -> {:halt, {:error, {:bad_request, "invalid #{json_key}"}}}
+          end
+      end
+    end)
+    |> case do
       {:ok, list} -> {:ok, Enum.reverse(list)}
       err -> err
     end

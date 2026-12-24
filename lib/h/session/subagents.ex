@@ -142,18 +142,16 @@ defmodule H.Session.Subagents do
     child_sid = Map.get(outcome, :session_id)
     child_req_id = Map.get(outcome, :request_id)
 
-    matching =
-      state.tasks
-      |> Map.values()
-      |> Enum.filter(fn t ->
-        t.kind == "tool_call" and t.status == "waiting" and
-          t.checkpoint["name"] == "subagent" and
-          t.memos["child_session_id"] == child_sid and
-          t.memos["child_request_id"] == child_req_id
-      end)
-      |> Enum.sort_by(& &1.id)
-
-    case matching do
+    state.tasks
+    |> Map.values()
+    |> Enum.filter(fn t ->
+      t.kind == "tool_call" and t.status == "waiting" and
+        t.checkpoint["name"] == "subagent" and
+        t.memos["child_session_id"] == child_sid and
+        t.memos["child_request_id"] == child_req_id
+    end)
+    |> Enum.sort_by(& &1.id)
+    |> case do
       [] ->
         {:skip, state}
 

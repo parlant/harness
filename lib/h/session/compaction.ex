@@ -458,22 +458,20 @@ defmodule H.Session.Compaction do
   end
 
   defp walk_backwards(active_entries, cut_points, default_cut, budget) do
-    reduced =
-      active_entries
-      |> Enum.with_index()
-      |> Enum.reverse()
-      |> Enum.reduce_while(0, fn {entry, idx}, acc ->
-        next = acc + entry_chars(entry)
+    active_entries
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.reduce_while(0, fn {entry, idx}, acc ->
+      next = acc + entry_chars(entry)
 
-        if next >= budget do
-          chosen = Enum.find(cut_points, &(&1 >= idx)) || List.last(cut_points)
-          {:halt, {:found, chosen}}
-        else
-          {:cont, next}
-        end
-      end)
-
-    case reduced do
+      if next >= budget do
+        chosen = Enum.find(cut_points, &(&1 >= idx)) || List.last(cut_points)
+        {:halt, {:found, chosen}}
+      else
+        {:cont, next}
+      end
+    end)
+    |> case do
       {:found, idx} -> idx
       _total -> default_cut
     end

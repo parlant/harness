@@ -82,16 +82,14 @@ defmodule Extensions.MultiCodex.Usage do
   end
 
   defp spend_control_reset_ms(%{"individual_limit" => %{} = individual}, now) do
-    candidates =
-      [
-        individual,
-        individual["window"],
-        individual["primary_window"],
-        individual["secondary_window"]
-      ]
-      |> Enum.flat_map(&reset_seconds(&1, now))
-
-    case candidates do
+    [
+      individual,
+      individual["window"],
+      individual["primary_window"],
+      individual["secondary_window"]
+    ]
+    |> Enum.flat_map(&reset_seconds(&1, now))
+    |> case do
       [] -> nil
       list -> Enum.min(list) * 1000
     end

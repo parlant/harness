@@ -405,13 +405,7 @@ defmodule H.Provider.ReqLLM do
   defp codex_transport(opts, _settings, _model), do: opts
 
   defp start_stream(config, model, req_context, stream_opts) do
-    result =
-      case config do
-        %{stream_fn: fun} -> fun.(model, req_context, stream_opts)
-        _ -> provider_stream(model, req_context, stream_opts)
-      end
-
-    case result do
+    case invoke_stream(config, model, req_context, stream_opts) do
       {:ok, _stream_or_resp} = ok -> ok
       {:error, _reason} = error -> error
       other -> {:error, {:invalid_stream_result, other}}
@@ -420,6 +414,12 @@ defmodule H.Provider.ReqLLM do
     exception ->
       {:error, exception}
   end
+
+  defp invoke_stream(%{stream_fn: fun}, model, req_context, stream_opts),
+    do: fun.(model, req_context, stream_opts)
+
+  defp invoke_stream(_config, model, req_context, stream_opts),
+    do: provider_stream(model, req_context, stream_opts)
 
   defp provider_stream(%LLMDB.Model{provider: :google_vertex} = model, context, opts) do
     cond do

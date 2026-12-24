@@ -443,22 +443,23 @@ defmodule H.Provider.ReqLLM.Catalog do
   end
 
   defp codex_unavailable_reason(config, settings) do
-    policy = config[:codex_account_policy]
-    accounts = config[:accounts]
-
-    status =
-      if policy || (accounts && H.Accounts.configured?(accounts)) do
-        H.Accounts.codex_status(accounts, get_in(policy, [:sources]))
-      else
-        opts = Keyword.put(Map.get(config, :credentials_opts, []), :settings, settings)
-        if Credentials.configured?(:openai_codex, opts), do: :signed_in, else: :sign_in_required
-      end
-
-    case status do
-      :signed_in -> pool_unavailable_reason(policy)
+    case resolve_codex_status(config, settings) do
+      :signed_in -> pool_unavailable_reason(config[:codex_account_policy])
       :alias_mismatch -> "Codex pool aliases do not match accounts (extensions.json)"
       :sign_in_required -> "Codex sign-in required (/login)"
       {:error, _} -> "Codex account store unavailable"
+    end
+  end
+
+  defp resolve_codex_status(config, settings) do
+    policy = config[:codex_account_policy]
+    accounts = config[:accounts]
+
+    if not is_nil(policy) or (not is_nil(accounts) and H.Accounts.configured?(accounts)) do
+      H.Accounts.codex_status(accounts, get_in(policy, [:sources]))
+    else
+      opts = Keyword.put(Map.get(config, :credentials_opts, []), :settings, settings)
+      if Credentials.configured?(:openai_codex, opts), do: :signed_in, else: :sign_in_required
     end
   end
 
@@ -487,14 +488,12 @@ defmodule H.Provider.ReqLLM.Catalog do
   defp pool_unavailable_reason(_), do: nil
 
   defp sanitize_reason(val) when is_binary(val) do
-    cleaned =
-      val
-      |> Credentials.sanitize()
-      |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-      |> String.replace(~r/\s+/, " ")
-      |> String.trim()
-
-    case cleaned do
+    val
+    |> Credentials.sanitize()
+    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+    |> case do
       "" -> nil
       str -> String.slice(str, 0, 200)
     end

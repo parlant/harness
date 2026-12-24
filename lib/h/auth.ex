@@ -201,18 +201,16 @@ defmodule H.Auth do
     now = System.monotonic_time(:millisecond)
     state = prune_expired_sign_in_codes(state, now)
 
-    matched_code =
-      state.table
-      |> :ets.match({{:sign_in_code, :"$1"}, :"$2"})
-      |> Enum.reduce(nil, fn [stored, expires_at], acc ->
-        if Plug.Crypto.secure_compare(candidate, stored) and expires_at > now do
-          stored
-        else
-          acc
-        end
-      end)
-
-    case matched_code do
+    state.table
+    |> :ets.match({{:sign_in_code, :"$1"}, :"$2"})
+    |> Enum.reduce(nil, fn [stored, expires_at], acc ->
+      if Plug.Crypto.secure_compare(candidate, stored) and expires_at > now do
+        stored
+      else
+        acc
+      end
+    end)
+    |> case do
       nil ->
         {:reply, {:error, :unauthorized}, state}
 

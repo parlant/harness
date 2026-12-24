@@ -4,7 +4,7 @@
 
 - Chain fallible operations with tagged tuples (`:ok`, `{:ok, value}`, `{:error, reason}`) in `with`. Wrap bare boolean checks into small private helpers returning tagged errors instead of matching `true <- ...` with multi-branch `else` blocks.
 - Match on function heads and guards rather than nesting `case`/`if` pyramids. Remember `%{}` matches **any** map; guard empty maps with `map_size(map) == 0`.
-- Keep pipes linear: start with a pure value, avoid piping into `case`, avoid multi-line anonymous `then(fn ... end)` chains (extract named `maybe_*` helpers), and prepend `[item | acc]` + `Enum.reverse/1` or `Enum.map_reduce/3` instead of `acc ++ [item]` in loops.
+- Keep pipes linear: start with a pure value, pipe multi-step pipelines directly into `|> case do` rather than introducing throwaway one-use local variables (`result = ...; case result do`), avoid single-step pipes (`x |> foo()`), avoid multi-line anonymous `then(fn ... end)` chains (extract named `maybe_*` helpers), and prepend `[item | acc]` + `Enum.reverse/1` or `Enum.map_reduce/3` instead of `acc ++ [item]` in loops.
 - Normalize external JSON/query maps **once at the boundary** into structs or canonically keyed maps. Inside domain modules, access struct fields assertively (`task.status`) and never probe dual keys (`map[:key] || map["key"]`).
 - Use structs (`@enforce_keys`, < 32 fields) for fixed-shape domain concepts, and explicit atoms (`:steer` / `:follow_up`, `:fork_only` / `:fork_and_submit`) instead of positional boolean flags.
 - Use strict `and`/`or`/`not` for booleans. Name predicates `foo?` (never `is_foo`, which is reserved for guards) and raising variants `foo!`.

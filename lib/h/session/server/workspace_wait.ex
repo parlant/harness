@@ -5,17 +5,9 @@ defmodule H.Session.Server.WorkspaceWait do
   alias H.Session.Server.{State, Stream}
 
   def acquire(cid, task, key, state) do
-    lease = state.workspace_lease
     token = make_ref()
 
-    result =
-      if lease && GenServer.whereis(lease) do
-        WorkspaceLease.acquire_or_wait(lease, key, {state.session_id, cid}, self(), token)
-      else
-        :unmanaged
-      end
-
-    case result do
+    case request_lease(state.workspace_lease, key, {state.session_id, cid}, token) do
       {:waiting, holder, lease_id} ->
         wait = %{token: token, task_id: task.id, key: key}
         state = put_in(state.workspace_waits[cid], wait)
@@ -25,6 +17,14 @@ defmodule H.Session.Server.WorkspaceWait do
         state = if granted == :ok, do: put_in(state.held_leases[cid], key), else: state
         live = Map.delete(state.docs[cid]["live"], "workspace_wait")
         {:ok, State.put_doc(state, cid, "live", live)}
+    end
+  end
+
+  defp request_lease(lease, key, holder, token) do
+    if not is_nil(lease) and not is_nil(GenServer.whereis(lease)) do
+      WorkspaceLease.acquire_or_wait(lease, key, holder, self(), token)
+    else
+      :unmanaged
     end
   end
 

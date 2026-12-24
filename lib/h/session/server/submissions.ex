@@ -174,13 +174,12 @@ defmodule H.Session.Server.Submissions do
 
   @doc "Settles a queued manual compact that cannot run after another compact committed."
   def fail_queued_compaction(cid, state, now, reason) do
-    queued =
-      Enum.find(state.tasks, fn {_id, t} ->
-        t.kind == "compaction" and t.status == "waiting" and
-          t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
-      end)
-
-    case queued do
+    state.tasks
+    |> Enum.find(fn {_id, t} ->
+      t.kind == "compaction" and t.status == "waiting" and
+        t.owner == {:conversation, cid} and t.checkpoint["phase"] == "queued"
+    end)
+    |> case do
       {_id, task} ->
         done = Task.complete(task, %{"status" => "unanswered", "reason" => reason}, now)
 
