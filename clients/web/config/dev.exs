@@ -9,7 +9,7 @@ config :harness_web, HWeb.Endpoint,
   debug_errors: true,
   code_reloader: true,
   live_reload: [
-    patterns: [~r{lib/.*\.(ex|heex)$}, ~r{priv/static/.*\.(js|css)$}]
+    patterns: [~r{lib/.*\.(ex|heex)$}, ~r{priv/static/.*}]
   ],
   check_origin: ["//127.0.0.1", "//localhost", "//[::1]"],
   secret_key_base:

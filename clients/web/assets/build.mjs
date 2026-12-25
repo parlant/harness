@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { build } from 'esbuild';
+import { execFileSync, spawn } from 'node:child_process';
+import { build, context } from 'esbuild';
 import { copyFile, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -23,8 +23,9 @@ if (process.argv.includes('--css-only')) {
 const outdir = fileURLToPath(new URL('../priv/static/monaco', import.meta.url));
 const vs = fileURLToPath(new URL('./node_modules/monaco-editor/esm/vs/', import.meta.url));
 // esbuild doesn't remove old hashed chunks; don't serve or ship previous builds.
-await rm(outdir, {recursive: true, force: true});
-await build({
+const watching = process.argv.includes('--watch');
+if (!watching) await rm(outdir, {recursive: true, force: true});
+const options = {
   absWorkingDir: assetsDir,
   entryPoints: {
     editor: vs + 'editor/editor.main.js',
@@ -60,8 +61,42 @@ await build({
       });
     }
   }]
-});
-await copyFile(new URL('./node_modules/monaco-editor/LICENSE', import.meta.url), `${outdir}/LICENSE`);
-await copyFile(new URL('./node_modules/monaco-editor/ThirdPartyNotices.txt', import.meta.url), `${outdir}/ThirdPartyNotices.txt`);
+};
 
-buildCss();
+if (watching) {
+  // Phoenix owns this process. Closing its stdin (including when the BEAM
+  // exits) shuts down both Tailwind and esbuild rather than leaving orphans.
+  const compiler = await context(options);
+  const tailwind = spawn(process.execPath, [tailwindBin, '-i', cssIn, '-o', cssOut, '--watch'], {
+    cwd: assetsDir, stdio: ['pipe', 'inherit', 'inherit']
+  });
+  let stopping = false;
+  const stop = async (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    const exited = new Promise(resolve => {
+      if (!tailwind.pid || tailwind.exitCode !== null || tailwind.signalCode !== null) return resolve();
+      tailwind.once('exit', resolve);
+    });
+    tailwind.stdin.end();
+    tailwind.kill('SIGTERM');
+    const deadline = setTimeout(() => tailwind.kill('SIGKILL'), 2000);
+    await Promise.all([compiler.dispose(), exited]);
+    clearTimeout(deadline);
+    process.exit(code);
+  };
+  tailwind.stdin.on('error', () => {}); // Child failure is handled by exit/error below.
+  tailwind.on('error', error => { console.error(error.message); void stop(1); });
+  tailwind.on('exit', code => { if (!stopping) void stop(code || 1); });
+  process.stdin.on('end', () => void stop());
+  process.stdin.resume();
+  process.on('SIGTERM', () => void stop());
+  process.on('SIGINT', () => void stop());
+  await compiler.watch();
+  console.log('Watching Tailwind CSS and bundled assets (Phoenix watches web code and static files).');
+} else {
+  await build(options);
+  await copyFile(new URL('./node_modules/monaco-editor/LICENSE', import.meta.url), `${outdir}/LICENSE`);
+  await copyFile(new URL('./node_modules/monaco-editor/ThirdPartyNotices.txt', import.meta.url), `${outdir}/ThirdPartyNotices.txt`);
+  buildCss();
+}

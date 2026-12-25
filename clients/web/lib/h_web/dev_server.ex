@@ -11,7 +11,7 @@ defmodule HWeb.DevServer do
            strict: [attach: :boolean, data_dir: :string, port: :integer, bind: :string]
          ) do
       {opts, [], []} -> build(opts)
-      _ -> {:error, "Invalid options. See mix help hweb.dev."}
+      _ -> {:error, "Invalid options. See mix help hiweb.dev."}
     end
   end
 

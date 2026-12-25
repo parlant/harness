@@ -6,7 +6,7 @@ Leave H.app running. From `clients/web`, start a **separate web-only development
 process** against its existing connection directory:
 
 ```sh
-mix hweb.dev --attach --data-dir ~/.local/share/h --port 4001
+mix hiweb.dev --attach --data-dir ~/.local/share/h --port 4001
 ```
 
 Open <http://127.0.0.1:4001/inbox> and sign in with that daemon's owner token.
@@ -37,7 +37,7 @@ profiles to avoid colliding with each other.
 Bind explicitly to the Mac's private IP address, for example:
 
 ```sh
-mix hweb.dev --attach --data-dir ~/.local/share/h --port 4001 --bind 192.168.1.25
+mix hiweb.dev --attach --data-dir ~/.local/share/h --port 4001 --bind 192.168.1.25
 ```
 
 Open `http://192.168.1.25:4001/inbox` on the phone. Use your actual IP. Only that
@@ -48,21 +48,36 @@ cookies can be intercepted and reused by someone on the network. Use only a trus
 network, never a public proxy or port-forward. This does not change H.app's
 listener configuration.
 
-### CSS build loop
+### One-command build and reload loop
 
-Phoenix watches built files, not Tailwind source. After installing asset
-dependencies, use a second terminal from `clients/web`:
+`mix hiweb.dev` (also available as `mix hweb.dev`) builds all assets before
+starting the server and owns the asset watchers for its lifetime. No second
+terminal or manual CSS rebuild is needed:
+
+- Tailwind watches CSS source and utility classes in web Elixir/HEEx templates.
+- esbuild watches bundled Monaco sources; application JS under `priv/static`
+  is served directly and triggers browser reloads when edited.
+- Phoenix recompiles web Elixir/HEEx and reloads changed static assets, including
+  images, fonts, and CSS. CSS normally swaps without a full refresh.
+- Stopping the development server stops its asset watchers too.
+
+Node.js and installed asset dependencies are required. If dependencies are
+missing, the task points to the setup command. From `clients/web`, run once
+(and after package-lock changes):
 
 ```sh
-# Build once after CSS changes
-node assets/build.mjs --css-only
-
-# Or watch CSS source continuously
-assets/node_modules/.bin/tailwindcss -i assets/css/app.css -o priv/static/app.css --watch
+mix assets.setup
 ```
 
-Phoenix swaps CSS in place; JavaScript/HEEx/web Elixir changes refresh the page.
-Unsent attachments may be lost on a full page refresh. No new H.app build is needed.
+This runs `npm ci` in the assets directory using the committed lockfile; it needs
+Node.js/npm and may access the package registry. It does not start Phoenix or a
+daemon. `mix hiweb.dev` itself does not install dependencies or access the package
+registry automatically.
+
+Restart for config, dependencies, supervision, Mix-task, or build-script changes.
+This reload loop covers the web client, not the running H.app engine or separate
+extension projects. Unsent attachments may be lost on a full page refresh.
+No new H.app build is needed.
 
 ## Independent embedded development server
 
@@ -77,7 +92,7 @@ use a fresh `H_DATA_DIR`, a different `PORT`, and a separate browser profile
 Phoenix watches this client's `lib/` and `priv/static/`. CSS swaps in place;
 JS, HEEx and web Elixir changes refresh the page and recompile web code as
 needed. To enable Monaco for file review, run
-`(cd assets && npm ci && npm run build)` once in `clients/web` (and when the
+`mix assets.setup` followed by `node assets/build.mjs` in `clients/web` (and when the
 asset lockfile changes). Without the assets, plain-text review still works.
 Native bundle builds package Monaco; there is no CDN or runtime Node dependency.
 Restart for configuration, dependency, supervision

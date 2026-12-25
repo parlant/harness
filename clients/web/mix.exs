@@ -27,6 +27,7 @@ defmodule HWeb.MixProject do
 
   defp aliases do
     [
+      "assets.setup": "cmd --cd assets npm ci",
       test: "test --no-start"
     ]
   end
