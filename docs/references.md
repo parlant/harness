@@ -13,6 +13,7 @@ Pinned source links are design inputs, not runtime dependencies or descriptions 
 ## Pi channel videos (local transcripts and H audit)
 
 - [Comprehensive Pi family–H feature comparison and gap register](../research/pi-family-feature-gap-analysis-for-h.md)
+- [Pi Roam visual UI/UX audit: screencast ground truth and H design briefs](../research/pi-roam-visual-ui-ux-audit-for-h.md)
 - [Five-video architectural audit against H (`:harness`)](../research/pidotdev-monday-meditations-and-pi-roam-audit.md)
 - [September 28: model behavior, diff UX, sandboxing and MCP](../research/2026-09-28-pi-monday-meditations-transcript.md)
 - [October 5: why Pi Durable, not Temporal or Effect-TS](../research/2026-10-05-pi-monday-meditations-transcript.md)
