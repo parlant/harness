@@ -4,7 +4,7 @@ defmodule EditorHostExtension.MixProject do
   def project do
     [
       app: :editor_host_extension,
-      version: "0.8.0",
+      version: "0.9.0",
       elixir: "~> 1.20",
       aliases: [
         check: ["format --check-formatted", "compile --warnings-as-errors"],
