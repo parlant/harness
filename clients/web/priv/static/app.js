@@ -71,22 +71,6 @@ import {installCopyButtons} from "./clipboard.js";
     target.closest("[data-panel-navigate]")?.closest("dialog")?.close();
   });
 
-  // Mobile keyboards can shrink the visual viewport without resizing 100dvh.
-  // Only retarget the shell while the composer is focused and unzoomed.
-  const viewport = window.visualViewport;
-  const fitKeyboard = () => {
-    const root = document.documentElement;
-    if (viewport?.scale === 1 && document.activeElement?.id === "prompt-input" &&
-        matchMedia("(pointer: coarse)").matches && viewport.height < window.innerHeight - 100) {
-      root.style.setProperty("--screen-height", `${Math.round(viewport.height)}px`);
-    } else {
-      root.style.removeProperty("--screen-height");
-    }
-  };
-  viewport?.addEventListener("resize", fitKeyboard);
-  document.addEventListener("focusin", fitKeyboard);
-  document.addEventListener("focusout", () => requestAnimationFrame(fitKeyboard));
-
   function draftKey(el) {
     const sid = el.dataset.sessionId;
     const cid = el.dataset.conversationId;
