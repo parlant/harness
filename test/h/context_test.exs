@@ -153,6 +153,152 @@ defmodule H.ContextTest do
              ] = req.messages
     end
 
+    test "restores only matching Gemini tool-call signatures from committed provider history" do
+      history = [
+        %{
+          "functionCall" => %{
+            "id" => "call_1",
+            "name" => "read",
+            "args" => %{"path" => "a.ex"}
+          },
+          "thoughtSignature" => "real-sig-1"
+        },
+        %{"text" => ""}
+      ]
+
+      assistant = %{
+        id: 2,
+        kind: "assistant",
+        data: %{
+          "content" => [],
+          "tool_calls" => [
+            %{"id" => "call_1", "name" => "read", "arguments" => %{"path" => "a.ex"}}
+          ],
+          "provider_meta" => %{
+            "model" => "gemini-4-carbon",
+            "google_tool_history" => history
+          }
+        }
+      }
+
+      entries = [
+        %{id: 1, kind: "user", data: %{text: "Read a.ex"}},
+        assistant,
+        %{
+          id: 3,
+          kind: "tool_result",
+          data: %{tool_call_id: "call_1", name: "read", content: "ok"}
+        }
+      ]
+
+      request = Context.build_request(entries, %{model: "google:gemini-4-carbon"})
+      {context, []} = Context.to_req_llm(request)
+
+      [%{role: :assistant, tool_calls: [call]}] =
+        Enum.filter(context.messages, &(&1.role == :assistant))
+
+      assert ReqLLM.ToolCall.metadata(call)[:thought_signature] == "real-sig-1"
+
+      {:ok, model} = H.Provider.ReqLLM.Catalog.resolve_model("google:gemini-4-carbon")
+
+      wire_request =
+        Req.new(method: :post, url: "https://example.com/offline")
+        |> Map.put(:options, %{
+          operation: :chat,
+          model: model.id,
+          model_struct: model,
+          context: context,
+          stream: true
+        })
+        |> ReqLLM.Providers.Google.encode_body()
+
+      assert %{contents: [%{role: "user"}, %{parts: [part]}, %{role: "user"}]} =
+               wire_request.options[:json]
+
+      assert part.thoughtSignature == "real-sig-1"
+      assert part.functionCall == %{name: "read", args: %{"path" => "a.ex"}}
+
+      refute Map.has_key?(
+               hd(Enum.filter(context.messages, &(&1.role == :assistant))).metadata,
+               "google_tool_history"
+             )
+
+      mismatches = [
+        Map.put(assistant.data, "tool_calls", [
+          %{"id" => "call_1", "name" => "read", "arguments" => %{"path" => "b.ex"}}
+        ]),
+        Map.put(
+          assistant.data,
+          "provider_meta",
+          Map.put(assistant.data["provider_meta"], "model", "gemini-3-pro")
+        ),
+        Map.put(
+          assistant.data,
+          "provider_meta",
+          Map.put(assistant.data["provider_meta"], "google_tool_history", [
+            Map.put(hd(history), "thoughtSignature", "not a signature!")
+          ])
+        )
+      ]
+
+      for data <- mismatches do
+        request =
+          Context.build_request([Map.put(assistant, :data, data)], %{
+            model: "google:gemini-4-carbon"
+          })
+
+        {context, []} = Context.to_req_llm(request)
+
+        [%{role: :assistant, tool_calls: [call]}] =
+          Enum.filter(context.messages, &(&1.role == :assistant))
+
+        assert ReqLLM.ToolCall.metadata(call)[:thought_signature] == nil
+      end
+
+      request = Context.build_request(entries, %{model: "openai:gpt-5.4"})
+      {context, []} = Context.to_req_llm(request)
+
+      [%{role: :assistant, tool_calls: [call]}] =
+        Enum.filter(context.messages, &(&1.role == :assistant))
+
+      assert ReqLLM.ToolCall.metadata(call)[:thought_signature] == nil
+    end
+
+    test "does not restore a signed write call when saved arguments were redacted" do
+      entries = [
+        %{
+          id: 1,
+          kind: "assistant",
+          data: %{
+            "tool_calls" => [
+              %{"id" => "call_1", "name" => "write", "arguments" => %{"content" => "real text"}}
+            ],
+            "provider_meta" => %{
+              "model" => "gemini-4-carbon",
+              "google_tool_history" => [
+                %{
+                  "functionCall" => %{
+                    "id" => "call_1",
+                    "name" => "write",
+                    "args" => %{"content" => "[REDACTED]"}
+                  },
+                  "thoughtSignature" => "real-sig-1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+
+      request = Context.build_request(entries, %{model: "google:gemini-4-carbon"})
+      {context, []} = Context.to_req_llm(request)
+
+      [%{role: :assistant, tool_calls: [call]}] =
+        Enum.filter(context.messages, &(&1.role == :assistant))
+
+      assert ReqLLM.ToolCall.metadata(call)[:thought_signature] == nil
+    end
+
     test "injects synthetic tool_result at end of entries when forked right after tool call" do
       agent = %{model: "anthropic:claude-sonnet-4-5"}
 

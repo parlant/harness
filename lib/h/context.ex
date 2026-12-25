@@ -69,11 +69,13 @@ defmodule H.Context do
       |> fetch(:tools, [])
       |> Enum.map(&to_req_llm_tool/1)
 
+    google_model = google_model_id(fetch(request_map, :model))
+
     req_messages =
       request_map
       |> fetch(:messages, [])
       |> normalize_wire_call_ids()
-      |> Enum.map(&to_req_llm_message/1)
+      |> Enum.map(&to_req_llm_message(&1, google_model))
 
     req_context = %ReqLLM.Context{
       messages: req_messages,
@@ -654,7 +656,7 @@ defmodule H.Context do
     )
   end
 
-  defp to_req_llm_message(%{role: "system"} = msg) do
+  defp to_req_llm_message(%{role: "system"} = msg, _google_model) do
     %Message{
       role: :system,
       content: to_req_llm_parts(fetch(msg, :content, [])),
@@ -662,7 +664,7 @@ defmodule H.Context do
     }
   end
 
-  defp to_req_llm_message(%{role: "user"} = msg) do
+  defp to_req_llm_message(%{role: "user"} = msg, _google_model) do
     %Message{
       role: :user,
       content: to_req_llm_parts(fetch(msg, :content, [])),
@@ -670,9 +672,10 @@ defmodule H.Context do
     }
   end
 
-  defp to_req_llm_message(%{role: "assistant"} = msg) do
+  defp to_req_llm_message(%{role: "assistant"} = msg, google_model) do
     blocks = fetch(msg, :content, [])
     tool_calls = to_req_llm_tool_calls(fetch(msg, :tool_calls, []))
+    tool_calls = restore_google_call_signatures(tool_calls, msg, google_model)
     reasoning_details = build_reasoning_details(msg, blocks)
 
     %Message{
@@ -684,7 +687,7 @@ defmodule H.Context do
     }
   end
 
-  defp to_req_llm_message(%{role: "tool"} = msg) do
+  defp to_req_llm_message(%{role: "tool"} = msg, _google_model) do
     metadata = fetch(msg, :metadata, %{})
 
     metadata =
@@ -817,6 +820,68 @@ defmodule H.Context do
       {k, v}, acc ->
         Map.put(acc, k, v)
     end)
+  end
+
+  # ReqLLM's normal Gemini history encoder uses a dummy thought signature when
+  # H reconstructs a tool call. Completed Gemini streams already retain the
+  # original signed parts in provider_meta, but the canonical tool call does
+  # not retain its signature. Restore only a signature whose original call is
+  # identical to the committed call; sanitized write arguments, forks with
+  # altered IDs, and history imported from another model must not be signed.
+  # The raw parts are never replayed (they can contain redacted arguments).
+  defp google_model_id("google:" <> model), do: model
+  defp google_model_id("google_vertex:" <> model), do: model
+  defp google_model_id("google-vertex:" <> model), do: model
+  defp google_model_id(_), do: nil
+
+  defp restore_google_call_signatures(calls, _msg, nil), do: calls
+
+  defp restore_google_call_signatures(calls, msg, model) do
+    meta = fetch(msg, :provider_meta, %{})
+
+    case {fetch(meta, :model), fetch(meta, :google_tool_history)} do
+      {^model, parts} when is_list(parts) and length(parts) <= 64 ->
+        Enum.map(calls, &restore_google_call_signature(&1, parts))
+
+      _ ->
+        calls
+    end
+  end
+
+  defp restore_google_call_signature(call, parts) do
+    matches =
+      Enum.filter(parts, fn
+        %{
+          "functionCall" => %{"id" => id, "name" => name, "args" => args},
+          "thoughtSignature" => signature
+        }
+        when is_binary(id) and is_binary(name) and is_map(args) and
+               is_binary(signature) and byte_size(signature) in 1..4096 ->
+          id == call.id and name == call.function.name and
+            args == decoded_call_arguments(call) and valid_google_signature?(signature)
+
+        _ ->
+          false
+      end)
+
+    case matches do
+      [%{"thoughtSignature" => signature}] ->
+        ToolCall.put_metadata(call, %{thought_signature: signature})
+
+      _ ->
+        call
+    end
+  end
+
+  defp decoded_call_arguments(call) do
+    case JSON.decode(call.function.arguments) do
+      {:ok, args} when is_map(args) -> args
+      _ -> nil
+    end
+  end
+
+  defp valid_google_signature?(signature) do
+    Regex.match?(~r/\A[A-Za-z0-9+\/_-]+={0,2}\z/, signature)
   end
 
   defp to_req_llm_tool_calls(tool_calls) do
