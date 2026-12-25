@@ -6,6 +6,8 @@ defmodule H.Tools.Edit do
 
   @behaviour H.Tool
 
+  alias H.Schema
+
   @max_edit_file_bytes 10_485_760
 
   @impl true
@@ -60,8 +62,8 @@ defmodule H.Tools.Edit do
 
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
-    path = fetch_arg(args, "path", :path)
-    raw_edits = fetch_arg(args, "edits", :edits)
+    path = Schema.get_field(args, :path)
+    raw_edits = Schema.get_field(args, :edits)
 
     with :ok <- validate_edits_list(raw_edits),
          {:ok, original} <- read_utf8_file(context.env, path),
@@ -87,8 +89,8 @@ defmodule H.Tools.Edit do
   defp validate_edits_list(edits) when is_list(edits) and edits != [] do
     Enum.with_index(edits)
     |> Enum.reduce_while(:ok, fn {edit, idx}, :ok ->
-      old_text = if is_map(edit), do: fetch_arg(edit, "old_text", :old_text)
-      new_text = if is_map(edit), do: fetch_arg(edit, "new_text", :new_text)
+      old_text = if is_map(edit), do: Schema.get_field(edit, :old_text)
+      new_text = if is_map(edit), do: Schema.get_field(edit, :new_text)
 
       cond do
         not (is_binary(old_text) and is_binary(new_text)) ->
@@ -143,8 +145,8 @@ defmodule H.Tools.Edit do
     edits
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {edit, idx}, {:ok, acc} ->
-      old_text = fetch_arg(edit, "old_text", :old_text)
-      new_text = fetch_arg(edit, "new_text", :new_text)
+      old_text = Schema.get_field(edit, :old_text)
+      new_text = Schema.get_field(edit, :new_text)
 
       case locate_unique_hunk(original, old_text, new_text) do
         {:ok, pos, len, replacement} ->
@@ -284,12 +286,5 @@ defmodule H.Tools.Edit do
        is_error: true,
        diagnostic: diagnostic
      }}
-  end
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
-    end
   end
 end

@@ -13,6 +13,7 @@ defmodule HWeb.Backend.HTTP do
   @behaviour HWeb.Backend
 
   alias H.Credentials.Redacted
+  alias H.Schema
   alias HWeb.Backend.HTTP.{Config, SSEBridge}
 
   @default_timeout_ms 30_000
@@ -231,7 +232,7 @@ defmodule HWeb.Backend.HTTP do
 
   @impl HWeb.Backend
   def browse_workspace(params \\ %{}, opts \\ []) do
-    query = compact_query(params, ~w(env_id path include_hidden include_subsessions))
+    query = compact_query(params, [:env_id, :path, :include_hidden, :include_subsessions])
 
     with {:ok, body} <- request(:get, "/api/v1/fs", Keyword.put(opts, :params, query)) do
       {:ok, normalize_browse_workspace(body)}
@@ -241,7 +242,7 @@ defmodule HWeb.Backend.HTTP do
   @impl HWeb.Backend
   def stream_workspace(params, emit, opts) do
     with {:ok, cfg} <- config(opts) do
-      query = compact_query(params, ~w(env_id path include_hidden))
+      query = compact_query(params, [:env_id, :path, :include_hidden])
 
       into = fn {:data, data}, {req, resp} ->
         if resp.status == 200 do
@@ -340,10 +341,16 @@ defmodule HWeb.Backend.HTTP do
   @impl HWeb.Backend
   def list_files(params \\ %{}, opts \\ []) do
     query =
-      compact_query(
-        params,
-        ~w(env_id cwd query include_hidden include_dirs exclude limit max_depth)
-      )
+      compact_query(params, [
+        :env_id,
+        :cwd,
+        :query,
+        :include_hidden,
+        :include_dirs,
+        :exclude,
+        :limit,
+        :max_depth
+      ])
 
     with {:ok, body} <- request(:get, "/api/v1/fs/files", Keyword.put(opts, :params, query)) do
       {:ok, normalize_list_files(body)}
@@ -353,10 +360,14 @@ defmodule HWeb.Backend.HTTP do
   @impl HWeb.Backend
   def list_session_files(session_id, params \\ %{}, opts \\ []) do
     query =
-      compact_query(
-        params,
-        ~w(query include_hidden include_dirs exclude limit max_depth)
-      )
+      compact_query(params, [
+        :query,
+        :include_hidden,
+        :include_dirs,
+        :exclude,
+        :limit,
+        :max_depth
+      ])
 
     with {:ok, body} <-
            request(
@@ -403,7 +414,7 @@ defmodule HWeb.Backend.HTTP do
 
   @impl HWeb.Backend
   def list_sessions(params \\ %{}, opts \\ []) do
-    query = compact_query(params, ~w(env_id cwd subtree archived include_subsessions))
+    query = compact_query(params, [:env_id, :cwd, :subtree, :archived, :include_subsessions])
 
     with {:ok, %{"sessions" => sessions}} <-
            request(:get, "/api/v1/sessions", Keyword.put(opts, :params, query)) do
@@ -519,7 +530,7 @@ defmodule HWeb.Backend.HTTP do
 
   @impl HWeb.Backend
   def scan_entries(session_id, conversation_id, params \\ %{}, opts \\ []) do
-    query = compact_query(params, ~w(order cursor limit))
+    query = compact_query(params, [:order, :cursor, :limit])
 
     with {:ok, %{"items" => items} = body} <-
            request(
@@ -990,49 +1001,145 @@ defmodule HWeb.Backend.HTTP do
     end
   end
 
-  # --- JSON -> InVM shape normalizers (no String.to_atom) ---
+  # --- JSON -> InVM shape normalizers (via H.Schema, no String.to_atom) ---
+
+  @harness_specs [
+    {:id, default: nil},
+    {:name, default: nil},
+    {:description, default: nil},
+    {:aliases, omit_nil: true, cast: :list_or_nil}
+  ]
+
+  @environment_specs [
+    {:id, default: nil},
+    {:kind, default: nil},
+    {:label, default: nil},
+    {:default_cwd, default: nil}
+  ]
+
+  @file_entry_specs [
+    {:path, omit_nil: true},
+    {:type, omit_nil: true},
+    {:name, omit_nil: true},
+    {:size, omit_nil: true}
+  ]
+
+  @task_specs [
+    {:id, default: "", cast: :string},
+    {:kind, default: nil},
+    {:version, default: nil},
+    {:status, default: nil},
+    {:owner, default: nil},
+    {:restarts, default: 0, nil_as_default: true},
+    {:cancelled, default: false, cast: :boolean},
+    {:abort_reason, default: nil},
+    {:wake, default: nil},
+    {:outcome, default: nil},
+    {:created_at, default: nil},
+    {:updated_at, default: nil}
+  ]
+
+  @tree_node_specs [
+    {:id, default: "", cast: :string},
+    {:parent_id, default: nil, cast: :optional_string},
+    {:conversation_id, default: "", cast: :string},
+    {:kind, default: nil},
+    {:preview, default: nil},
+    {:has_text, default: false, cast: :boolean},
+    {:tool_name, default: nil},
+    {:aborted, default: false, cast: :boolean},
+    {:is_error, default: false, cast: :boolean},
+    {:error, default: false, cast: :boolean},
+    {:created_at, default: nil}
+  ]
+
+  @entry_specs [
+    {:id, default: "", cast: :string},
+    {:conversation_id, default: "", cast: :string},
+    {:seq, default: nil},
+    {:kind, default: nil},
+    {:data, default: nil},
+    {:created_at, default: nil}
+  ]
+
+  @receipt_specs [
+    :version,
+    :request_id,
+    :seq,
+    :conversation_id,
+    :submission_id,
+    :signal_id,
+    :topic,
+    :status,
+    :consumed_by_task_id,
+    :withdrawn,
+    :title,
+    {:reason, omit_nil: true},
+    :aborted_conversations,
+    :seeded
+  ]
+
+  @review_git_entry_specs [
+    {:path, default: nil},
+    {:staged, omit_nil: true},
+    {:working, omit_nil: true},
+    {:untracked, omit_nil: true},
+    {:status, omit_nil: true}
+  ]
+
+  @api_key_profile_specs [
+    {:provider, default: nil},
+    {:active, default: nil},
+    {:sources, default: [], nil_as_default: true}
+  ]
+
+  @key_mutation_specs [:provider, :active, :removed]
+
+  @login_flow_specs [
+    {:operation, omit_nil: true},
+    {:source, omit_nil: true},
+    {:state, omit_nil: true},
+    {:expires_in_ms, omit_nil: true},
+    {:poll_after_ms, omit_nil: true},
+    {:verification_url, omit_nil: true},
+    {:user_code, omit_nil: true},
+    {:reason, omit_nil: true}
+  ]
 
   defp compact_query(params, allowed_keys) when is_map(params) do
     Enum.reduce(allowed_keys, %{}, fn key, acc ->
-      val = fetch_any(params, key)
-      if is_nil(val) or val == "", do: acc, else: Map.put(acc, key, to_string(val))
+      val = Schema.get_field(params, key)
+
+      if is_nil(val) or val == "",
+        do: acc,
+        else: Map.put(acc, Atom.to_string(key), to_string(val))
     end)
   end
 
   defp build_review_query(params) when is_map(params) do
-    cond do
-      not is_nil(fetch_any(params, "history")) ->
-        %{"history" => to_string(fetch_any(params, "history"))}
+    history = Schema.get_field(params, :history)
+    commit = Schema.get_field(params, :commit)
+    dir = Schema.get_field(params, :dir)
+    page = Schema.get_field(params, :page)
 
-      not is_nil(fetch_any(params, "commit")) and is_nil(fetch_any(params, "dir")) and
-          is_nil(fetch_any(params, "page")) ->
-        %{"commit" => to_string(fetch_any(params, "commit"))}
+    cond do
+      not is_nil(history) ->
+        %{"history" => to_string(history)}
+
+      not is_nil(commit) and is_nil(dir) and is_nil(page) ->
+        %{"commit" => to_string(commit)}
 
       true ->
+        changes =
+          Schema.get_field(params, :changes, nil,
+            from: ["changes?", :changes?, "changes", :changes]
+          )
+
         %{}
-        |> maybe_put_query("dir", fetch_any(params, "dir"))
-        |> maybe_put_query("page", fetch_any(params, "page"))
-        |> maybe_put_query("commit", fetch_any(params, "commit"))
-        |> maybe_put_query(
-          "changes",
-          case fetch_changes_param(params) do
-            nil -> nil
-            v -> to_string(v)
-          end
-        )
-    end
-  end
-
-  defp fetch_changes_param(params) do
-    case fetch_any_result(params, "changes?") do
-      {:ok, val} ->
-        val
-
-      :error ->
-        case fetch_any_result(params, "changes") do
-          {:ok, val} -> val
-          :error -> nil
-        end
+        |> maybe_put_query("dir", dir)
+        |> maybe_put_query("page", page)
+        |> maybe_put_query("commit", commit)
+        |> maybe_put_query("changes", if(not is_nil(changes), do: to_string(changes)))
     end
   end
 
@@ -1049,50 +1156,10 @@ defmodule HWeb.Backend.HTTP do
     end
   end
 
-  defp fetch_any(map, key) when is_binary(key) do
-    case fetch_any_result(map, key) do
-      {:ok, val} -> val
-      :error -> nil
-    end
-  end
+  defp normalize_harness(h) when is_map(h), do: Schema.extract_fields(h, @harness_specs)
 
-  defp fetch_any_result(map, key) when is_binary(key) do
-    case Map.fetch(map, key) do
-      {:ok, val} ->
-        {:ok, val}
-
-      :error ->
-        Enum.find_value(map, :error, fn
-          {k, v} when is_atom(k) ->
-            if Atom.to_string(k) == key, do: {:ok, v}, else: nil
-
-          _ ->
-            nil
-        end)
-    end
-  end
-
-  defp normalize_harness(h) when is_map(h) do
-    base = %{
-      id: h["id"],
-      name: h["name"],
-      description: h["description"]
-    }
-
-    case Map.fetch(h, "aliases") do
-      {:ok, aliases} when is_list(aliases) -> Map.put(base, :aliases, aliases)
-      _ -> base
-    end
-  end
-
-  defp normalize_environment(env) when is_map(env) do
-    %{
-      id: env["id"],
-      kind: env["kind"],
-      label: env["label"],
-      default_cwd: env["default_cwd"]
-    }
-  end
+  defp normalize_environment(env) when is_map(env),
+    do: Schema.extract_fields(env, @environment_specs)
 
   defp normalize_browse_workspace(body) do
     %{
@@ -1130,16 +1197,8 @@ defmodule HWeb.Backend.HTTP do
     }
   end
 
-  defp normalize_file_entry(entry) when is_map(entry) do
-    %{
-      path: entry["path"],
-      type: entry["type"],
-      name: entry["name"],
-      size: entry["size"]
-    }
-    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-    |> Map.new()
-  end
+  defp normalize_file_entry(entry) when is_map(entry),
+    do: Schema.extract_fields(entry, @file_entry_specs)
 
   defp normalize_model(m) when is_map(m) do
     base = %{
@@ -1202,22 +1261,7 @@ defmodule HWeb.Backend.HTTP do
     }
   end
 
-  defp normalize_task(t) when is_map(t) do
-    %{
-      id: to_string(t["id"]),
-      kind: t["kind"],
-      version: t["version"],
-      status: t["status"],
-      owner: t["owner"],
-      restarts: t["restarts"] || 0,
-      cancelled: t["cancelled"] == true,
-      abort_reason: t["abort_reason"],
-      wake: t["wake"],
-      outcome: t["outcome"],
-      created_at: t["created_at"],
-      updated_at: t["updated_at"]
-    }
-  end
+  defp normalize_task(t) when is_map(t), do: Schema.extract_fields(t, @task_specs)
 
   defp normalize_tree_conversation(c) when is_map(c) do
     parent =
@@ -1237,60 +1281,11 @@ defmodule HWeb.Backend.HTTP do
     }
   end
 
-  defp normalize_tree_node(n) when is_map(n) do
-    %{
-      id: to_string(n["id"]),
-      parent_id: n["parent_id"] && to_string(n["parent_id"]),
-      conversation_id: to_string(n["conversation_id"]),
-      kind: n["kind"],
-      preview: n["preview"],
-      has_text: n["has_text"] == true,
-      tool_name: n["tool_name"],
-      aborted: n["aborted"] == true,
-      is_error: n["is_error"] == true,
-      error: n["error"] == true,
-      created_at: n["created_at"]
-    }
-  end
+  defp normalize_tree_node(n) when is_map(n), do: Schema.extract_fields(n, @tree_node_specs)
 
-  defp normalize_entry(e) when is_map(e) do
-    %{
-      id: to_string(e["id"]),
-      conversation_id: to_string(e["conversation_id"]),
-      seq: e["seq"],
-      kind: e["kind"],
-      data: e["data"],
-      created_at: e["created_at"]
-    }
-  end
+  defp normalize_entry(e) when is_map(e), do: Schema.extract_fields(e, @entry_specs)
 
-  defp normalize_receipt(r) when is_map(r) do
-    %{}
-    |> put_if_key_present(r, "version", :version)
-    |> put_if_key_present(r, "request_id", :request_id)
-    |> put_if_key_present(r, "seq", :seq)
-    |> put_if_key_present(r, "conversation_id", :conversation_id)
-    |> put_if_key_present(r, "submission_id", :submission_id)
-    |> put_if_key_present(r, "signal_id", :signal_id)
-    |> put_if_key_present(r, "topic", :topic)
-    |> put_if_key_present(r, "status", :status)
-    |> put_if_key_present(r, "consumed_by_task_id", :consumed_by_task_id)
-    |> put_if_key_present(r, "withdrawn", :withdrawn)
-    |> put_if_key_present(r, "title", :title)
-    |> put_if_present(:reason, r["reason"])
-    |> put_if_key_present(r, "aborted_conversations", :aborted_conversations)
-    |> put_if_key_present(r, "seeded", :seeded)
-  end
-
-  defp put_if_key_present(map, raw, str_key, atom_key) do
-    case Map.fetch(raw, str_key) do
-      {:ok, val} -> Map.put(map, atom_key, val)
-      :error -> map
-    end
-  end
-
-  defp put_if_present(map, _key, nil), do: map
-  defp put_if_present(map, key, val), do: Map.put(map, key, val)
+  defp normalize_receipt(r) when is_map(r), do: Schema.extract_fields(r, @receipt_specs)
 
   defp normalize_review_browse(body) when is_map(body) do
     base = %{archived: body["archived"] == true}
@@ -1358,13 +1353,8 @@ defmodule HWeb.Backend.HTTP do
     }
   end
 
-  defp normalize_review_git_entry(e) when is_map(e) do
-    %{path: e["path"]}
-    |> put_if_present(:staged, e["staged"])
-    |> put_if_present(:working, e["working"])
-    |> put_if_present(:untracked, e["untracked"])
-    |> put_if_present(:status, e["status"])
-  end
+  defp normalize_review_git_entry(e) when is_map(e),
+    do: Schema.extract_fields(e, @review_git_entry_specs)
 
   defp normalize_workspace_agents(%{"text" => text, "revision" => revision})
        when is_binary(text) and is_binary(revision),
@@ -1449,20 +1439,11 @@ defmodule HWeb.Backend.HTTP do
 
   defp normalize_review_file(_), do: {:error, :review_unavailable}
 
-  defp normalize_api_key_profile(p) when is_map(p) do
-    %{
-      provider: p["provider"],
-      active: p["active"],
-      sources: p["sources"] || []
-    }
-  end
+  defp normalize_api_key_profile(p) when is_map(p),
+    do: Schema.extract_fields(p, @api_key_profile_specs)
 
-  defp normalize_key_mutation(body) when is_map(body) do
-    %{}
-    |> put_if_key_present(body, "provider", :provider)
-    |> put_if_key_present(body, "active", :active)
-    |> put_if_key_present(body, "removed", :removed)
-  end
+  defp normalize_key_mutation(body) when is_map(body),
+    do: Schema.extract_fields(body, @key_mutation_specs)
 
   defp normalize_login_provider(p) when is_map(p) do
     sources =
@@ -1494,15 +1475,6 @@ defmodule HWeb.Backend.HTTP do
       else: base
   end
 
-  defp normalize_login_flow(f) when is_map(f) do
-    %{}
-    |> put_if_present(:operation, f["operation"])
-    |> put_if_present(:source, f["source"])
-    |> put_if_present(:state, f["state"])
-    |> put_if_present(:expires_in_ms, f["expires_in_ms"])
-    |> put_if_present(:poll_after_ms, f["poll_after_ms"])
-    |> put_if_present(:verification_url, f["verification_url"])
-    |> put_if_present(:user_code, f["user_code"])
-    |> put_if_present(:reason, f["reason"])
-  end
+  defp normalize_login_flow(f) when is_map(f),
+    do: Schema.extract_fields(f, @login_flow_specs)
 end

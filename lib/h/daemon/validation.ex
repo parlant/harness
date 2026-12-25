@@ -16,20 +16,16 @@ defmodule H.Daemon.Validation do
   @default_read_file_bytes 51_200
   @max_read_file_bytes 65_536
 
-  def param_get(map, str_key, atom_key) do
-    case Map.fetch(map, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, atom_key)
-    end
+  def param_get(map, str_key, atom_key) when is_map(map) and is_atom(atom_key) do
+    Schema.get_field(map, atom_key, nil, from: [str_key, atom_key])
   end
 
-  def parse_bool_param(true, _default), do: true
-  def parse_bool_param("true", _default), do: true
-  def parse_bool_param("1", _default), do: true
-  def parse_bool_param(false, _default), do: false
-  def parse_bool_param("false", _default), do: false
-  def parse_bool_param("0", _default), do: false
-  def parse_bool_param(_, default), do: default
+  def parse_bool_param(val, default) do
+    case Schema.parse_query_bool(val) do
+      {:ok, bool} -> bool
+      {:error, _} -> default
+    end
+  end
 
   def drop_blank_optional(map, keys) do
     Enum.reduce(keys, map, fn k, acc ->
@@ -83,31 +79,27 @@ defmodule H.Daemon.Validation do
   end
 
   def validate_create_session_params(params) do
-    normalized_params = drop_blank_optional(params, ["session_id", :session_id])
-
     with {:ok, validated} <-
-           Schema.validate_map(normalized_params, [
-             {:session_id, :session_id, required: false},
-             {:env_id, :non_empty_string, required: false},
-             {:harness_id, :non_empty_string, required: false},
+           Schema.validate_map(params, [
+             {:session_id, :session_id, blank_as_missing: true},
+             {:env_id, :non_empty_string},
+             {:harness_id, :non_empty_string},
              {:cwd, :abs_path, required: true},
-             {:title, :string, required: false, nullable: true},
+             {:title, :title, nullable: true},
              {:parent,
               {:map,
                [
                  {:session_id, :session_id, required: true},
-                 {:conversation_id, :pos_int, required: false},
-                 {:at_entry_id, :pos_int, required: false, nullable: true},
-                 {:task_id, :pos_int, required: false, nullable: true}
-               ]}, required: false, nullable: true},
-             {:role, :string, required: false, nullable: true},
+                 {:conversation_id, :pos_int},
+                 {:at_entry_id, :pos_int, nullable: true},
+                 {:task_id, :pos_int, nullable: true}
+               ]}, nullable: true},
+             {:role, :role, nullable: true},
              {:tags, :session_tags},
-             {:agent, :map, required: false},
-             {:request_id, :non_empty_string, required: false}
+             {:agent, :map},
+             {:request_id, :non_empty_string}
            ]),
-         {:ok, agent_opts} <- validate_optional_agent(Map.get(validated, :agent)),
-         {:ok, validated} <- normalize_optional_title(validated),
-         {:ok, validated} <- normalize_optional_role(validated) do
+         {:ok, agent_opts} <- validate_optional_agent(Map.get(validated, :agent)) do
       {:ok, validated, agent_opts}
     else
       {:error, reason} when is_binary(reason) -> {:error, {:bad_request, reason}}
@@ -251,32 +243,16 @@ defmodule H.Daemon.Validation do
   end
 
   def validate_fork_session_params(params) when is_map(params) do
-    normalized_params =
-      drop_blank_optional(params, [
-        "session_id",
-        :session_id,
-        "env_id",
-        :env_id,
-        "conversation_id",
-        :conversation_id,
-        "at_entry_id",
-        :at_entry_id
-      ])
-
-    with {:ok, validated} <-
-           Schema.validate_map(normalized_params, [
-             {:session_id, :session_id, required: false},
-             {:env_id, :non_empty_string, required: false},
-             {:cwd, :abs_path, required: true},
-             {:conversation_id, :pos_int, required: false},
-             {:at_entry_id, :pos_int, required: false},
-             {:title, :string, required: false, nullable: true}
-           ]),
-         {:ok, validated} <- normalize_optional_title(validated) do
-      {:ok, validated}
-    else
-      {:error, reason} when is_binary(reason) -> {:error, {:bad_request, reason}}
-      {:error, _} = err -> err
+    case Schema.validate_map(params, [
+           {:session_id, :session_id, blank_as_missing: true},
+           {:env_id, :non_empty_string, blank_as_missing: true},
+           {:cwd, :abs_path, required: true},
+           {:conversation_id, :pos_int, blank_as_missing: true},
+           {:at_entry_id, :pos_int, blank_as_missing: true},
+           {:title, :title, nullable: true}
+         ]) do
+      {:ok, validated} -> {:ok, validated}
+      {:error, reason} -> {:error, {:bad_request, reason}}
     end
   end
 
@@ -287,12 +263,13 @@ defmodule H.Daemon.Validation do
   def validate_signal_params(params) when is_map(params) do
     with {:ok, validated} <-
            Schema.validate_map(params, [
-             {:request_id, :non_empty_string, required: true},
-             {:topic, :non_empty_string, required: true},
-             {:payload, :any, required: false}
+             {:request_id, {:string, min_bytes: 1, max_bytes: 128, no_nul: true}, required: true},
+             {:topic,
+              {:string,
+               pattern: @signal_topic_regex, pattern_message: "must match [a-zA-Z0-9:._-]{1,80}"},
+              required: true},
+             {:payload, :any}
            ]),
-         :ok <- validate_signal_request_id(validated.request_id),
-         :ok <- validate_signal_topic(validated.topic),
          {:ok, payload} <- validate_signal_payload(Map.get(validated, :payload)) do
       {:ok,
        %{
@@ -430,24 +407,16 @@ defmodule H.Daemon.Validation do
   end
 
   defp validate_command_args("withdraw", raw_args) do
-    with {:ok, args} <-
-           Schema.validate_map(raw_args, [
-             {:submission_ids, {:list, :pos_int}, required: true}
-           ]),
-         :ok <- validate_non_empty_list(args.submission_ids, "submission_ids") do
-      {:ok, %{args | submission_ids: Enum.uniq(args.submission_ids)}}
-    end
+    Schema.validate_map(raw_args, [
+      {:submission_ids, {:list, :pos_int, min_length: 1, uniq: true}, required: true}
+    ])
   end
 
   defp validate_command_args("rename", raw_args) do
-    with {:ok, args} <-
-           Schema.validate_map(raw_args, [
-             {:title, :string, required: true, nullable: true},
-             {:expected_seq, {:int, min: 0}, required: false, nullable: true}
-           ]),
-         {:ok, normalized_title} <- normalize_title_arg(args.title) do
-      {:ok, %{args | title: normalized_title}}
-    end
+    Schema.validate_map(raw_args, [
+      {:title, :title, required: true, nullable: true},
+      {:expected_seq, {:int, min: 0}, nullable: true}
+    ])
   end
 
   defp validate_command_args("user_shell", raw_args) do
@@ -457,47 +426,6 @@ defmodule H.Daemon.Validation do
   defp validate_command_args("compact", raw_args) do
     H.Session.Compaction.validate_args(raw_args)
   end
-
-  defp normalize_optional_role(%{role: nil} = validated), do: {:ok, validated}
-
-  defp normalize_optional_role(%{role: role} = validated) when is_binary(role) do
-    trimmed = String.trim(role)
-
-    cond do
-      trimmed == "" ->
-        {:ok, %{validated | role: nil}}
-
-      String.contains?(role, <<0>>) or Regex.match?(~r/[\x00-\x1F\x7F]/u, role) ->
-        {:error, "role: must not contain control characters"}
-
-      String.length(trimmed) > 64 ->
-        {:error, "role: must be at most 64 characters"}
-
-      true ->
-        {:ok, %{validated | role: trimmed}}
-    end
-  end
-
-  defp normalize_optional_role(validated), do: {:ok, validated}
-
-  defp normalize_optional_title(%{title: title} = validated) do
-    case normalize_title_arg(title) do
-      {:ok, normalized} -> {:ok, %{validated | title: normalized}}
-      {:error, _} = err -> err
-    end
-  end
-
-  defp normalize_optional_title(validated), do: {:ok, validated}
-
-  defp normalize_title_arg(title) do
-    case Schema.normalize_title(title) do
-      {:ok, normalized} -> {:ok, normalized}
-      {:error, reason} -> {:error, "title: #{reason}"}
-    end
-  end
-
-  defp validate_non_empty_list([_ | _], _field), do: :ok
-  defp validate_non_empty_list([], field), do: {:error, "#{field} must be a non-empty list"}
 
   defp validate_content(text) when is_binary(text) and byte_size(text) > 0, do: :ok
 
@@ -567,15 +495,14 @@ defmodule H.Daemon.Validation do
 
   defp parse_optional_query(_), do: {:error, {:bad_request, "query must be a string"}}
 
-  defp parse_strict_bool(nil, default, _field), do: {:ok, default}
-  defp parse_strict_bool("", default, _field), do: {:ok, default}
-  defp parse_strict_bool(true, _default, _field), do: {:ok, true}
-  defp parse_strict_bool("true", _default, _field), do: {:ok, true}
-  defp parse_strict_bool("1", _default, _field), do: {:ok, true}
-  defp parse_strict_bool(false, _default, _field), do: {:ok, false}
-  defp parse_strict_bool("false", _default, _field), do: {:ok, false}
-  defp parse_strict_bool("0", _default, _field), do: {:ok, false}
-  defp parse_strict_bool(_, _default, field), do: {:error, {:bad_request, "invalid #{field}"}}
+  defp parse_strict_bool(val, default, _field) when val in [nil, ""], do: {:ok, default}
+
+  defp parse_strict_bool(val, _default, field) do
+    case Schema.parse_query_bool(val) do
+      {:ok, bool} -> {:ok, bool}
+      {:error, _} -> {:error, {:bad_request, "invalid #{field}"}}
+    end
+  end
 
   defp parse_exclude_list(nil), do: {:ok, []}
   defp parse_exclude_list(""), do: {:ok, []}
@@ -616,29 +543,16 @@ defmodule H.Daemon.Validation do
   defp validate_agent_budget_field(%{budget: budget} = map) when is_map(budget) do
     with {:ok, parsed} <-
            Schema.validate_map(budget, [
-             {:max_turns, :pos_int, required: false, nullable: true},
-             {:max_cost_usd, :any, required: false, nullable: true},
-             {:max_elapsed_ms, :pos_int, required: false, nullable: true}
-           ]),
-         :ok <- validate_optional_pos_float(Map.get(parsed, :max_cost_usd), "budget.max_cost_usd") do
-      clean =
-        parsed
-        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-        |> Enum.into(%{}, fn
-          {:max_cost_usd, v} -> {"max_cost_usd", v * 1.0}
-          {:max_turns, v} -> {"max_turns", v}
-          {:max_elapsed_ms, v} -> {"max_elapsed_ms", v}
-        end)
-
+             {:max_turns, :pos_int, nullable: true},
+             {:max_cost_usd, {:float, gt: 0}, nullable: true},
+             {:max_elapsed_ms, :pos_int, nullable: true}
+           ]) do
+      clean = Schema.to_json_map(parsed, omit_nil: true)
       {:ok, %{map | budget: if(map_size(clean) == 0, do: nil, else: clean)}}
     end
   end
 
   defp validate_agent_budget_field(map), do: {:ok, map}
-
-  defp validate_optional_pos_float(nil, _field), do: :ok
-  defp validate_optional_pos_float(v, _field) when is_number(v) and v > 0, do: :ok
-  defp validate_optional_pos_float(_v, field), do: {:error, "#{field}: must be > 0"}
 
   defp validate_agent_approval_policy_field(%{approval_policy: policy} = map) do
     case policy do
@@ -661,32 +575,13 @@ defmodule H.Daemon.Validation do
 
   defp validate_agent_approval_policy_field(map), do: {:ok, map}
 
-  defp validate_signal_request_id(req_id) when is_binary(req_id) do
-    if byte_size(req_id) in 1..128 and String.valid?(req_id) and
-         not String.contains?(req_id, <<0>>) do
-      :ok
-    else
-      {:error, "request_id: must be 1..128 UTF-8 bytes"}
-    end
-  end
-
-  defp validate_signal_topic(topic) when is_binary(topic) do
-    if Regex.match?(@signal_topic_regex, topic) do
-      :ok
-    else
-      {:error, "topic: must match [a-zA-Z0-9:._-]{1,80}"}
-    end
-  end
-
   defp validate_signal_payload(nil), do: {:ok, nil}
 
   defp validate_signal_payload(payload) do
     if is_map(payload) or is_list(payload) or is_binary(payload) or is_number(payload) or
          is_boolean(payload) do
       encoded =
-        IO.iodata_to_binary(
-          JSON.encode_to_iodata!(H.Session.Server.State.stringify_json(payload))
-        )
+        IO.iodata_to_binary(JSON.encode_to_iodata!(Schema.to_json_map(payload)))
 
       if byte_size(encoded) <= @max_signal_payload_bytes do
         {:ok, JSON.decode!(encoded)}

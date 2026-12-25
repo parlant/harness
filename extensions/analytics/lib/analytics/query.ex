@@ -8,6 +8,8 @@ defmodule Extensions.Analytics.Query do
   `provider`, `model`, `cwd`, and `cache` (`"all"`, `"hit"`, `"miss"`).
   """
 
+  alias H.Schema
+
   @context_band_order %{"0-50k" => 0, "50k-250k" => 1, "250k-400k" => 2, "400k+" => 3}
 
   @default_filters %{
@@ -36,51 +38,45 @@ defmodule Extensions.Analytics.Query do
     %{
       window:
         normalize_enum(
-          fetch_param(params, :window, "window"),
+          Schema.get_field(params, :window, nil, prefer: :atom),
           ["24h", "7d", "30d", "90d", "all"],
           @default_filters.window
         ),
       source:
         normalize_enum(
-          fetch_param(params, :source, "source"),
+          Schema.get_field(params, :source, nil, prefer: :atom),
           ["all", "native", "native_active", "native_archived", "imported_archive"],
           @default_filters.source
         ),
       subsessions:
         normalize_enum(
-          fetch_param(params, :subsessions, "subsessions"),
+          Schema.get_field(params, :subsessions, nil, prefer: :atom),
           ["all", "roots_only", "subsessions_only"],
           @default_filters.subsessions
         ),
-      provider: normalize_optional_string(fetch_param(params, :provider, "provider")),
-      model: normalize_optional_string(fetch_param(params, :model, "model")),
-      cwd: normalize_optional_string(fetch_param(params, :cwd, "cwd")),
+      provider:
+        normalize_optional_string(Schema.get_field(params, :provider, nil, prefer: :atom)),
+      model: normalize_optional_string(Schema.get_field(params, :model, nil, prefer: :atom)),
+      cwd: normalize_optional_string(Schema.get_field(params, :cwd, nil, prefer: :atom)),
       cache:
         normalize_enum(
-          fetch_param(params, :cache, "cache"),
+          Schema.get_field(params, :cache, nil, prefer: :atom),
           ["all", "hit", "miss"],
           @default_filters.cache
         ),
       sort_by:
         normalize_enum(
-          fetch_param(params, :sort_by, "sort_by"),
+          Schema.get_field(params, :sort_by, nil, prefer: :atom),
           ["updated_at", "cost", "tokens", "p90_ms", "errors"],
           @default_filters.sort_by
         ),
       sort_dir:
         normalize_enum(
-          fetch_param(params, :sort_dir, "sort_dir"),
+          Schema.get_field(params, :sort_dir, nil, prefer: :atom),
           ["asc", "desc"],
           @default_filters.sort_dir
         )
     }
-  end
-
-  defp fetch_param(params, atom_key, str_key) do
-    case Map.fetch(params, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(params, str_key)
-    end
   end
 
   @doc """

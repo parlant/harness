@@ -48,28 +48,31 @@ defmodule H.Submission do
     }
   end
 
+  @storage_specs [
+    {:id, default: nil},
+    {:request_id, default: nil},
+    {:fingerprint, default: nil},
+    {:kind, default: nil},
+    {:status, default: nil},
+    {:conversation_id, default: nil},
+    {:entry_id, default: nil},
+    {:answer_entry_id, default: nil},
+    {:reason, default: nil},
+    {:notify, default: nil},
+    {:when_busy, default: nil},
+    {:when_idle, default: nil},
+    {:title, default: nil},
+    {:withdrawn, default: nil},
+    {:seq, default: nil},
+    {:created_at, default: nil},
+    {:updated_at, default: nil}
+  ]
+
   @doc "Normalizes a stored submission map (atom or string keys after file reload)."
   @spec from_storage(map()) :: map()
   def from_storage(raw) when is_map(raw) do
-    %{
-      id: field(raw, :id, "id") || field(raw, :entry_id, "entry_id"),
-      request_id: field(raw, :request_id, "request_id"),
-      fingerprint: field(raw, :fingerprint, "fingerprint"),
-      kind: field(raw, :kind, "kind"),
-      status: field(raw, :status, "status"),
-      conversation_id: field(raw, :conversation_id, "conversation_id"),
-      entry_id: field(raw, :entry_id, "entry_id"),
-      answer_entry_id: field(raw, :answer_entry_id, "answer_entry_id"),
-      reason: field(raw, :reason, "reason"),
-      notify: field(raw, :notify, "notify"),
-      when_busy: field(raw, :when_busy, "when_busy"),
-      when_idle: field(raw, :when_idle, "when_idle"),
-      title: field(raw, :title, "title"),
-      withdrawn: field(raw, :withdrawn, "withdrawn"),
-      seq: field(raw, :seq, "seq"),
-      created_at: field(raw, :created_at, "created_at"),
-      updated_at: field(raw, :updated_at, "updated_at")
-    }
+    extracted = H.Schema.extract_fields(raw, @storage_specs, prefer: :atom)
+    %{extracted | id: extracted.id || extracted.entry_id}
   end
 
   @doc "Transitions a submission to `placed` with its concrete entry ID."
@@ -161,13 +164,6 @@ defmodule H.Submission do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, val), do: Map.put(map, key, val)
-
-  defp field(map, atom_key, str_key) do
-    case Map.fetch(map, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, str_key)
-    end
-  end
 
   defp canonicalize(val) when is_struct(val), do: val |> Map.from_struct() |> canonicalize()
 

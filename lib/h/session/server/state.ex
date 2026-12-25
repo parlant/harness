@@ -541,19 +541,7 @@ defmodule H.Session.Server.State do
 
   def stringify_tool_calls(_), do: []
 
-  def stringify_json(%H.Credentials.Redacted{}), do: "[REDACTED]"
-  def stringify_json(val) when is_struct(val), do: val |> Map.from_struct() |> stringify_json()
-
-  def stringify_json(val) when is_map(val) do
-    Map.new(val, fn {k, v} -> {to_string(k), stringify_json(v)} end)
-  end
-
-  def stringify_json(val) when is_list(val), do: Enum.map(val, &stringify_json/1)
-
-  def stringify_json(val) when is_atom(val) and val not in [nil, true, false],
-    do: Atom.to_string(val)
-
-  def stringify_json(val), do: val
+  def stringify_json(val), do: H.Schema.to_json_map(val)
 
   # Internal pagination & ancestry helpers
 

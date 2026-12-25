@@ -120,10 +120,10 @@ defmodule HWeb.CatalogState do
   @doc "Normalizes an atom-keyed or string-keyed `SessionSummary` map."
   @spec normalize_session(map()) :: session()
   def normalize_session(raw) when is_map(raw) do
-    status = field(raw, :status, "status") || "ok"
-    raw_attention = field(raw, :attention, "attention")
+    status = get_atom_or_str(raw, :status) || "ok"
+    raw_attention = get_atom_or_str(raw, :attention)
 
-    raw_archived = field(raw, :archived, "archived")
+    raw_archived = get_atom_or_str(raw, :archived)
     archived = status == "archived" or raw_archived == true
 
     attention =
@@ -134,13 +134,13 @@ defmodule HWeb.CatalogState do
         true -> "idle"
       end
 
-    raw_kind = field(raw, :activity_kind, "activity_kind")
+    raw_kind = get_atom_or_str(raw, :activity_kind)
     activity_kind = if raw_kind in @valid_activity_kinds, do: raw_kind, else: nil
 
-    raw_queued = field(raw, :queued_count, "queued_count")
+    raw_queued = get_atom_or_str(raw, :queued_count)
     queued_count = if is_integer(raw_queued) and raw_queued >= 0, do: raw_queued, else: 0
 
-    raw_na = field(raw, :needs_attention, "needs_attention")
+    raw_na = get_atom_or_str(raw, :needs_attention)
 
     needs_attention =
       if archived do
@@ -153,38 +153,37 @@ defmodule HWeb.CatalogState do
         end
       end
 
-    raw_loaded = field(raw, :loaded, "loaded")
+    raw_loaded = get_atom_or_str(raw, :loaded)
     loaded = if is_boolean(raw_loaded), do: raw_loaded, else: not archived
 
-    raw_cwd_exists = field(raw, :cwd_exists, "cwd_exists")
+    raw_cwd_exists = get_atom_or_str(raw, :cwd_exists)
     cwd_exists = if is_boolean(raw_cwd_exists), do: raw_cwd_exists, else: true
 
     %{
-      session_id: to_string(field(raw, :session_id, "session_id") || ""),
-      title: field(raw, :title, "title"),
-      tags: normalize_tags(field(raw, :tags, "tags")),
-      env_id: field(raw, :env_id, "env_id") || "host",
-      harness_id: field(raw, :harness_id, "harness_id") || "coding",
-      cwd: field(raw, :cwd, "cwd") || "/",
+      session_id: to_string(get_atom_or_str(raw, :session_id) || ""),
+      title: get_atom_or_str(raw, :title),
+      tags: normalize_tags(get_atom_or_str(raw, :tags)),
+      env_id: get_atom_or_str(raw, :env_id) || "host",
+      harness_id: get_atom_or_str(raw, :harness_id) || "coding",
+      cwd: get_atom_or_str(raw, :cwd) || "/",
       root_conversation_id:
-        normalize_id_string(field(raw, :root_conversation_id, "root_conversation_id")) || "1",
-      resume_conversation_id:
-        normalize_id_string(field(raw, :resume_conversation_id, "resume_conversation_id")),
-      branches: normalize_branches(field(raw, :branches, "branches"), archived),
-      parent: normalize_parent(field(raw, :parent, "parent")),
-      role: normalize_role(field(raw, :role, "role")),
-      created_at: field(raw, :created_at, "created_at"),
-      updated_at: field(raw, :updated_at, "updated_at"),
-      active: field(raw, :active, "active") == true,
+        normalize_id_string(get_atom_or_str(raw, :root_conversation_id)) || "1",
+      resume_conversation_id: normalize_id_string(get_atom_or_str(raw, :resume_conversation_id)),
+      branches: normalize_branches(get_atom_or_str(raw, :branches), archived),
+      parent: normalize_parent(get_atom_or_str(raw, :parent)),
+      role: normalize_role(get_atom_or_str(raw, :role)),
+      created_at: get_atom_or_str(raw, :created_at),
+      updated_at: get_atom_or_str(raw, :updated_at),
+      active: get_atom_or_str(raw, :active) == true,
       attention: attention,
       activity_kind: activity_kind,
-      activity_label: field(raw, :activity_label, "activity_label"),
+      activity_label: get_atom_or_str(raw, :activity_label),
       queued_count: queued_count,
       needs_attention: needs_attention,
       archived: archived,
       loaded: loaded,
       cwd_exists: cwd_exists,
-      next_wake_at: field(raw, :next_wake_at, "next_wake_at"),
+      next_wake_at: get_atom_or_str(raw, :next_wake_at),
       status: status
     }
   end
@@ -201,18 +200,17 @@ defmodule HWeb.CatalogState do
   @doc "Normalizes an optional `parent` lineage map (atom or string keys)."
   @spec normalize_parent(term()) :: parent_ref() | nil
   def normalize_parent(raw) when is_map(raw) do
-    case normalize_non_empty_string(field(raw, :session_id, "session_id")) do
+    case normalize_non_empty_string(get_atom_or_str(raw, :session_id)) do
       nil ->
         nil
 
       parent_sid ->
         %{
           session_id: parent_sid,
-          conversation_id:
-            normalize_id_string(field(raw, :conversation_id, "conversation_id")) || "1",
-          at_entry_id: normalize_id_string(field(raw, :at_entry_id, "at_entry_id")),
-          task_id: normalize_id_string(field(raw, :task_id, "task_id")),
-          depth: normalize_depth(field(raw, :depth, "depth"))
+          conversation_id: normalize_id_string(get_atom_or_str(raw, :conversation_id)) || "1",
+          at_entry_id: normalize_id_string(get_atom_or_str(raw, :at_entry_id)),
+          task_id: normalize_id_string(get_atom_or_str(raw, :task_id)),
+          depth: normalize_depth(get_atom_or_str(raw, :depth))
         }
     end
   end
@@ -664,8 +662,8 @@ defmodule HWeb.CatalogState do
     branches =
       for row <- raw,
           is_map(row),
-          id = normalize_id_string(field(row, :id, "id")),
-          attention = field(row, :attention, "attention"),
+          id = normalize_id_string(get_atom_or_str(row, :id)),
+          attention = get_atom_or_str(row, :attention),
           attention in @branch_attentions do
         archived? = archived or attention == "archived"
 
@@ -674,10 +672,9 @@ defmodule HWeb.CatalogState do
           attention: if(archived?, do: "archived", else: attention),
           activity_label:
             if(not archived?,
-              do: normalize_non_empty_string(field(row, :activity_label, "activity_label"))
+              do: normalize_non_empty_string(get_atom_or_str(row, :activity_label))
             ),
-          needs_attention:
-            not archived? and field(row, :needs_attention, "needs_attention") == true
+          needs_attention: not archived? and get_atom_or_str(row, :needs_attention) == true
         }
       end
       |> Enum.uniq_by(& &1.id)
@@ -766,10 +763,5 @@ defmodule HWeb.CatalogState do
 
   defp normalize_tags(_), do: []
 
-  defp field(map, atom_key, string_key) do
-    case Map.fetch(map, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, string_key)
-    end
-  end
+  defp get_atom_or_str(map, key), do: H.Schema.get_field(map, key, nil, prefer: :atom)
 end

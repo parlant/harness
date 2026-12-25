@@ -767,18 +767,11 @@ defmodule H.Session.Server.Commands do
 
   defp normalize_seed_entry(raw, now) when is_map(raw) do
     %{
-      source_id: fetch_seed_field(raw, :id, "id"),
-      kind: fetch_seed_field(raw, :kind, "kind"),
-      data: State.stringify_json(fetch_seed_field(raw, :data, "data") || %{}),
-      created_at: fetch_seed_field(raw, :created_at, "created_at") || now
+      source_id: H.Schema.get_field(raw, :id, nil, prefer: :atom),
+      kind: H.Schema.get_field(raw, :kind, nil, prefer: :atom),
+      data: State.stringify_json(H.Schema.get_field(raw, :data, %{}, prefer: :atom) || %{}),
+      created_at: H.Schema.get_field(raw, :created_at, nil, prefer: :atom) || now
     }
-  end
-
-  defp fetch_seed_field(map, atom_key, str_key) do
-    case Map.fetch(map, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, str_key)
-    end
   end
 
   defp build_seed_entries(normalized_seeds, ids, source_ids, cid) do

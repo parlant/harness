@@ -5,6 +5,8 @@ defmodule H.Tools.SearchHistory do
 
   @behaviour H.Tool
 
+  alias H.Schema
+
   @default_limit 20
   @max_limit 100
   @page_size 200
@@ -53,9 +55,9 @@ defmodule H.Tools.SearchHistory do
 
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
-    query = fetch_arg(args, "query", :query)
-    limit = fetch_arg(args, "limit", :limit) || @default_limit
-    before_id = fetch_arg(args, "before_id", :before_id)
+    query = Schema.get_field(args, :query)
+    limit = Schema.get_field(args, :limit) || @default_limit
+    before_id = Schema.get_field(args, :before_id)
     scan_entries = Map.get(context, :scan_entries)
 
     cond do
@@ -91,7 +93,7 @@ defmodule H.Tools.SearchHistory do
             if length(matches) >= limit do
               {:halt, matches}
             else
-              entry_id = entry_field(entry, :id, "id")
+              entry_id = Schema.get_field(entry, :id, nil, prefer: :atom)
 
               if is_nil(before_id) or (is_integer(entry_id) and entry_id < before_id) do
                 case match_entry(entry, down_query) do
@@ -148,12 +150,12 @@ defmodule H.Tools.SearchHistory do
     if excluded_from_provider?(entry) do
       :nomatch
     else
-      id = entry_field(entry, :id, "id")
-      kind = entry_field(entry, :kind, "kind") |> to_string()
-      data = entry_field(entry, :data, "data")
+      id = Schema.get_field(entry, :id, nil, prefer: :atom)
+      kind = Schema.get_field(entry, :kind, nil, prefer: :atom) |> to_string()
+      data = Schema.get_field(entry, :data, nil, prefer: :atom)
 
       serialized =
-        %{"kind" => kind, "data" => sanitize_json(data)}
+        %{"kind" => kind, "data" => Schema.to_json_map(data)}
         |> JSON.encode!()
 
       readable = extract_readable_text(data)
@@ -174,11 +176,11 @@ defmodule H.Tools.SearchHistory do
   end
 
   defp excluded_from_provider?(entry) do
-    kind = entry_field(entry, :kind, "kind") |> to_string()
+    kind = Schema.get_field(entry, :kind, nil, prefer: :atom) |> to_string()
 
     if kind == "user_shell" do
-      data = entry_field(entry, :data, "data")
-      not is_map(data) or entry_field(data, :include_in_context, "include_in_context") != true
+      data = Schema.get_field(entry, :data, nil, prefer: :atom)
+      not is_map(data) or Schema.get_field(data, :include_in_context, nil, prefer: :atom) != true
     else
       false
     end
@@ -206,20 +208,6 @@ defmodule H.Tools.SearchHistory do
   end
 
   defp collect_strings(_other, acc), do: acc
-
-  defp sanitize_json(val) when is_binary(val) or is_number(val) or is_boolean(val) or is_nil(val),
-    do: val
-
-  defp sanitize_json(val) when is_atom(val), do: Atom.to_string(val)
-
-  defp sanitize_json(list) when is_list(list), do: Enum.map(list, &sanitize_json/1)
-
-  defp sanitize_json(map) when is_map(map) do
-    map = if is_struct(map), do: Map.from_struct(map), else: map
-    Map.new(map, fn {k, v} -> {to_string(k), sanitize_json(v)} end)
-  end
-
-  defp sanitize_json(other), do: inspect(other)
 
   defp build_snippet(text, down_query) do
     normalized = String.replace(text, ~r/\s+/, " ") |> String.trim()
@@ -252,13 +240,6 @@ defmodule H.Tools.SearchHistory do
     end
   end
 
-  defp entry_field(entry, atom_key, str_key) when is_map(entry) do
-    case Map.fetch(entry, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(entry, str_key)
-    end
-  end
-
   defp error_result(message, details, diagnostic) do
     {:error,
      %{
@@ -267,12 +248,5 @@ defmodule H.Tools.SearchHistory do
        is_error: true,
        diagnostic: diagnostic
      }}
-  end
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
-    end
   end
 end

@@ -16,6 +16,8 @@ defmodule H.Tools.Read do
     ".webp" => "image/webp"
   }
 
+  alias H.Schema
+
   @impl true
   def name, do: "read"
 
@@ -58,9 +60,9 @@ defmodule H.Tools.Read do
 
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
-    path = fetch_arg(args, "path", :path)
-    offset = fetch_arg(args, "offset", :offset) || 1
-    limit = fetch_arg(args, "limit", :limit) || @default_limit
+    path = Schema.get_field(args, :path)
+    offset = Schema.get_field(args, :offset) || 1
+    limit = Schema.get_field(args, :limit) || @default_limit
 
     case image_mime(path) do
       {:ok, mime} ->
@@ -190,11 +192,4 @@ defmodule H.Tools.Read do
   defp format_reason(:eisdir), do: "path is a directory"
   defp format_reason(:eacces), do: "permission denied"
   defp format_reason(other), do: inspect(other)
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
-    end
-  end
 end

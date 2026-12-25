@@ -20,25 +20,19 @@ defmodule HWeb.Backend.InVM do
     H.Daemon.list_environments(daemon_opts(opts))
   end
 
+  @harness_specs [
+    {:id, default: nil},
+    {:name, default: nil},
+    {:description, default: nil},
+    {:aliases, omit_nil: true, cast: :list_or_nil}
+  ]
+
   @impl HWeb.Backend
   def list_harnesses(opts \\ []) do
     opts
     |> daemon_opts()
     |> H.Daemon.list_harnesses()
-    |> Enum.map(&normalize_harness/1)
-  end
-
-  defp normalize_harness(h) when is_map(h) do
-    base = %{
-      id: h["id"],
-      name: h["name"],
-      description: h["description"]
-    }
-
-    case Map.fetch(h, "aliases") do
-      {:ok, aliases} when is_list(aliases) -> Map.put(base, :aliases, aliases)
-      _ -> base
-    end
+    |> Enum.map(&H.Schema.extract_fields(&1, @harness_specs))
   end
 
   @impl HWeb.Backend

@@ -328,30 +328,16 @@ defmodule HWeb.Transcript do
   def run_active?(_), do: false
 
   @doc false
-  def normalize_entry(entry) do
+  def normalize_entry(entry) when is_map(entry) do
     %{
-      "id" => to_string(Map.get(entry, "id") || Map.get(entry, :id)),
-      "conversation_id" =>
-        to_string(Map.get(entry, "conversation_id") || Map.get(entry, :conversation_id) || "1"),
-      "seq" => Map.get(entry, "seq") || Map.get(entry, :seq),
-      "kind" => to_string(Map.get(entry, "kind") || Map.get(entry, :kind) || "entry"),
-      "data" => stringify_top_keys(Map.get(entry, "data") || Map.get(entry, :data) || %{}),
-      "created_at" => Map.get(entry, "created_at") || Map.get(entry, :created_at)
+      "id" => to_string(H.Schema.get_field(entry, :id)),
+      "conversation_id" => to_string(H.Schema.get_field(entry, :conversation_id) || "1"),
+      "seq" => H.Schema.get_field(entry, :seq),
+      "kind" => to_string(H.Schema.get_field(entry, :kind) || "entry"),
+      "data" => H.Schema.to_json_map(H.Schema.get_field(entry, :data) || %{}),
+      "created_at" => H.Schema.get_field(entry, :created_at)
     }
   end
-
-  defp stringify_top_keys(map) when is_map(map) do
-    Map.new(map, fn
-      {k, v} when is_atom(k) -> {Atom.to_string(k), stringify_nested(v)}
-      {k, v} -> {k, stringify_nested(v)}
-    end)
-  end
-
-  defp stringify_top_keys(other), do: other
-
-  defp stringify_nested(list) when is_list(list), do: Enum.map(list, &stringify_nested/1)
-  defp stringify_nested(map) when is_map(map), do: stringify_top_keys(map)
-  defp stringify_nested(other), do: other
 
   defp extract_turn_metrics(entries, prev_at) do
     {rev_metrics, last_at} =

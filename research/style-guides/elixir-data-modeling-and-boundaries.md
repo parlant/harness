@@ -41,7 +41,66 @@ end
 
 ---
 
-## 2. Use structs for fixed-shape domain concepts (and keep them under 32 fields)
+## 2. Centralize boundary casting, validation, and JSON serialization in `H.Schema` — never duplicate `fetch_field` / `put_if_present` helpers
+
+Telling modules to "normalize at the boundary" without providing shared casting and serialization primitives causes a second anti-pattern: every boundary module (`H.Daemon.Validation`, `H.Catalog`, `H.Submission`, `H.Tools.*`, `HWeb.Backend.HTTP`, `HWeb.CatalogState`, extensions) invents its own private `fetch_field/3`, `param_get/3`, `fetch_arg/3`, `put_if_present/3`, `stringify_json/1`, and `normalize_*` plumbing.
+
+Just as `Ecto.Schema` / `Ecto.Changeset` / `Ecto.Type` unify casting, validation, struct projection, and dumping in database-backed apps, `H` centralizes declarative boundary casting, validation, and pure-data JSON serialization in **`H.Schema`** (dependency-free, zero `String.to_atom/1` on untrusted keys):
+
+- **Strict untrusted input casting (`H.Schema.validate_map/2` & `H.Schema.cast_struct/3`):** Declare field specs (`{key, type, opts}` supporting `:required`, `:default`, `:nullable`, `:blank_as_nil`, `:cast`, plus composable types like `:title`, `:query_bool`, `:coerced_string`, `{:int, min: ..., max: ...}`, `{:enum, ...}`, `{:custom, fun}`) and receive uniform `{:ok, map_or_struct} | {:error, reason}` outcomes instead of writing bespoke `Map.fetch` / `cond` ladders per endpoint or command.
+- **Tolerant boundary projection (`H.Schema.extract_fields/2` & `H.Schema.fetch_field/2`):** When projecting already-authenticated wire responses, persisted storage records, or public in-VM/JSON dual-caller maps into canonical atom-keyed maps/structs, use `H.Schema.extract_fields/2` (preserving explicit `nil` and `false` values while omitting absent keys unless defaulted) or `H.Schema.fetch_field/2` — never re-implement private `fetch_field` / `fetch_arg` / `field` / `put_if_key_present` helpers in individual modules.
+- **Uniform JSON-safe serialization (`H.Schema.to_json_map/2`):** Convert structs and atom-keyed domain records into string-keyed JSON maps (automatically redacting `%H.Credentials.Redacted{}` and optionally dropping `nil` optional keys) through one shared serializer instead of ad-hoc `stringify_json` / `Map.from_struct` chains.
+
+### Bad
+
+```elixir
+# Repeated across 15+ boundary, tool, web-client, and extension modules:
+defp fetch_field(map, str_key, atom_key) do
+  case Map.fetch(map, str_key) do
+    {:ok, val} -> val
+    :error -> Map.get(map, atom_key)
+  end
+end
+
+defp put_if_key_present(acc, raw, str_key, atom_key) do
+  case Map.fetch(raw, str_key) do
+    {:ok, val} -> Map.put(acc, atom_key, val)
+    :error -> acc
+  end
+end
+
+defp normalize_receipt(r) do
+  %{}
+  |> put_if_key_present(r, "version", :version)
+  |> put_if_key_present(r, "request_id", :request_id)
+  |> put_if_key_present(r, "seq", :seq)
+  |> put_if_key_present(r, "status", :status)
+end
+```
+
+### Good
+
+```elixir
+# Declarative strict casting into a struct or atom-keyed map via H.Schema:
+@create_specs [
+  {:session_id, :session_id, blank_as_nil: true},
+  {:cwd, :abs_path, required: true},
+  {:title, :title, nullable: true},
+  {:tags, :session_tags}
+]
+
+{:ok, params} = H.Schema.validate_map(raw_params, @create_specs)
+{:ok, config} = H.Schema.cast_struct(H.RemoteAgent.Config, raw_params, @config_specs)
+
+# Declarative wire/storage projection without per-module helper boilerplate:
+@receipt_keys [:version, :request_id, :seq, :status, :title, {:reason, omit_nil: true}]
+
+defp normalize_receipt(raw), do: H.Schema.extract_fields(raw, @receipt_keys)
+```
+
+---
+
+## 3. Use structs for fixed-shape domain concepts (and keep them under 32 fields)
 
 When a map always carries the same known set of keys (like a staged commit batch, a worker launch specification, or a command receipt), define a `defstruct` with `@enforce_keys` and `@type t`. The compiler will catch typos and missing keys at compile time instead of producing `nil` at runtime.
 
@@ -90,7 +149,7 @@ end
 
 ---
 
-## 3. Replace boolean parameters and option-driven return shapes with explicit domain types
+## 4. Replace boolean parameters and option-driven return shapes with explicit domain types
 
 Positional boolean arguments (`stage_fork(from, cid, req_id, fp, args, state, true)`) and options that change a function's return type (`list_sessions(opts)` returning `[map()]` vs `{:ok, map()}` depending on a flag) hurt call-site readability and force callers to branch defensively.
 
@@ -115,7 +174,7 @@ submit_message(socket, text, :steer, request_id)
 
 ---
 
-## 4. Keep durable records pure data — no runtime handles or secrets
+## 5. Keep durable records pure data — no runtime handles or secrets
 
 In `H`, domain records (`H.Entry`, `H.Task`, `H.Submission`, `H.Document`, `H.Catalog` summaries) cross WAL/snapshot persistence and wire boundaries.
 

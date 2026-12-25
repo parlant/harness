@@ -5,6 +5,8 @@ defmodule H.Tools.Bash do
 
   @behaviour H.Tool
 
+  alias H.Schema
+
   @default_timeout_ms 120_000
   @min_timeout_ms 100
   @max_timeout_ms 600_000
@@ -70,11 +72,11 @@ defmodule H.Tools.Bash do
 
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
-    command = fetch_arg(args, "command", :command)
+    command = Schema.get_field(args, :command)
     sanitize? = sanitize_arg(args)
 
     timeout_ms =
-      fetch_arg(args, "timeout_ms", :timeout_ms) || Map.get(context, :timeout_ms) ||
+      Schema.get_field(args, :timeout_ms) || Map.get(context, :timeout_ms) ||
         @default_timeout_ms
 
     abort_ref = Map.get(context, :abort_ref)
@@ -190,10 +192,7 @@ defmodule H.Tools.Bash do
   end
 
   defp sanitize_arg(args) do
-    case fetch_arg(args, "sanitize", :sanitize) do
-      false -> false
-      _ -> true
-    end
+    Schema.get_field(args, :sanitize, true) != false
   end
 
   defp maybe_put_opt(opts, _key, nil), do: opts
@@ -258,12 +257,5 @@ defmodule H.Tools.Bash do
       end
 
     base <> trunc_note <> exit_note
-  end
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
-    end
   end
 end

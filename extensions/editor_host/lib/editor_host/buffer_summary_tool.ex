@@ -59,9 +59,9 @@ defmodule Extensions.EditorHost.BufferSummaryTool do
 
   @impl H.Tool
   def execute(args, context) when is_map(args) and is_map(context) do
-    path = fetch_arg(args, "path", :path)
-    expected_revision = fetch_arg(args, "expected_revision", :expected_revision)
-    max_lines = fetch_arg(args, "max_lines", :max_lines) || @default_max_lines
+    path = H.Schema.get_field(args, :path)
+    expected_revision = H.Schema.get_field(args, :expected_revision)
+    max_lines = H.Schema.get_field(args, :max_lines) || @default_max_lines
     workspace_cwd = ExecutionEnv.cwd(context.env)
 
     with :ok <- validate_non_empty_string(path, "path"),
@@ -93,13 +93,6 @@ defmodule Extensions.EditorHost.BufferSummaryTool do
            is_error: true,
            diagnostic: diagnostic
          }}
-    end
-  end
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
     end
   end
 

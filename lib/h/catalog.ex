@@ -55,7 +55,6 @@ defmodule H.Catalog do
                      {:needs_attention, :boolean, default: false}
                    ]}}
   @max_activity_label_length 120
-  @max_role_length 64
 
   @doc """
   Starts the catalog process.
@@ -790,54 +789,42 @@ defmodule H.Catalog do
     with {:ok, base} <-
            Schema.validate_map(attrs, [
              {:session_id, :session_id, required: true},
-             {:env_id, :non_empty_string, required: false, default: "host"},
-             {:harness_id, :non_empty_string, required: false, default: "coding"},
+             {:env_id, :non_empty_string, default: "host"},
+             {:harness_id, :non_empty_string, default: "coding"},
              {:cwd, :string, required: true},
-             {:title, :string, required: false, nullable: true},
+             {:title, :title, nullable: true},
              {:parent,
               {:map,
                [
                  {:session_id, :session_id, required: true},
-                 {:conversation_id, :pos_int, required: false, default: 1},
-                 {:at_entry_id, :pos_int, required: false, nullable: true, default: nil},
-                 {:task_id, :pos_int, required: false, nullable: true, default: nil},
-                 {:depth, :pos_int, required: false, default: 1},
+                 {:conversation_id, :pos_int, default: 1},
+                 {:at_entry_id, :pos_int, nullable: true, default: nil},
+                 {:task_id, :pos_int, nullable: true, default: nil},
+                 {:depth, :pos_int, default: 1},
                  {:env_id, :non_empty_string},
                  {:cwd, :abs_path}
-               ]}, required: false, nullable: true},
-             {:role, :string, required: false, nullable: true},
+               ]}, nullable: true},
+             {:role, :role, nullable: true},
              {:tags, :session_tags},
-             {:root_conversation_id, :pos_int, required: false},
-             {:created_at, :int, required: false},
-             {:updated_at, :int, required: false},
-             {:active, :boolean, required: false},
-             {:attention, {:enum, @valid_attentions}, required: false},
-             {:activity_kind, {:enum, @valid_activity_kinds}, required: false, nullable: true},
-             {:activity_label, :string, required: false, nullable: true},
-             {:queued_count, {:int, min: 0}, required: false},
-             {:needs_attention, :boolean, required: false},
-             {:archived, :boolean, required: false},
-             {:next_wake_at, :int, required: false, nullable: true},
-             {:status, {:enum, ["ok", "quarantined", "archived"]}, required: false},
-             {:quarantine_reason, :string, required: false, nullable: true},
-             {:pending_edits, {:list, :any}, required: false},
-             {:applied_edit_rev, :int, required: false}
+             {:root_conversation_id, :pos_int},
+             {:created_at, :int},
+             {:updated_at, :int},
+             {:active, :boolean},
+             {:attention, {:enum, @valid_attentions}},
+             {:activity_kind, {:enum, @valid_activity_kinds}, nullable: true},
+             {:activity_label, :string, nullable: true, cast: &sanitize_activity_label/1},
+             {:queued_count, {:int, min: 0}},
+             {:needs_attention, :boolean},
+             {:archived, :boolean},
+             {:next_wake_at, :int, nullable: true},
+             {:status, {:enum, ["ok", "quarantined", "archived"]}},
+             {:quarantine_reason, :string, nullable: true},
+             {:pending_edits, {:list, :any}},
+             {:applied_edit_rev, :int}
            ]),
          :ok <- validate_parent_not_self(base),
-         {:ok, normalized_cwd} <- validate_and_normalize_cwd(base.env_id, base.cwd),
-         {:ok, normalized_base} <- normalize_optional_title(base),
-         {:ok, normalized_base} <- normalize_optional_role(normalized_base) do
-      normalized_base =
-        if Map.has_key?(normalized_base, :activity_label) do
-          %{
-            normalized_base
-            | activity_label: sanitize_activity_label(normalized_base.activity_label)
-          }
-        else
-          normalized_base
-        end
-
-      {:ok, %{normalized_base | cwd: normalized_cwd}}
+         {:ok, normalized_cwd} <- validate_and_normalize_cwd(base.env_id, base.cwd) do
+      {:ok, %{base | cwd: normalized_cwd}}
     end
   end
 
@@ -845,46 +832,6 @@ defmodule H.Catalog do
     do: {:error, "parent: cannot reference self"}
 
   defp validate_parent_not_self(_), do: :ok
-
-  defp normalize_optional_role(%{role: role} = map) do
-    case normalize_role(role) do
-      {:ok, normalized} -> {:ok, %{map | role: normalized}}
-      {:error, reason} -> {:error, "role: #{reason}"}
-    end
-  end
-
-  defp normalize_optional_role(map), do: {:ok, map}
-
-  defp normalize_role(nil), do: {:ok, nil}
-
-  defp normalize_role(value) when is_binary(value) do
-    trimmed = String.trim(value)
-
-    cond do
-      trimmed == "" ->
-        {:ok, nil}
-
-      String.contains?(value, <<0>>) or Regex.match?(~r/[\x00-\x1F\x7F]/u, value) ->
-        {:error, "must not contain control characters"}
-
-      String.length(trimmed) > @max_role_length ->
-        {:error, "must be at most #{@max_role_length} characters"}
-
-      true ->
-        {:ok, trimmed}
-    end
-  end
-
-  defp normalize_role(_), do: {:error, "must be a string"}
-
-  defp normalize_optional_title(%{title: title} = map) do
-    case Schema.normalize_title(title) do
-      {:ok, normalized} -> {:ok, %{map | title: normalized}}
-      {:error, reason} -> {:error, "title: #{reason}"}
-    end
-  end
-
-  defp normalize_optional_title(map), do: {:ok, map}
 
   defp build_entry(nil, validated, now) do
     status = Map.get(validated, :status, "ok")
@@ -947,29 +894,12 @@ defmodule H.Catalog do
   defp maybe_stamp_updated_at(entry, _validated, now), do: %{entry | updated_at: now}
 
   defp extract_runtime_fields(input, existing_status) do
-    @worker_fields
-    |> extract_fields(input)
+    input
+    |> Schema.extract_fields(@worker_fields)
     |> Enum.reduce(%{}, fn {key, val}, acc ->
       case validate_runtime_field(key, val, existing_status) do
         {:ok, normalized} -> Map.put(acc, key, normalized)
         :ignore -> acc
-      end
-    end)
-  end
-
-  defp extract_fields(allowed_keys, input) do
-    Enum.reduce(allowed_keys, %{}, fn key, acc ->
-      key_str = Atom.to_string(key)
-
-      case Map.fetch(input, key_str) do
-        {:ok, val} ->
-          Map.put(acc, key, val)
-
-        :error ->
-          case Map.fetch(input, key) do
-            {:ok, val} -> Map.put(acc, key, val)
-            :error -> acc
-          end
       end
     end)
   end
@@ -1331,7 +1261,7 @@ defmodule H.Catalog do
   end
 
   defp decode_role(val) do
-    case normalize_role(val) do
+    case Schema.normalize_role(val) do
       {:ok, role} -> role
       {:error, _} -> nil
     end

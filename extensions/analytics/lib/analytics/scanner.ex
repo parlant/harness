@@ -8,7 +8,7 @@ defmodule Extensions.Analytics.Scanner do
   or `H.Session.Supervisor`, and never creates atoms from external input.
   """
 
-  alias H.{Catalog, Storage}
+  alias H.{Catalog, Schema, Storage}
   alias H.Storage.Engine
 
   @max_fallback_gap_ms 600_000
@@ -365,8 +365,8 @@ defmodule Extensions.Analytics.Scanner do
           decoded =
             Enum.map(bins, fn bin ->
               case JSON.decode(bin) do
-                {:ok, map} when is_map(map) -> decode_archive_entry(map)
-                _ -> decode_archive_entry(%{})
+                {:ok, map} when is_map(map) -> ensure_normalized_entry(map)
+                _ -> ensure_normalized_entry(%{})
               end
             end)
 
@@ -726,7 +726,7 @@ defmodule Extensions.Analytics.Scanner do
       {:ok, raw} ->
         case JSON.decode(raw) do
           {:ok, %{"sessions" => list}} when is_list(list) ->
-            Enum.map(list, &decode_catalog_json_entry/1)
+            Enum.map(list, &normalize_catalog_entry/1)
 
           _ ->
             []
@@ -737,79 +737,44 @@ defmodule Extensions.Analytics.Scanner do
     end
   end
 
-  defp decode_catalog_json_entry(raw) when is_map(raw) do
-    archive =
-      case raw["archive"] do
-        %{"generation" => gen} = a when is_integer(gen) ->
-          %{
-            source: a["source"],
-            source_id: a["source_id"],
-            revision: a["revision"],
-            size: a["size"],
-            generation: gen
-          }
-
-        _ ->
-          nil
-      end
-
-    parent =
-      case raw["parent"] do
-        %{"session_id" => sid} when is_binary(sid) -> %{session_id: sid}
-        _ -> nil
-      end
-
-    status = raw["status"] || "ok"
-
-    %{
-      session_id: raw["session_id"],
-      title: raw["title"],
-      cwd: raw["cwd"] || "",
-      env_id: raw["env_id"] || "host",
-      harness_id: raw["harness_id"] || "coding",
-      parent: parent,
-      role: raw["role"],
-      created_at: raw["created_at"],
-      updated_at: raw["updated_at"],
-      status: status,
-      archived: status == "archived" or Map.get(raw, "archived", false) == true,
-      archive: archive
-    }
-  end
-
-  defp normalize_catalog_entry(%{"session_id" => _} = raw), do: decode_catalog_json_entry(raw)
-
   defp normalize_catalog_entry(entry) when is_map(entry) do
-    archive =
-      case Map.get(entry, :archive) do
-        %{generation: gen} = a when is_integer(gen) -> a
-        _ -> nil
-      end
+    base =
+      Schema.extract_fields(
+        entry,
+        [
+          {:session_id, default: nil},
+          {:title, default: nil},
+          {:cwd, default: "", nil_as_default: true},
+          {:env_id, default: "host", nil_as_default: true},
+          {:harness_id, default: "coding", nil_as_default: true},
+          {:parent, default: nil, cast: &normalize_catalog_parent/1},
+          {:role, default: nil},
+          {:created_at, default: nil},
+          {:updated_at, default: nil},
+          {:status, default: "ok", nil_as_default: true},
+          {:archived, default: false},
+          {:archive, default: nil, cast: &normalize_catalog_archive/1}
+        ],
+        prefer: :atom
+      )
 
-    parent =
-      case Map.get(entry, :parent) do
-        %{session_id: sid} = p when is_binary(sid) -> p
-        _ -> nil
-      end
-
-    status = Map.get(entry, :status) || "ok"
-    archived = status == "archived" or Map.get(entry, :archived, false) == true
-
-    %{
-      session_id: Map.get(entry, :session_id),
-      title: Map.get(entry, :title),
-      cwd: Map.get(entry, :cwd) || "",
-      env_id: Map.get(entry, :env_id) || "host",
-      harness_id: Map.get(entry, :harness_id) || "coding",
-      parent: parent,
-      role: Map.get(entry, :role),
-      created_at: Map.get(entry, :created_at),
-      updated_at: Map.get(entry, :updated_at),
-      status: status,
-      archived: archived,
-      archive: archive
-    }
+    %{base | archived: base.status == "archived" or base.archived == true}
   end
+
+  defp normalize_catalog_archive(%{generation: gen} = a) when is_integer(gen), do: a
+
+  defp normalize_catalog_archive(%{"generation" => gen} = a) when is_integer(gen) do
+    Schema.extract_fields(a, [:source, :source_id, :revision, :size, :generation])
+  end
+
+  defp normalize_catalog_archive(_), do: nil
+
+  defp normalize_catalog_parent(%{session_id: sid} = p) when is_binary(sid), do: p
+
+  defp normalize_catalog_parent(%{"session_id" => sid}) when is_binary(sid),
+    do: %{session_id: sid}
+
+  defp normalize_catalog_parent(_), do: nil
 
   defp classify_source(entry) do
     cond do
@@ -861,28 +826,19 @@ defmodule Extensions.Analytics.Scanner do
 
   defp ts_to_day(_), do: "unknown"
 
-  defp decode_archive_entry(raw) when is_map(raw) do
-    %{
-      id: parse_int_id(raw["id"]),
-      conversation_id: parse_int_id(raw["conversation_id"]) || 1,
-      seq: int_or_nil(raw["seq"]),
-      kind: raw["kind"],
-      data: if(is_map(raw["data"]), do: raw["data"], else: %{}),
-      created_at: int_or_nil(raw["created_at"])
-    }
-  end
-
-  defp ensure_normalized_entry(%{"kind" => _} = raw), do: decode_archive_entry(raw)
-
   defp ensure_normalized_entry(entry) when is_map(entry) do
-    %{
-      id: parse_int_id(Map.get(entry, :id)),
-      conversation_id: parse_int_id(Map.get(entry, :conversation_id)) || 1,
-      seq: int_or_nil(Map.get(entry, :seq)),
-      kind: Map.get(entry, :kind),
-      data: if(is_map(Map.get(entry, :data)), do: Map.get(entry, :data), else: %{}),
-      created_at: int_or_nil(Map.get(entry, :created_at))
-    }
+    Schema.extract_fields(
+      entry,
+      [
+        {:id, default: nil, cast: &parse_int_id/1},
+        {:conversation_id, default: 1, cast: &(parse_int_id(&1) || 1)},
+        {:seq, default: nil, cast: &int_or_nil/1},
+        {:kind, default: nil},
+        {:data, default: %{}, cast: &if(is_map(&1), do: &1, else: %{})},
+        {:created_at, default: nil, cast: &int_or_nil/1}
+      ],
+      prefer: :atom
+    )
   end
 
   defp int_or_nil(v) when is_integer(v), do: v

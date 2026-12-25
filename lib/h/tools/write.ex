@@ -5,6 +5,8 @@ defmodule H.Tools.Write do
 
   @behaviour H.Tool
 
+  alias H.Schema
+
   @impl true
   def name, do: "write"
 
@@ -38,8 +40,8 @@ defmodule H.Tools.Write do
 
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
-    path = fetch_arg(args, "path", :path)
-    content = fetch_arg(args, "content", :content)
+    path = Schema.get_field(args, :path)
+    content = Schema.get_field(args, :content)
 
     case H.ExecutionEnv.write_file(context.env, path, content) do
       :ok ->
@@ -73,11 +75,4 @@ defmodule H.Tools.Write do
   defp format_reason(:eisdir), do: "path is a directory"
   defp format_reason(:eacces), do: "permission denied"
   defp format_reason(other), do: inspect(other)
-
-  defp fetch_arg(args, str_key, atom_key) do
-    case Map.fetch(args, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(args, atom_key)
-    end
-  end
 end

@@ -119,17 +119,12 @@ defmodule H.Session.Compaction do
   @doc "Validates external `compact` command arguments."
   @spec validate_args(term()) :: {:ok, map()} | {:error, String.t()}
   def validate_args(raw_args) do
-    with {:ok, args} <-
-           Schema.validate_map(raw_args, [
-             {:expected_seq, {:int, min: 0}, required: true},
-             {:instructions, :string, required: false, nullable: true},
-             {:when_busy, {:enum, ["reject", "queue"]}, default: "queue"}
-           ]) do
-      instructions = non_empty_string(Map.get(args, :instructions))
-
-      {:ok,
-       %{expected_seq: args.expected_seq, instructions: instructions, when_busy: args.when_busy}}
-    end
+    Schema.validate_map(raw_args, [
+      {:expected_seq, {:int, min: 0}, required: true},
+      {:instructions, :string,
+       default: nil, nullable: true, blank_as_nil: true, cast: &non_empty_string/1},
+      {:when_busy, {:enum, ["reject", "queue"]}, default: "queue"}
+    ])
   end
 
   @doc """
@@ -734,16 +729,5 @@ defmodule H.Session.Compaction do
     Enum.find_value(keys, fn key -> fetch(map, key) end)
   end
 
-  defp stringify_json(val) when is_struct(val), do: val |> Map.from_struct() |> stringify_json()
-
-  defp stringify_json(val) when is_map(val) do
-    Map.new(val, fn {k, v} -> {to_string(k), stringify_json(v)} end)
-  end
-
-  defp stringify_json(val) when is_list(val), do: Enum.map(val, &stringify_json/1)
-
-  defp stringify_json(val) when is_atom(val) and val not in [nil, true, false],
-    do: Atom.to_string(val)
-
-  defp stringify_json(val), do: val
+  defp stringify_json(val), do: Schema.to_json_map(val)
 end

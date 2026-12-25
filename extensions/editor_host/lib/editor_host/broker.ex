@@ -623,11 +623,11 @@ defmodule Extensions.EditorHost.Broker do
   defp validate_host_response(response, inv, max_summary_bytes) do
     with :ok <- check_response_generation(response, inv.generation),
          :ok <- check_response_invocation(response, inv.id) do
-      status = fetch_field(response, "status", :status) || "ok"
+      status = H.Schema.get_field(response, :status) || "ok"
 
       case status do
         "revision_mismatch" ->
-          actual_rev = sanitize_text(fetch_field(response, "actual_revision", :actual_revision))
+          actual_rev = sanitize_text(H.Schema.get_field(response, :actual_revision))
 
           {:error,
            %{
@@ -651,10 +651,10 @@ defmodule Extensions.EditorHost.Broker do
            }}
 
         "error" ->
-          diag = sanitize_diagnostic(fetch_field(response, "diagnostic", :diagnostic))
+          diag = sanitize_diagnostic(H.Schema.get_field(response, :diagnostic))
 
           msg =
-            sanitize_text(fetch_field(response, "message", :message) || "Editor host error.")
+            sanitize_text(H.Schema.get_field(response, :message) || "Editor host error.")
 
           {:error, error_payload(diag, msg)}
 
@@ -671,10 +671,10 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   defp build_ok_response(response, inv, max_summary_bytes) do
-    summary = fetch_field(response, "summary", :summary)
-    revision = fetch_field(response, "revision", :revision) || inv.args["expected_revision"]
-    line_count = fetch_field(response, "line_count", :line_count)
-    dirty = fetch_field(response, "dirty", :dirty)
+    summary = H.Schema.get_field(response, :summary)
+    revision = H.Schema.get_field(response, :revision) || inv.args["expected_revision"]
+    line_count = H.Schema.get_field(response, :line_count)
+    dirty = H.Schema.get_field(response, :dirty)
 
     cond do
       not is_binary(summary) or not String.valid?(summary) ->
@@ -748,7 +748,7 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   defp check_response_generation(response, expected_gen) do
-    case fetch_field(response, "host_generation", :host_generation) do
+    case H.Schema.get_field(response, :host_generation) do
       nil -> :ok
       ^expected_gen -> :ok
       _ -> {:error, "stale_host_generation", "Host response generation did not match."}
@@ -756,17 +756,10 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   defp check_response_invocation(response, expected_id) do
-    case fetch_field(response, "invocation_id", :invocation_id) do
+    case H.Schema.get_field(response, :invocation_id) do
       nil -> :ok
       ^expected_id -> :ok
       _ -> {:error, "malformed_host_response", "Host response invocation_id did not match."}
-    end
-  end
-
-  defp fetch_field(map, str_key, atom_key) do
-    case Map.fetch(map, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, atom_key)
     end
   end
 
@@ -857,13 +850,9 @@ defmodule Extensions.EditorHost.Broker do
 
   defp ensure_valid_capabilities(_), do: {:error, :unsupported_capabilities}
 
-  defp metadata_cwd(metadata) do
-    Map.get(metadata, :cwd) || Map.get(metadata, "cwd")
-  end
+  defp metadata_cwd(metadata), do: H.Schema.get_field(metadata, :cwd)
 
-  defp metadata_capabilities(metadata) do
-    Map.get(metadata, :capabilities) || Map.get(metadata, "capabilities")
-  end
+  defp metadata_capabilities(metadata), do: H.Schema.get_field(metadata, :capabilities)
 
   defp normalize_host_ref(pid) when is_pid(pid) do
     if Process.alive?(pid) do

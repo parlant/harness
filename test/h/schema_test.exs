@@ -153,4 +153,103 @@ defmodule H.SchemaTest do
       assert {:error, _} = Schema.normalize_title(123)
     end
   end
+
+  describe "cast_struct/3, extract_fields/3, fetch_field/3, and to_json_map/2" do
+    test "cast_struct/3 casts untrusted maps directly into enforced structs with richer types and field options" do
+      specs = [
+        {:id, {:pos_int, max: 100}, required: true},
+        {:conversation_id, :pos_int, default: 1, blank_as_missing: true},
+        {:kind, {:enum, ["user", "assistant"]}, required: true},
+        {:data,
+         {:map,
+          [
+            {:title, :title, nullable: true},
+            {:role, :role, nullable: true},
+            {:enabled, :query_bool, default: false},
+            {:cost, {:float, gt: 0}, nullable: true}
+          ]}, default: %{}}
+      ]
+
+      assert {:ok,
+              %H.Entry{
+                id: 7,
+                conversation_id: 1,
+                kind: "user",
+                data: %{title: "Clean Title", role: "reviewer", enabled: false, cost: 1.5}
+              }} =
+               Schema.cast_struct(
+                 H.Entry,
+                 %{
+                   "id" => "7",
+                   "conversation_id" => "",
+                   "kind" => "user",
+                   "data" => %{
+                     "title" => "  Clean\nTitle ",
+                     "role" => " reviewer ",
+                     "enabled" => "0",
+                     "cost" => 1.5
+                   }
+                 },
+                 specs
+               )
+
+      assert {:error, "id: must be <= 100"} =
+               Schema.cast_struct(H.Entry, %{"id" => 101, "kind" => "user"}, specs)
+    end
+
+    test "extract_fields/3 and fetch_field/3 preserve false and nil, omit absent or omit_nil keys, and avoid atom creation" do
+      raw = %{
+        "request_id" => "r-1",
+        "title" => nil,
+        "reason" => nil,
+        "active" => false,
+        "count" => nil,
+        "untrusted_extra_key_xyz_987" => "ignored"
+      }
+
+      projected =
+        Schema.extract_fields(raw, [
+          :request_id,
+          :title,
+          {:reason, omit_nil: true},
+          {:active, default: true},
+          {:count, default: 0, nil_as_default: true},
+          :missing_optional
+        ])
+
+      assert projected == %{
+               request_id: "r-1",
+               title: nil,
+               active: false,
+               count: 0
+             }
+
+      assert {:ok, false} = Schema.fetch_field(raw, :active)
+      assert {:ok, nil} = Schema.fetch_field(raw, :title)
+      assert :error = Schema.fetch_field(raw, :missing_optional)
+
+      assert_raise ArgumentError, fn ->
+        String.to_existing_atom("untrusted_extra_key_xyz_987")
+      end
+    end
+
+    test "to_json_map/2 stringifies nested structs/maps, redacts %H.Credentials.Redacted{}, and supports omit_nil" do
+      secret = %H.Credentials.Redacted{value: "sk-super-secret"}
+      entry = %H.Entry{id: 1, conversation_id: 1, kind: "user", data: %{token: secret, note: nil}}
+
+      assert %{
+               "id" => 1,
+               "conversation_id" => 1,
+               "kind" => "user",
+               "data" => %{"token" => "[REDACTED]", "note" => nil}
+             } = Schema.to_json_map(entry)
+
+      assert %{
+               "id" => 1,
+               "conversation_id" => 1,
+               "kind" => "user",
+               "data" => %{"token" => "[REDACTED]"}
+             } = Schema.to_json_map(entry, omit_nil: true)
+    end
+  end
 end
