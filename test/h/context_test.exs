@@ -673,6 +673,141 @@ defmodule H.ContextTest do
               }, []} = Context.to_req_llm(request)
     end
 
+    test "switching Gemini tool history to Codex retains image read output, MIME, and call pairing" do
+      jpeg = <<255, 216, 255, 224, 0, 1, 255, 217>>
+      gif = <<"GIF89a", 0, 1, 2>>
+
+      entries = [
+        %{id: 1, kind: "user", data: %{"text" => "Inspect the screenshots"}},
+        %{
+          id: 2,
+          kind: "assistant",
+          data: %{
+            "content" => [],
+            "tool_calls" => [
+              %{"id" => "call_jpeg", "name" => "read", "arguments" => %{"path" => "frame.jpg"}},
+              %{"id" => "call_gif", "name" => "read", "arguments" => %{"path" => "frame.gif"}}
+            ],
+            "provider_meta" => %{
+              "model" => "gemini-4-carbon",
+              "google_tool_history" => [
+                %{
+                  "functionCall" => %{
+                    "id" => "call_jpeg",
+                    "name" => "read",
+                    "args" => %{"path" => "frame.jpg"}
+                  },
+                  "thoughtSignature" => "gemini-only-signature"
+                }
+              ]
+            }
+          }
+        },
+        %{
+          id: 3,
+          kind: "tool_result",
+          data: %{
+            "tool_call_id" => "call_jpeg",
+            "name" => "read",
+            "content" => [
+              %{"type" => "image", "mime_type" => "image/jpeg", "data" => Base.encode64(jpeg)}
+            ]
+          }
+        },
+        %{
+          id: 4,
+          kind: "tool_result",
+          data: %{
+            "tool_call_id" => "call_gif",
+            "name" => "read",
+            "content" => [
+              %{"type" => "image", "mime_type" => "image/gif", "data" => Base.encode64(gif)}
+            ]
+          }
+        }
+      ]
+
+      request = Context.build_request(entries, %{model: "openai_codex:gpt-6-sol"})
+      assert Enum.map(request.messages, & &1.role) == ["user", "assistant", "tool", "tool"]
+      {context, []} = Context.to_req_llm(request)
+
+      [%{role: :assistant, tool_calls: [jpeg_call, gif_call]}] =
+        Enum.filter(context.messages, &(&1.role == :assistant))
+
+      assert ReqLLM.ToolCall.metadata(jpeg_call)[:thought_signature] == nil
+      assert ReqLLM.ToolCall.metadata(gif_call)[:thought_signature] == nil
+
+      assert [
+               %{"role" => "user"},
+               %{"type" => "function_call", "call_id" => "call_jpeg", "name" => "read"},
+               %{"type" => "function_call", "call_id" => "call_gif", "name" => "read"},
+               %{
+                 "type" => "function_call_output",
+                 "call_id" => "call_jpeg",
+                 "output" => [%{"type" => "input_image", "image_url" => jpeg_url}]
+               },
+               %{
+                 "type" => "function_call_output",
+                 "call_id" => "call_gif",
+                 "output" => [%{"type" => "input_image", "image_url" => gif_url}]
+               }
+             ] =
+               ReqLLM.Providers.OpenAI.ResponsesAPI.encode_input_items(
+                 context,
+                 "gpt-6-sol",
+                 :openai_codex,
+                 false
+               )
+
+      assert jpeg_url == "data:image/jpeg;base64,#{Base.encode64(jpeg)}"
+      assert gif_url == "data:image/gif;base64,#{Base.encode64(gif)}"
+
+      lite_model =
+        H.Provider.CodexModels.list()
+        |> Enum.find(&(&1.id == "gpt-6.2-sol"))
+
+      lite_input =
+        ReqLLM.Providers.OpenAI.ResponsesAPI.encode_input_items(
+          context,
+          "gpt-6.2-sol",
+          :openai_codex,
+          false
+        )
+
+      lite_body =
+        ReqLLM.Providers.OpenAICodex.ResponsesLite.apply_body(
+          %{"input" => lite_input},
+          lite_model
+        )
+
+      assert Enum.any?(lite_body["input"], fn
+               %{"type" => "function_call_output", "call_id" => "call_jpeg", "output" => output} ->
+                 output == [%{"type" => "input_image", "image_url" => jpeg_url}]
+
+               _ ->
+                 false
+             end)
+    end
+
+    test "prefers explicit media_type over legacy mime_type on read image results" do
+      block = %{
+        "type" => "image",
+        "media_type" => "image/webp",
+        "mime_type" => "image/png",
+        "encoding" => "base64",
+        "data" => Base.encode64(<<"RIFF", 0, 0, 0, 0, "WEBP", 1>>)
+      }
+
+      request =
+        Context.build_request(
+          [%{kind: "user", data: %{"content" => [block]}}],
+          %{model: "openai_codex:gpt-6-sol"}
+        )
+
+      assert {%{messages: [%{content: [%ContentPart{type: :image, media_type: "image/webp"}]}]},
+              []} = Context.to_req_llm(request)
+    end
+
     test "decodes legacy hi attachments without changing raw image bytes" do
       for {media_type, bytes} <- [
             {"image/png", <<137, 80, 78, 71, 13, 10, 26, 10, 0, 255>>},

@@ -121,6 +121,66 @@ defmodule H.ToolsTest do
              ] == res.content
     end
 
+    test "image read results retain bytes and MIME after a Gemini-to-Codex switch", %{
+      env: env,
+      context: context
+    } do
+      for {ext, mime, bytes} <- [
+            {"png", "image/png", <<137, 80, 78, 71, 13, 10, 26, 10, 0>>},
+            {"jpg", "image/jpeg", <<255, 216, 255, 224, 0>>},
+            {"gif", "image/gif", <<"GIF89a", 0>>},
+            {"webp", "image/webp", <<"RIFF", 0, 0, 0, 0, "WEBP", 0>>}
+          ] do
+        path = "frame.#{ext}"
+        :ok = ExecutionEnv.write_file(env, path, bytes)
+        assert {:ok, result} = Read.execute(%{"path" => path}, context)
+
+        entries = [
+          %{id: 1, kind: "user", data: %{"text" => "Inspect #{path}"}},
+          %{
+            id: 2,
+            kind: "assistant",
+            data: %{
+              "tool_calls" => [
+                %{"id" => "read_1", "name" => "read", "arguments" => %{"path" => path}}
+              ],
+              "provider_meta" => %{"model" => "gemini-4-carbon"}
+            }
+          },
+          %{
+            id: 3,
+            kind: "tool_result",
+            data: %{
+              "tool_call_id" => "read_1",
+              "name" => "read",
+              "content" => H.Session.Server.State.stringify_json(result.content)
+            }
+          }
+        ]
+
+        request = H.Context.build_request(entries, %{model: "openai_codex:gpt-6-sol"})
+        {req_context, []} = H.Context.to_req_llm(request)
+
+        assert [
+                 %{"role" => "user"},
+                 %{"type" => "function_call", "call_id" => "read_1", "name" => "read"},
+                 %{
+                   "type" => "function_call_output",
+                   "call_id" => "read_1",
+                   "output" => [%{"type" => "input_image", "image_url" => url}]
+                 }
+               ] =
+                 ReqLLM.Providers.OpenAI.ResponsesAPI.encode_input_items(
+                   req_context,
+                   "gpt-6-sol",
+                   :openai_codex,
+                   false
+                 )
+
+        assert url == "data:#{mime};base64,#{Base.encode64(bytes)}"
+      end
+    end
+
     test "rejects images larger than 4.5 MiB and missing or binary files", %{
       env: env,
       context: context

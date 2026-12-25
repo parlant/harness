@@ -439,7 +439,9 @@ defmodule H.Context do
         |> maybe_put_field(:data, fetch(block, :data))
         |> maybe_put_field(:encoding, fetch(block, :encoding))
         |> maybe_put_field(:url, fetch(block, :url))
-        |> maybe_put_field(:media_type, fetch(block, :media_type))
+        # The built-in read tool persists `mime_type`; legacy attachments use
+        # `media_type`. Preserve both when projecting cross-provider history.
+        |> maybe_put_field(:media_type, fetch_any(block, [:media_type, :mime_type]))
         |> maybe_put_field(:metadata, fetch(block, :metadata))
 
       "image_url" ->
