@@ -1,6 +1,6 @@
 # Mario Zechner on Pi Durable: First-Person Corpus & Elixir/BEAM Architectural Comparison
 
-This document collects public talks, interviews, blog posts, and first-person technical specifications where **Mario Zechner (`@badlogic`) himself speaks or writes** about `pi-durable`, and compares his design with `diy-harness` on Elixir/BEAM.
+This document collects public talks, interviews, blog posts, and first-person technical specifications where **Mario Zechner (`@badlogic`) himself speaks or writes** about `pi-durable`, and compares his design with **H (`:harness`)** on Elixir/BEAM. Parts of the comparison below record historical proposals rather than current implemented H behavior; consult [current architecture](../docs/architecture.md) and the [Pi channel audit](pidotdev-monday-meditations-and-pi-roam-audit.md) for updated scope.
 
 ---
 
@@ -43,6 +43,26 @@ This document collects public talks, interviews, blog posts, and first-person te
      - **Security of Agent-Modified Views & Shared Sessions (`48:36`–`51:48`):**
        > *"A few days ago one of the clankers was trying to share a file with another one of my devices and it just put my entire file system on the public internet for like a day... And if we end up in a shared space where I have an account, you have an account, the clanker brings up some user interface that is literally XSS to exfiltrate my cookie... Making an extensible web interface that's also secure is way harder than it looks."*
 
+2. **"Monday Meditations: Why Pi Durable, Not Temporal or Effect-TS?" — Pi channel discussion with Mario Zechner & Armin Ronacher (2026-10-05; uploaded 2026-10-06)**
+   - **URL:** https://www.youtube.com/watch?v=f3uwmL0lVQs
+   - **Local Transcript:** [`research/2026-10-05-pi-monday-meditations-transcript.md`](./2026-10-05-pi-monday-meditations-transcript.md)
+   - **Mario's first-person explanations:** old Pi's user-driven `continue` vs. durable task restart (`00:05:44`–`00:07:04`); the persisted **intent → external effect → stored result** sandwich and replay policies (`00:07:04`–`00:08:50`); small self-contained tasks replacing deterministic re-execution of a JavaScript call stack (`00:16:41`–`00:19:07`); why Effect-TS core's in-process concurrency doesn't solve restart recovery and `@effect/workflow` brings unwanted framework surface (`00:20:25`–`00:22:35`). Armin adds the filesystem/sandbox-state caveat, external idempotency, and atomicity gap of a separate workflow engine (`00:09:35`–`00:13:49`).
+
+3. **"Monday Meditations: Self-Modifying Software & Harnesses" — Pi channel discussion with Mario Zechner & Armin Ronacher (2026-10-12)**
+   - **URL:** https://www.youtube.com/watch?v=o8B0_OlCL78
+   - **Local Transcript:** [`research/2026-10-12-pi-monday-meditations-transcript.md`](./2026-10-12-pi-monday-meditations-transcript.md)
+   - **Mario's first-person explanations:** a four-file plugin needs an explicit transactional apply signal, not file-watch guessing; a buggy plugin must not crash the only agent repair path (`00:05:17`–`00:06:40`); stable maintenance matters more than a self-modifying demo (`00:08:00`–`00:08:50`); full UI+harness plugins spanning durable networked surfaces are far harder to standardize than MCP JSON-RPC (`00:09:17`–`00:10:04`).
+
+4. **"Monday Meditations: Bash-Trained Models, Diff UX & MCP" — Pi channel discussion with Mario Zechner & Armin Ronacher (2026-09-28; uploaded 2026-10-06)**
+   - **URL:** https://www.youtube.com/watch?v=WFG2UpVNe9I
+   - **Local Transcript:** [`research/2026-09-28-pi-monday-meditations-transcript.md`](./2026-09-28-pi-monday-meditations-transcript.md)
+   - **Mario's first-person explanations:** prefer artifact review in a real IDE over watching running transcripts (`00:03:04`–`00:03:46`); `pi-review` via Daniel's Glimpse framework and small commits (`00:09:01`–`00:09:48`); per-tool approvals and second-LLM safety classifiers cannot substitute for isolated execution (`00:13:54`–`00:15:37`); `pi-history-handoff` for model-controlled compaction with search of earlier history (`00:18:09`–`00:18:43`); MCP authors should serve structured outputs to Code mode instead of only prompt-compressed Markdown (`00:19:16`–`00:22:07`).
+
+5. **"Meet Pi Roam" — Pi channel screencast by Armin Ronacher (2026-12-21)**
+   - **URL:** https://www.youtube.com/watch?v=X0r7XASi8yw
+   - **Local Transcript with Keyframe Inventory:** [`research/2026-12-21-meet-pi-roam-transcript.md`](./2026-12-21-meet-pi-roam-transcript.md)
+   - **Relevance to Mario's Pi Durable model:** Armin demonstrates `Session Info` inspecting persisted task/scheduler state, prompt layers, usage and typed documents (`00:01:39`–`00:02:27`) and a multiplayer web UI whose agent/human permissions are separately scoped (`00:16:57`–`00:17:24`). **This is Armin's demo, not Mario's own talk.** See the [five-video cross-audit](pidotdev-monday-meditations-and-pi-roam-audit.md) for Pi Roam's plugin walkthrough and H-specific product comparison.
+
 ---
 
 ### 1.2 Public Blog Posts & Authored Specifications / Design Docs
@@ -76,21 +96,23 @@ This document collects public talks, interviews, blog posts, and first-person te
 
 ---
 
-## 2. Architectural Comparison: `pi-durable` vs `diy-harness` (Elixir / BEAM)
+## 2. Architectural Comparison: `pi-durable` vs H (`:harness`) (Elixir / BEAM)
 
 ### 2.1 High-Level Alignment Matrix
 
-| Dimension | Mario Zechner's `pi-durable` (+ `p2`/`p3`) | `diy-harness` on Elixir / BEAM | Alignment & Action |
+**Historical design snapshot:** This matrix includes proposed refinements, not a feature inventory of H. In particular, H does not implement a general `WakeScheduler`, arbitrary `defineDoc`-style application documents, Pi Durable's four-stage plugin hooks, or Pi Roam multiplayer sharing. See [current architecture](../docs/architecture.md), [extensions](../docs/extensions.md), and the [five-video audit](pidotdev-monday-meditations-and-pi-roam-audit.md) for implemented scope.
+
+| Dimension | Mario Zechner's `pi-durable` (+ `p2`/`p3`) | H (`:harness`) on Elixir / BEAM | Alignment & Action |
 |---|---|---|---|
 | **Durability model** | Not event sourcing. Serialized atomic state commits + phased task "effect sandwiches" (`intent -> effect -> outcome`). | Not event sourcing. Serialized per-session coordinator (`Session.Server`) + `commit -> effect -> commit` state machines. | **Aligned.** Flesh out group commit & deferred progress persistence. |
-| **Runtime hosting** | In Node (`p2`/`p3`): 1 OS worker process per active session (~170–290 MiB RSS each) or 1 Cloudflare DO V8 isolate (128 MB cap, 15-min eviction). | **1 BEAM OS process** hosting hundreds/thousands of lightweight isolated session supervision trees (~3–10 KiB base heap per GenServer). | **BEAM advantage.** Add explicit idle hibernation/unloading via `WakeScheduler` so inactive sessions cost ~0 RAM. |
+| **Runtime hosting** | In Node (`p2`/`p3`): 1 OS worker process per active session (~170–290 MiB RSS each) or 1 Cloudflare DO V8 isolate (128 MB cap, 15-min eviction). | One BEAM VM hosts lightweight supervised session processes; file-backed idle coordinators currently unload after five quiet minutes. | **Runtime advantage, not a durability guarantee.** Wakes and retries depend on persisted checkpoints, not a generic `WakeScheduler`. |
 | **History & Forking** | Conversation forest in one session; forks reference `{parentConversationId, atEntryId}` without copying entries; shared ID sequence. | Implemented in `H.Session`: root + independent + forked conversations with inherited visible prefix cutoffs and session-local monotonic IDs. | **Aligned & implemented in Slice 0.** Add context-as-of (`context(at: entry_id)`) and head markers (`compaction`, `reset`/`handoff`). |
-| **Application & Live State (`Documents`)** | Versioned JSON documents (`defineDoc`) with `scope`, `history` (`latest` \| `rewindable`), `fork` (`asOf` \| `current` \| `initial`), mutated via JS `Proxy` ("a slow hack") to emit delta ops. | Previously deferred in `docs/architecture.md`. Now adopted as **versioned Elixir document structs/maps** updated via pure functions returning `{new_doc, delta_ops}`—no JS `Proxy` needed! | **Updated in architecture.** Adopt scoped, versioned documents (`pi.live`, `pi.agent`, `pi.inbox`, `pi.usage`, plus app docs) with explicit fork/history rules. |
+| **Application & Live State (`Documents`)** | Versioned JSON documents (`defineDoc`) with `scope`, `history` (`latest` \| `rewindable`), `fork` (`asOf` \| `current` \| `initial`), mutated via JS `Proxy` to emit deltas. | H persists defined session/conversation state such as `agent`, `live`, `inbox` and `usage` in file-backed commits; it does not offer a generic `defineDoc` API for plugin application data. | **Partial alignment.** A generic app document store remains an architectural proposal. |
 | **Task Scheduling & Ownership** | Phased tasks (`pending`, `running`, `waiting`, `sleeping`, `completing`, `terminal`); ownership tree (`conversation` \| `task`), foreground vs `background: true`, bottom-up abort, `abandonOnRestart`, cycle detection across waits + held owners. | Separate work-ownership tree from OTP supervision; temporary `Task.Supervisor` workers for active effects only; bottom-up foreground drain. | **Updated in architecture.** Add `sleeping` (time + signals), `:any` wait policy, `abandon_on_restart`, `restart_limit` crash-loop guard, and full wait+hold cycle detection. |
-| **Waiting on the Outside World** | Suspendable work (`v1.5.2+`): typed `Signal`s with early buffering, tools that park (`{ sleep }` / `{ wait }`) holding no worker, `beforeTool` gates that sleep, `SubmissionSettled` signal, `wake() -> { active, at }`. | Natural fit on BEAM: parked tasks/tools hold **no effect worker process**, persist their checkpoint + signal keys, and wake via `Session.Server.signal/4` or `WakeScheduler`. | **Updated in architecture.** Incorporate signals, parked tools, staged hooks/gates, and `wake()` handoff. |
-| **Hooks & Extensions** | Extensions bundle `sections`, `tools`, `wraps`, `hooks`, `tasks`. Host composes hooks in 4 stages: `transform -> check -> claim -> observe`. Conversation tool filtering never disables hooks/wraps. | Behaviour seams (`Provider`, `Tool`, `ExecutionEnv`) + staged pipeline (`transform -> check -> claim -> observe`) where security/check/observe hooks cannot be bypassed by conversation tool selection. | **Updated in architecture.** Adopt the 4-stage hook model and non-bypassable check/observe invariant. |
-| **Execution Environment** | Pluggable `ExecutionEnv` (`openBinaryReader` with `scanLines`, `openDirReader`, `listFiles`, `watch`, `exec` with `argv`/shell + source-side output windowing & `skipped` count). | Pluggable `H.ExecutionEnv` behaviour (local, sandbox/container, remote SSH/RPC) with source-side output windowing and OS process-group cleanup. | **Updated in architecture.** Specify source-side output windowing and argv/shell contracts. |
-| **Client Observation & Multiplayer** | Killed `watchEvents()`. Clients watch windowed `ConversationView` (`min: 50, max: 100` entries + `before` cursor + `live` docs) with delta ops fanned out once to all viewers; `Watch` (read-only) vs `Join` (read-write) sharing. | HTTP/JSON commands + SSE/WebSocket state-view observation. BEAM reference-counted binaries (`ProcBin`) broadcast one encoded delta frame to N subscribers with zero-copy memory sharing. | **Updated in architecture & protocol.** Adopt windowed `ConversationView` + delta fan-out + `Watch` vs `Join` sharing rules. |
+| **Waiting on the Outside World** | Suspendable work (`v1.5.2+`): typed `Signal`s with early buffering, tools that park (`{ sleep }` / `{ wait }`), and wake handoff. | H persists sleeping generation retries, `wait_signal` deadlines and `subagent` waits without retaining a worker; no general typed-signal registry or daemon `WakeScheduler` is implemented. | **Partial alignment.** Expand only around a concrete use case. |
+| **Hooks & Extensions** | Extensions bundle `sections`, `tools`, `wraps`, `hooks`, `tasks`; Pi specifies `transform -> check -> claim -> observe`. | H startup-loads owner-trusted `.beam` artifacts and supports advisory post-commit observers, harness profiles and execution-environment callbacks, not Pi's four-stage general hook pipeline. | **Different extension contracts.** Keep security decisions at explicit H boundaries; live plugin reload remains proposed. |
+| **Execution Environment** | Pluggable `ExecutionEnv` (`openBinaryReader` with `scanLines`, `openDirReader`, `listFiles`, `watch`, `exec` with `argv`/shell + source-side output windowing). | `H.ExecutionEnv.Host` runs locally; `H.ExecutionEnv.Remote` supports in-VM, connected Erlang nodes and authenticated HTTP/Unix-socket remote-agent RPC with stale-attempt fencing and process-group reaping. | **Different transport and trust scopes.** Remote RPC is not itself a sandbox or internet-facing SSH/mTLS transport. |
+| **Client Observation & Multiplayer** | Killed `watchEvents()`. Clients watch windowed `ConversationView` (`min: 50, max: 100` entries + `before` cursor + `live` docs) with delta ops fanned out once to all viewers; `Watch` (read-only) vs `Join` (read-write) sharing. | H has HTTP/JSON commands, SSE conversation updates, and Phoenix LiveView workbench; Pi's windowed `ConversationView` delta protocol and public `Watch` / `Join` shares are not H features. | **Potential future comparison**, not an implemented zero-copy fan-out claim. |
 
 ---
 
@@ -100,7 +122,7 @@ In his talks and design notes, Mario candidly highlights four pain points he had
 
 1. **Per-Session Worker Memory Overhead (`apps/p3/docs/efficiency.md`):**
    - In Node.js (`p2`/`p3`), isolating sessions into worker processes costs **170–290 MiB RSS per live session worker** (V8 isolate heap, duplicated code space, source maps). On a phone or a team server with 100 active sessions, V8 worker processes exhaust RAM.
-   - **On BEAM:** All sessions share a single OS process, a single loaded BEAM code server, and preemptive per-process reduction scheduling. An active `Session.Server` + supervisor costs a few kilobytes beyond its working-set data; an idle session can `:hibernate` (shrinking its heap to minimal state) or unload to SQLite/Postgres while `WakeScheduler` holds only its `{session_id, next_wake_at}` timer in ETS.
+   - **On BEAM:** Sessions share a VM and preemptive process scheduling. Current H unloads eligible file-backed sessions after five quiet minutes and wakes them on demand; it does not depend on an implemented `WakeScheduler` or SQLite/Postgres backend. No fixed per-session memory figure is claimed here.
 
 2. **Immutable State & Delta Generation Without JS Proxy Hacks (`0xSero` `29:31`–`31:15`, Vienna Talk `25:10`–`25:45`):**
    - Because JavaScript objects are mutable by default, `pi-durable` wraps document state in recursive ES6 `Proxy` traps (`Chord` draft tracking) to intercept mutations (`doc.items.push(x)`) and synthesize delta operations + structural copies—which Mario calls *"a hack, a slow hack, to be exact"* that required repeated optimization (e.g. `#9265` 100 MB string-append retention bug, `091bcc099` O(N²) array append walks).
@@ -108,17 +130,17 @@ In his talks and design notes, Mario candidly highlights four pain points he had
 
 3. **Zero-Copy Multiplayer Fan-Out (Vienna Talk `23:11`–`23:55`, `sharing.md`):**
    - When 50–250 clients watch a live session, encoding updates per client is a bottleneck.
-   - **On BEAM:** Any serialized JSON/delta frame larger than 64 bytes is allocated once as a reference-counted binary (`ProcBin`) on the global shared binary heap. Broadcasting `{:commit_frame, rev, bin}` via `Registry` to 250 SSE/WebSocket connection processes sends only a 24-byte pointer per process—true zero-copy fan-out.
+   - **On BEAM (potential):** Shared reference-counted binaries can reduce cross-process message copying, but actual SSE/LiveView encoding and fan-out require measurement. This does not imply H implements a Pi Durable `ConversationView` delta protocol.
 
 4. **Supervision vs Cloudflare DO 15-Minute Eviction (Vienna Talk `02:08`–`02:45`, `29:15`–`30:05`):**
    - In Cloudflare Durable Objects, the platform forcibly kills the V8 isolate after 15 minutes of execution, requiring alarm chaining to keep long runs alive.
-   - **On BEAM:** Long-running coordinators and effect workers run natively for arbitrary durations under OTP supervision without artificial 15-minute eviction, while still using the exact same checkpoint + `wake()` alarm handoff architecture so that VM restarts, deploys, or idle session unloading are 100% seamless.
+   - **On BEAM:** OTP supervision avoids Cloudflare's 15-minute isolate limit, but does not persist work. H's file-backed intent/outcome commits, explicit replay policy and recovery tests—not supervision alone—determine what survives a VM restart; ambiguous external effects remain interrupted.
 
 ---
 
-### 2.3 Concrete Refinements Incorporated into `diy-harness` Docs
+### 2.3 Historical Design Refinements Proposed for H (`:harness`) Docs
 
-Based on this research, we refine `docs/architecture.md`, `docs/protocol.md`, `docs/roadmap.md`, and `docs/references.md` in the following ways:
+The following numbered items record the initial architectural recommendations when this comparison was written. They are **not a list of implemented H features**; current status is in [`docs/architecture.md`](../docs/architecture.md), [`docs/extensions.md`](../docs/extensions.md), and [`docs/roadmap.md`](../docs/roadmap.md):
 
 1. **First-Class Versioned Documents (`docs/architecture.md` §3, §4):**
    - Replace the earlier dismissal of documents with a small, explicit **Versioned Document** model (`kind`, `version`, `scope: :session | :conversation | :task`, `history: :latest | :rewindable`, `fork: :as_of | :current | :initial`, `checkpoint_when`, `migrate/2`).
