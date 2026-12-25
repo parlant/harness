@@ -187,6 +187,25 @@ defmodule HWeb.BackendHTTPTest do
   defp restore_env(key, nil), do: Application.delete_env(:harness_web, key)
   defp restore_env(key, val), do: Application.put_env(:harness_web, key, val)
 
+  test "attach-only development client probes, reads and disconnects without stopping daemon",
+       ctx do
+    {:ok, config} = HWeb.DevServer.parse(["--attach", "--data-dir", ctx.data_dir])
+    assert :ok = HWeb.DevServer.probe(config)
+
+    opts = Keyword.merge(HWeb.DevServer.backend_options(config), ctx.uds_opts)
+    assert {:ok, _} = HTTP.list_sessions(%{}, opts)
+    assert {:ok, {:snapshot, _, _}} = HTTP.subscribe_sessions(self(), opts)
+    assert :ok = HTTP.unsubscribe_sessions(opts)
+    # The remote services still respond after the client subscription is gone.
+    assert :ok = HWeb.DevServer.probe(config)
+    assert {:ok, _} = HTTP.list_sessions(%{}, opts)
+
+    File.write!(Path.join(ctx.data_dir, "auth.token"), "wrong-credential-sentinel")
+    assert {:error, message} = HWeb.DevServer.probe(config)
+    assert message =~ "authentication failed"
+    refute message =~ "wrong-credential-sentinel"
+  end
+
   test "stock catalog normalizes HTTP to InVM and preserves failures", ctx do
     model = %{
       id: "openrouter:fixture/model",

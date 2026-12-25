@@ -1,5 +1,71 @@
 # Working on the web UI
 
+## Attach to a running H.app (recommended)
+
+Leave H.app running. From `clients/web`, start a **separate web-only development
+process** against its existing connection directory:
+
+```sh
+mix hweb.dev --attach --data-dir ~/.local/share/h --port 4001
+```
+
+Open <http://127.0.0.1:4001/inbox> and sign in with that daemon's owner token.
+Use the actual H.app data directory if you configured a different one; omitting
+`--data-dir` uses `H_DATA_DIR`, then `~/.local/share/h`. The task requires
+`MIX_ENV=dev`, checks the existing `auth.token` and `api.sock`, and fails if it
+cannot authenticate to the daemon. It never starts a daemon, acquires its store
+lock, or repairs/creates a data directory. An ambient `H_DAEMON_URL` cannot
+redirect this command to another daemon.
+
+The task loads runtime configuration **without starting applications**, disables
+embedded-daemon startup, then starts the HTTP-backed web client. Ctrl-C stops
+only this development process; H.app, its bundled UI, and running work remain
+independent. Changes made through this UI act on **real sessions** in the attached
+daemon, not a sandbox. Engine edits in the checkout do not update that daemon;
+restart the dev process for config/dependency changes, and use the normal release
+workflow for engine updates.
+
+Development uses a separate encrypted session cookie from the bundled UI (ports
+do not isolate cookies), with a new signing secret per attached server start.
+You may need to sign in again after restarting it. The daemon's browser token is
+held inside that web session, not forwarded as a separate browser cookie.
+Multiple development servers on the same host still need separate browser
+profiles to avoid colliding with each other.
+
+### Test from an iPhone on a trusted private network
+
+Bind explicitly to the Mac's private IP address, for example:
+
+```sh
+mix hweb.dev --attach --data-dir ~/.local/share/h --port 4001 --bind 192.168.1.25
+```
+
+Open `http://192.168.1.25:4001/inbox` on the phone. Use your actual IP. Only that
+advertised host/port and socket origin are accepted; wildcard binds are rejected.
+Authentication remains required, but **development debug and reload facilities
+are exposed on that address** and HTTP is unencrypted: login tokens and session
+cookies can be intercepted and reused by someone on the network. Use only a trusted private
+network, never a public proxy or port-forward. This does not change H.app's
+listener configuration.
+
+### CSS build loop
+
+Phoenix watches built files, not Tailwind source. After installing asset
+dependencies, use a second terminal from `clients/web`:
+
+```sh
+# Build once after CSS changes
+node assets/build.mjs --css-only
+
+# Or watch CSS source continuously
+assets/node_modules/.bin/tailwindcss -i assets/css/app.css -o priv/static/app.css --watch
+```
+
+Phoenix swaps CSS in place; JavaScript/HEEx/web Elixir changes refresh the page.
+Unsent attachments may be lost on a full page refresh. No new H.app build is needed.
+
+## Independent embedded development server
+
 From `clients/web`, run `mix deps.get && mix phx.server` in **dev**. Sign in at
 <http://127.0.0.1:4000> with the owner token for your `H_DATA_DIR`. Upgrading
 from the non-reloading endpoint requires **one server restart**; finish or stop

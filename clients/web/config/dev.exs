@@ -1,5 +1,9 @@
 import Config
 
+# Ports do not isolate browser cookies. Keep checkout UI logins separate from
+# the bundled release; the daemon owner cookie stays inside this session.
+config :harness_web, :session_cookie_key, "_harness_web_dev_key"
+
 config :harness_web, HWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}, port: 4000],
   debug_errors: true,

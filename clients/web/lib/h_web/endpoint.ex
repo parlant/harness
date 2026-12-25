@@ -10,7 +10,7 @@ defmodule HWeb.Endpoint do
 
   @session_options [
     store: :cookie,
-    key: "_harness_web_key",
+    key: Application.compile_env(:harness_web, :session_cookie_key, "_harness_web_key"),
     signing_salt: "hweb_sess_sign_8a1d",
     encryption_salt: "hweb_sess_enc_4c7e",
     http_only: true,
@@ -24,6 +24,8 @@ defmodule HWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
   )
+
+  plug(:check_dev_attach_authority)
 
   plug(Plug.Static,
     at: "/assets",
@@ -68,6 +70,24 @@ defmodule HWeb.Endpoint do
   plug(Plug.Head)
   plug(Plug.Session, @session_options)
   plug(HWeb.Router)
+
+  # The attach-only server accepts its advertised address, not arbitrary Host
+  # headers. Origin checks alone protect sockets, not ordinary HTTP requests.
+  defp check_dev_attach_authority(conn, _opts) do
+    case config(:dev_attach_authority) do
+      nil ->
+        conn
+
+      {host, port} ->
+        request_host = conn.host |> String.trim_leading("[") |> String.trim_trailing("]")
+
+        if request_host == host and conn.port == port do
+          conn
+        else
+          conn |> Plug.Conn.send_resp(421, "invalid host header") |> Plug.Conn.halt()
+        end
+    end
+  end
 
   defp security_headers(conn, _opts) do
     nonce = Base.encode64(:crypto.strong_rand_bytes(18))
