@@ -1,4 +1,6 @@
-current_version: "0.8.0"
+# Native publication and Hex publication are independent.
+# Embedding examples stay at verified hiness 0.9.0 until the owner publishes 0.10.0.
+current_version: "0.10.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -10,6 +12,24 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-10-0-web-checkpoints
+    date: "2026-12-25"
+    tag: "Release v0.10.0"
+    title: "H v0.10.0 shows compaction checkpoints and steadies the web transcript"
+    summary: "Expand and copy compaction summaries in hiweb, keep tool activity open as output commits, and read shorter token counts in Session details. Image reads retain their MIME type during cross-provider replay. Develop the web UI against a running daemon with mix hiweb.dev --attach."
+    links:
+      - label: Download H v0.10.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.10.0"
+  - id: v0-9-0-history-replay
+    date: "2026-12-25"
+    tag: "Release v0.9.0"
+    title: "H v0.9.0 fixes Gemini history replay and compacted session forks"
+    summary: "Restore saved Gemini tool-call thought signatures when the recorded model and call match. New-session forks translate compaction boundaries to the copied entry IDs; existing forks keep their stored history."
+    links:
+      - label: Download H v0.9.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.9.0"
+      - label: View hiness 0.9.0 on Hex
+        url: "https://hex.pm/packages/hiness/0.9.0"
   - id: v0-8-0-https-mcp
     date: "2026-12-23"
     tag: "Release v0.8.0"
@@ -117,10 +137,75 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.10.0"
+    tag: "v0.10.0"
+    date: "2026-12-25"
+    status: "Current release"
+    title: "Web compaction checkpoints, stable activity, and attach-only development"
+    summary: "H v0.10.0 makes compaction summaries visible in hiweb, stabilizes streaming tool activity and pane scrolling, abbreviates sidebar token counts, and preserves image MIME types during history replay. The attach-only development task builds and watches web assets against an existing daemon. Boundary handling now shares H.Schema casting and JSON projection."
+    artifacts:
+      - name: "H-v0.10.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.10.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.10.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.10.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.10.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.10.0.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Expand a Compacted checkpoint in the web transcript to read or copy its summary. Compaction checkpoints separate tool activity groups."
+      - "Keep an expanded tool group open when live activity becomes committed history. Reading a tool group or compaction summary pauses transcript following; Latest returns to the end."
+      - "Scroll within workbench panes and the composer using CSS viewport sizing. Read large token counts with k and m in Session details."
+      - "Preserve the MIME type of images returned by read when projecting history for another provider. Explicit media_type takes precedence over recorded mime_type; request-encoding tests cover Gemini-to-Codex replay."
+      - "Run mix hiweb.dev --attach against an existing daemon, with an initial asset build and owned watchers. The development UI acts on that daemon's real sessions and stops independently."
+      - "Load configured trusted prebuilt extension UI in attach mode without starting extension workers or a second daemon. Use --no-extensions to bypass package loading."
+      - "Centralize declarative casting, field projection, and pure-data JSON serialization in H.Schema; use explicit runtime structs and redact wrapped credentials during inspection. Direct integrations with internal helpers may need normalized inputs and named mode atoms. No on-disk format migration is introduced."
+
+  - version: "0.9.0"
+    tag: "v0.9.0"
+    date: "2026-12-25"
+    status: "Previous release"
+    title: "Gemini tool-call signatures and compacted session forks"
+    summary: "H v0.9.0 restores matching saved Gemini tool-call thought signatures during replay and remaps compaction boundaries when forking into a new session. It also reorganizes source modules and documents coding style rules."
+    artifacts:
+      - name: "H-v0.9.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.9.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.9.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.9.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.9.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.9.0.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Restore a saved Gemini thought signature only when the model, original call ID, name, and decoded arguments match the committed tool call. Mismatches and sanitized arguments use the existing encoder."
+      - "Treat signature restoration as a history-replay fix. Live-provider recovery from a MALFORMED_RESPONSE has not been established."
+      - "Remap compaction kept_from_id references to copied entry IDs in new-session forks. The source branch stays unchanged; previously created forks are not migrated."
+      - "Split multi-module Elixir files and refactor control flow, pipes, and list builders under the documented style guides."
+
   - version: "0.8.0"
     tag: "v0.8.0"
     date: "2026-12-23"
-    status: "Current release"
+    status: "Earlier release"
     title: "HTTPS MCP API client for the shell"
     summary: "H v0.8.0 adds hi-mcp and hi mcp for explicit HTTPS MCP endpoints through the existing bash tool. Exact-folder configuration overrides dotfiles defaults; credentials are named environment variables. Only JSON-returning endpoints are supported. Calls are unsafe shell effects without native per-MCP approvals or tool registration."
     artifacts:
@@ -151,7 +236,7 @@ entries:
   - version: "0.7.2"
     tag: "v0.7.2"
     date: "2026-12-22"
-    status: "Previous release"
+    status: "Earlier release"
     title: "Queued compaction, clearer web code, and H.app update notes"
     summary: "H v0.7.2 queues manual compaction behind active work, fixes web transcript code styling and copy controls, adds provider/tool/harness extension examples, validates configured network bind addresses before an upgrade, and updates Plug to 1.21.0. H.app displays the version changelog in its signed Sparkle update dialog."
     artifacts:

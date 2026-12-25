@@ -57,7 +57,7 @@ sections:
         heading: Install with the h_setup Mix archive
         platform: Erlang :crypto verification
         command: |
-          mix archive.install https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/h_setup.ez
+          mix archive.install https://gitlab.com/parlant-co/harness/-/releases/v0.10.0/downloads/h_setup.ez
           mix h.setup --service
           hi daemon status
         body: The Mix task verifies the same Ed25519 signature and SHA-256 checksum in Erlang :crypto, installs the self-contained runtime bundle under ~/.local/opt/harness/current so H runs independently of your project's Elixir version, and links hi onto PATH.
@@ -68,15 +68,15 @@ sections:
         label: macOS app
         meta: hiness.app · Apple Silicon
         heading: Install H.app from the disk image
-        platform: H-v0.8.0-darwin-arm64.dmg
-        body: Visit hiness.app or download H-v0.8.0-darwin-arm64.dmg from GitHub Releases or GitLab Releases, drag H.app to /Applications, and open it. H.app starts the bundled daemon on ~/.local/share/h, opens hiweb at http://127.0.0.1:4200/inbox, and adds the H menu-bar item to copy your sign-in token, link hi onto PATH, or drain and restart the daemon.
+        platform: H-v0.10.0-darwin-arm64.dmg
+        body: Visit hiness.app or download H-v0.10.0-darwin-arm64.dmg from GitHub Releases or GitLab Releases, drag H.app to /Applications, and open it. H.app starts the bundled daemon on ~/.local/share/h, opens hiweb at http://127.0.0.1:4200/inbox, and adds the H menu-bar item to copy your sign-in token, link hi onto PATH, or drain and restart the daemon.
         links:
           - label: Explore hiness.app for macOS
             url: https://hiness.app
           - label: Download from GitHub Releases
-            url: https://github.com/parlant/harness/releases
+            url: https://github.com/parlant/harness/releases/tag/v0.10.0
           - label: Download from GitLab Releases
-            url: https://gitlab.com/parlant-co/harness/-/releases/permalink/latest
+            url: https://gitlab.com/parlant-co/harness/-/releases/v0.10.0
       - id: source
         label: From source
         meta: Elixir 1.20 / OTP 29 + Rust

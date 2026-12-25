@@ -23,11 +23,11 @@ curl -fsSL https://hiness.dev/install.sh | sh -s -- --service
 - **Install with the Mix archive**: when Elixir and Mix are installed on your machine, install `h_setup.ez` from the signed release and run `mix h.setup`:
 
 ```sh
-mix archive.install https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads/h_setup.ez
+mix archive.install https://gitlab.com/parlant-co/harness/-/releases/v0.10.0/downloads/h_setup.ez
 mix h.setup --service
 ```
 
-- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/permalink/latest), drag `H.app` to `/Applications`, and launch it. `H.app` starts its embedded daemon on `~/.local/share/h`, opens `http://127.0.0.1:4200/inbox`, and provides menu-bar commands to copy the owner sign-in token, link `hi` into a writable directory on `PATH`, or drain and restart the daemon.
+- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/v0.10.0), drag `H.app` to `/Applications`, and launch it. `H.app` starts its embedded daemon on `~/.local/share/h`, opens `http://127.0.0.1:4200/inbox`, and provides menu-bar commands to copy the owner sign-in token, link `hi` into a writable directory on `PATH`, or drain and restart the daemon.
 
 To verify a release archive manually before extracting, check `SHA256SUMS.sig` against [`packaging/keys/release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers):
 
