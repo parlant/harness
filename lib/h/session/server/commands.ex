@@ -719,34 +719,91 @@ defmodule H.Session.Server.Commands do
     else
       now = System.system_time(:millisecond)
 
-      {entries, state} =
-        Enum.map_reduce(raw_entries, state, fn raw, acc_st ->
-          {:ok, entry_id, store} = Storage.mint_id(acc_st.store)
-          acc_st = %{acc_st | store: store}
-          kind = Map.get(raw, :kind) || Map.get(raw, "kind")
-          data = Map.get(raw, :data) || Map.get(raw, "data") || %{}
-          created_at = Map.get(raw, :created_at) || Map.get(raw, "created_at") || now
-
-          entry = State.build_entry(entry_id, cid, kind, data, created_at)
-          acc_st = State.record_entry(acc_st, cid, entry_id)
-          {entry, acc_st}
+      # Seeded branches receive fresh IDs. Resolve every source ID before
+      # building entries so a compaction marker can point at its copied boundary
+      # even when that boundary precedes the marker in the source transcript.
+      {ids, state} =
+        Enum.map_reduce(raw_entries, state, fn _raw, acc_st ->
+          {:ok, id, store} = Storage.mint_id(acc_st.store)
+          {id, %{acc_st | store: store}}
         end)
 
-      writes = Enum.map(entries, &{:append_entry, &1})
+      source_ids =
+        raw_entries
+        |> Enum.zip(ids)
+        |> Enum.reduce(%{}, fn {raw, id}, acc ->
+          case Map.get(raw, :id) || Map.get(raw, "id") do
+            source_id when is_integer(source_id) -> Map.put(acc, source_id, id)
+            _ -> acc
+          end
+        end)
 
-      staged = %{
-        raw_item: {:seed_entries, from, cid, raw_entries},
-        writes: writes,
-        conv_events: %{cid => %{entries: entries, doc_ops: %{}}},
-        submissions: [],
-        effects: [],
-        reply_from: from,
-        receipt: %{seeded: length(entries)}
-      }
+      with {:ok, entries} <- build_seed_entries(raw_entries, ids, source_ids, cid, now) do
+        state = Enum.reduce(ids, state, &State.record_entry(&2, cid, &1))
+        writes = Enum.map(entries, &{:append_entry, &1})
 
-      {:batch, staged, state}
+        staged = %{
+          raw_item: {:seed_entries, from, cid, raw_entries},
+          writes: writes,
+          conv_events: %{cid => %{entries: entries, doc_ops: %{}}},
+          submissions: [],
+          effects: [],
+          reply_from: from,
+          receipt: %{seeded: length(entries)}
+        }
+
+        {:batch, staged, state}
+      else
+        {:error, reason} -> {:immediate, from, {:error, reason}, [], state}
+      end
     end
   end
+
+  defp build_seed_entries(raw_entries, ids, source_ids, cid, now) do
+    raw_entries
+    |> Enum.zip(ids)
+    |> Enum.reduce_while({:ok, []}, fn {raw, id}, {:ok, acc} ->
+      kind = Map.get(raw, :kind) || Map.get(raw, "kind")
+      data = Map.get(raw, :data) || Map.get(raw, "data") || %{}
+      created_at = Map.get(raw, :created_at) || Map.get(raw, "created_at") || now
+
+      case remap_seed_compaction(kind, data, source_ids) do
+        {:ok, data} -> {:cont, {:ok, [State.build_entry(id, cid, kind, data, created_at) | acc]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      error -> error
+    end
+  end
+
+  defp remap_seed_compaction("compaction", data, source_ids) when is_map(data) do
+    boundary = Map.get(data, "kept_from_id") || Map.get(data, :kept_from_id)
+
+    case boundary do
+      nil ->
+        {:ok, data}
+
+      id when is_integer(id) and map_size(source_ids) == 0 ->
+        # Directly seeded entries have no source IDs to translate.
+        {:ok, data}
+
+      id when is_integer(id) ->
+        case Map.fetch(source_ids, id) do
+          {:ok, new_id} ->
+            {:ok, data |> Map.delete(:kept_from_id) |> Map.put("kept_from_id", new_id)}
+
+          :error ->
+            {:error, {:bad_request, "compaction boundary not in seeded entries"}}
+        end
+
+      _ ->
+        {:error, {:bad_request, "invalid compaction boundary"}}
+    end
+  end
+
+  defp remap_seed_compaction(_kind, data, _source_ids), do: {:ok, data}
 
   defp abort_conversation_tasks(cid, reason, state, now) do
     active_for = fn kind ->

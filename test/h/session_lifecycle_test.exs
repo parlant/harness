@@ -1,7 +1,7 @@
 defmodule H.SessionLifecycleTest do
   use ExUnit.Case, async: true
 
-  alias H.{Auth, Catalog, Daemon, StoreLock, WorkspaceLease}
+  alias H.{Auth, Catalog, Context, Daemon, StoreLock, WorkspaceLease}
   alias H.HTTP.Router
   alias H.Provider.Fake
   alias H.Session.{Server, Supervisor}
@@ -1036,6 +1036,89 @@ defmodule H.SessionLifecycleTest do
 
         length(items) == 4
       end)
+    end
+
+    test "new-session fork remaps compaction boundary and preserves projected context" do
+      ctx =
+        start_daemon_stack(
+          script: [
+            {:reply, [],
+             %{content: [%{type: "text", text: "Earlier answer"}], finish_reason: "stop"}}
+          ]
+        )
+
+      {:ok, _} =
+        Daemon.create_session(
+          %{"session_id" => "compact-source", "cwd" => ctx.cwd_a},
+          ctx.daemon_opts
+        )
+
+      {:ok, _} =
+        Daemon.execute_command(
+          "compact-source",
+          cmd("compact-first", "submit", "1", %{"type" => "input", "content" => "Earlier turn"}),
+          ctx.daemon_opts
+        )
+
+      wait_until(fn ->
+        {:ok, detail} = Daemon.get_session_detail("compact-source", ctx.daemon_opts)
+        detail.session.attention == "idle"
+      end)
+
+      [{server, _}] = Registry.lookup(ctx.registry, {:session, "compact-source"})
+
+      {:ok, _} =
+        Server.seed_entries(server, [
+          %{kind: "user", data: %{"text" => "Summarized turn"}},
+          %{kind: "user", data: %{"text" => "Keep this turn"}}
+        ])
+
+      {:ok, %{items: before_marker}} =
+        Daemon.scan_entries("compact-source", "1", %{"order" => "asc"}, ctx.daemon_opts)
+
+      kept_id = before_marker |> List.last() |> Map.fetch!(:id) |> String.to_integer()
+
+      {:ok, _} =
+        Server.seed_entries(server, [
+          %{
+            kind: "compaction",
+            data: %{"summary" => "Summary of earlier turns", "kept_from_id" => kept_id}
+          },
+          %{kind: "assistant", data: %{"text" => "After compaction"}}
+        ])
+
+      {:ok, %{items: source_items}} =
+        Daemon.scan_entries("compact-source", "1", %{"order" => "asc"}, ctx.daemon_opts)
+
+      {:ok, %{session: forked}} =
+        Daemon.fork_session(
+          "compact-source",
+          %{"cwd" => ctx.cwd_b, "at_entry_id" => List.last(source_items).id},
+          ctx.daemon_opts
+        )
+
+      {:ok, %{items: copied_items}} =
+        Daemon.scan_entries(forked.session_id, "1", %{"order" => "asc"}, ctx.daemon_opts)
+
+      copied_kept = Enum.at(copied_items, -3)
+      copied_marker = Enum.at(copied_items, -2)
+      assert copied_marker.data["kept_from_id"] == String.to_integer(copied_kept.id)
+      refute copied_marker.data["kept_from_id"] == kept_id
+
+      agent = %{model: "fake:chat"}
+
+      numeric_ids = fn items ->
+        Enum.map(items, &Map.update!(&1, :id, fn id -> String.to_integer(id) end))
+      end
+
+      assert Context.build_request(numeric_ids.(copied_items), agent).messages ==
+               Context.build_request(numeric_ids.(source_items), agent).messages
+
+      assert Enum.map(
+               Context.build_request(numeric_ids.(copied_items), agent).messages,
+               & &1.role
+             ) ==
+               ["user", "user", "assistant"]
     end
 
     test "fork_session with at_entry_id copies only prefix up through at_entry_id" do
