@@ -1252,6 +1252,41 @@ defmodule HWeb.SessionLiveTest do
     refute has_element?(view, "#load-earlier-btn")
   end
 
+  test "compaction markers show full checkpoints and fork through the selected checkpoint", ctx do
+    {:ok, %{session: %{session_id: sid}}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+
+    server = {:via, Registry, {ctx.daemon_opts[:registry], {:session, sid}}}
+    summary = "Checkpoint **context** retained for the next turn."
+
+    assert {:ok, %{seeded: 2}} =
+             H.Session.Server.seed_entries(server, [
+               %{kind: "user", data: %{"content" => "Earlier prompt"}},
+               %{kind: "compaction", data: %{"summary" => summary, "kept_from_id" => 1}}
+             ])
+
+    {:ok, %{items: seeded}} = Daemon.scan_entries(sid, "1", %{}, ctx.daemon_opts)
+    checkpoint = Enum.find(seeded, &(&1.kind == "compaction"))
+    details = "#entry-#{checkpoint.id}-details"
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, "/sessions/#{sid}/conversations/1")
+    assert has_element?(view, details <> " > summary", "Compacted")
+    refute has_element?(view, details <> "[open]")
+    assert has_element?(view, details <> " .compaction-body strong", "context")
+    refute has_element?(view, "#live-activity")
+
+    view |> element(details <> " .fork-btn") |> render_click()
+    patch_path = assert_patch(view)
+    fork_cid = patch_path |> String.split("/") |> List.last()
+    assert fork_cid != "1"
+    assert {:ok, %{items: items}} = Daemon.scan_entries(sid, fork_cid, %{}, ctx.daemon_opts)
+    assert Enum.any?(items, &(&1.kind == "compaction" and &1.data["summary"] == summary))
+    assert has_element?(view, details <> " > summary", "Compacted")
+
+    {:ok, reopened, _} = live(conn, patch_path)
+    assert has_element?(reopened, details <> " .compaction-body strong", "context")
+  end
+
   test "stock SessionLive does not render #session-metrics-chart without the turn_metrics extension",
        ctx do
     {:ok, %{session: session}} =

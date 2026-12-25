@@ -19,7 +19,8 @@ defmodule HWeb.Transcript do
     subagent_rows: %{},
     turn_metrics: [],
     last_entry_at: nil,
-    has_visible_message?: false
+    has_visible_message?: false,
+    has_boundary?: false
   ]
 
   @type turn_metric :: %{
@@ -39,7 +40,8 @@ defmodule HWeb.Transcript do
           subagent_rows: map(),
           turn_metrics: [turn_metric()],
           last_entry_at: integer() | nil,
-          has_visible_message?: boolean()
+          has_visible_message?: boolean(),
+          has_boundary?: boolean()
         }
 
   @doc "Creates a new empty `HWeb.Transcript`."
@@ -62,7 +64,8 @@ defmodule HWeb.Transcript do
           tail_activity: tail,
           turn_metrics: metrics,
           last_entry_at: last_at,
-          has_visible_message?: Enum.any?(next.entries, &ConversationComponents.message?/1)
+          has_visible_message?: Enum.any?(next.entries, &ConversationComponents.message?/1),
+          has_boundary?: Enum.any?(rows, &ordinary_row?/1)
         }
 
         {rows, wrapper} = with_subagent_rows(wrapper, rows, nil, :append)
@@ -89,7 +92,7 @@ defmodule HWeb.Transcript do
             same_group?(wrapper.head_activity, wrapper.tail_activity) ->
               head
 
-            is_nil(wrapper.head_activity) and not Enum.any?(rows, &ordinary_row?/1) ->
+            not wrapper.has_boundary? and not Enum.any?(rows, &ordinary_row?/1) ->
               head
 
             true ->
@@ -106,6 +109,7 @@ defmodule HWeb.Transcript do
             tail_activity: tail,
             turn_metrics: merge_turn_metrics(wrapper.turn_metrics, new_metrics, :append),
             last_entry_at: last_at || wrapper.last_entry_at,
+            has_boundary?: wrapper.has_boundary? or Enum.any?(rows, &ordinary_row?/1),
             has_visible_message?:
               wrapper.has_visible_message? or
                 Enum.any?(appended, &ConversationComponents.message?/1)
@@ -187,6 +191,7 @@ defmodule HWeb.Transcript do
         head_activity: head,
         tail_activity: tail,
         turn_metrics: merge_turn_metrics(wrapper.turn_metrics, older_metrics, :prepend),
+        has_boundary?: wrapper.has_boundary? or Enum.any?(rows, &ordinary_row?/1),
         has_visible_message?:
           wrapper.has_visible_message? or
             Enum.any?(next.entries, &ConversationComponents.message?/1)
@@ -209,7 +214,7 @@ defmodule HWeb.Transcript do
           SubagentCards.result?(entry) ->
             {[{:subagent_result, entry} | rows], pending, head}
 
-          ConversationComponents.message?(entry) ->
+          ConversationComponents.message?(entry) or entry["kind"] == "compaction" ->
             head = if Enum.any?(rows, &ordinary_row?/1), do: head, else: pending
             rows = if pending, do: [activity_row(pending) | rows], else: rows
             {Enum.reverse(marks, [entry | rows]), Activity.after_message(entry), head}

@@ -67,6 +67,44 @@ defmodule HWeb.ConversationComponents do
     """
   end
 
+  attr(:id, :string, required: true)
+  attr(:entry, :map, required: true)
+  attr(:session_id, :string, default: nil)
+  attr(:review_link, :any, default: nil)
+  attr(:can_fork?, :boolean, default: false)
+
+  def compaction_marker(assigns) do
+    data = assigns.entry["data"] || %{}
+    summary = data["summary"] || data["text"]
+    assigns = assign(assigns, :summary, if(is_binary(summary), do: summary, else: ""))
+
+    ~H"""
+    <article id={@id} class="entry-compaction">
+      <details id={@id <> "-details"} phx-mounted={JS.ignore_attributes("open")}>
+        <summary class="activity-caption">
+          <.icon name={:chevron_right} class="activity-chevron toolbar-icon" />
+          <span>Compacted</span>
+        </summary>
+        <div class="compaction-body entry-body">
+          <.assistant_text
+            :if={@summary != ""}
+            text={@summary}
+            session_id={@session_id}
+            review_link={@review_link}
+          />
+          <p :if={@summary == ""} class="muted">No compaction summary available.</p>
+        </div>
+        <.entry_toolbar
+          entry_id={@entry["id"]}
+          copy_text={if(@summary != "", do: @summary)}
+          copy_label="Copy compaction summary"
+          can_fork?={@can_fork?}
+        />
+      </details>
+    </article>
+    """
+  end
+
   attr(:entry_id, :any, required: true)
   attr(:copy_text, :string, default: nil)
   attr(:status, :atom, default: nil)
@@ -338,6 +376,11 @@ defmodule HWeb.ConversationComponents do
     approvals = pending_approvals(live)
     active_tools = active_tool_slots(live)
 
+    tool_controls =
+      for slot <- active_tools,
+          task_id = slot_task_id(slot, approvals),
+          do: %{slot: slot, task_id: task_id}
+
     waiting_signals =
       Enum.filter(active_tools, fn slot ->
         slot["name"] == "wait_signal" and slot["status"] == "waiting"
@@ -363,7 +406,7 @@ defmodule HWeb.ConversationComponents do
         retry: retry,
         wait: wait,
         approvals: approvals,
-        active_tools: active_tools,
+        tool_controls: tool_controls,
         waiting_signals: waiting_signals,
         subagent_waits: subagent_waits
       )
@@ -372,7 +415,7 @@ defmodule HWeb.ConversationComponents do
     <section
       :if={
         @streaming_text? || @activity || @inbox != [] || @failure || @retry || @wait ||
-          @approvals != [] || @active_tools != [] || @subagent_waits != []
+          @approvals != [] || @tool_controls != [] || @subagent_waits != []
       }
       id="live-region"
       class="live-region"
@@ -438,22 +481,20 @@ defmodule HWeb.ConversationComponents do
           </div>
         </article>
       </div>
-      <div :if={@active_tools != []} id="live-active-tools" class="active-tool-controls">
+      <div :if={@tool_controls != []} id="live-active-tools" class="active-tool-controls">
         <div
-          :for={slot <- @active_tools}
-          :if={slot_task_id(slot, @approvals)}
-          id={"active-tool-#{slot["id"]}"}
+          :for={control <- @tool_controls}
+          id={"active-tool-#{control.slot["id"]}"}
           class="active-tool-row"
         >
-          <% tid = slot_task_id(slot, @approvals) %>
-          <span class="mono">{slot["name"]}</span>
-          <span class="badge mono">{slot["status"]}</span>
+          <span class="mono">{control.slot["name"]}</span>
+          <span class="badge mono">{control.slot["status"]}</span>
           <button
-            id={"abort-task-#{tid}"}
+            id={"abort-task-#{control.task_id}"}
             type="button"
             class="btn btn-sm btn-ghost"
             phx-click="abort_task"
-            phx-value-task-id={tid}
+            phx-value-task-id={control.task_id}
           >
             Abort
           </button>

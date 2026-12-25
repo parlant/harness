@@ -165,6 +165,14 @@
                   child={@catalog.by_id[card.child_id]}
                   can_fork?={@session != nil && @session.status != "archived"}
                 />
+              <% entry["kind"] == "compaction" -> %>
+                <ConversationComponents.compaction_marker
+                  id={dom_id}
+                  entry={entry}
+                  session_id={@session_id}
+                  review_link={&conversation_review_path(assigns, &1)}
+                  can_fork?={@session != nil && @session.status != "archived"}
+                />
               <% true -> %>
                 <ConversationComponents.entry_card
                   id={dom_id}

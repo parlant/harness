@@ -72,13 +72,13 @@ export const FollowTranscript = {
     const sync = () => { if (follow) scroller.scrollTop = scroller.scrollHeight; updateButton(); };
     button.onclick = () => { follow = true; sync(); };
     scroller.onscroll = () => {
-      follow = atEnd() && (follow || !scroller.querySelector(".activity-line > details[open]"));
+      follow = atEnd() && (follow || !scroller.querySelector(".activity-line > details[open], .entry-compaction > details[open]"));
       updateButton();
     };
 
-    // Opening a tool group is like reading earlier output: don't follow it offscreen.
+    // Opening tools or a compaction summary pauses following while reading.
     this.onActivityClick = event => {
-      const details = event.target.closest(".activity-line > details > summary")?.parentElement;
+      const details = event.target.closest(".activity-line > details > summary, .entry-compaction > details > summary")?.parentElement;
       if (!details || details.open || event.defaultPrevented) return;
       follow = false;
       if (details.parentElement.id === "live-activity") {
@@ -96,13 +96,20 @@ export const FollowTranscript = {
         scope = nextScope;
         liveDisclosure = null;
         liveActivityKey = null;
-      } else if (liveDisclosure && scroller.contains(liveDisclosure)) {
-        liveActivityKey = liveDisclosure.parentElement.dataset.activityKey;
       } else if (liveDisclosure) {
-        if (liveDisclosure.open && liveActivityKey) {
-          const replacement = document.getElementById(`entry-activity-${liveActivityKey}-details`);
-          if (replacement && scroller.contains(replacement)) {
+        const retained = scroller.contains(liveDisclosure);
+        const nextKey = retained ? liveDisclosure.parentElement.dataset.activityKey : null;
+        const replacement = liveActivityKey &&
+          document.getElementById(`entry-activity-${liveActivityKey}-details`);
+        const moved = replacement && scroller.contains(replacement);
+        if (retained && (nextKey === liveActivityKey || !moved)) {
+          // Ephemeral calls may acquire a durable key without closing the group.
+          liveActivityKey = nextKey;
+        } else if (liveDisclosure.open && liveActivityKey) {
+          if (moved) {
             replacement.open = true;
+            // LiveView can reuse this node for the next group in the same patch.
+            if (retained) liveDisclosure.open = false;
             const row = replacement.getBoundingClientRect();
             const viewport = scroller.getBoundingClientRect();
             if (!follow && row.top >= viewport.top && row.top < viewport.bottom &&

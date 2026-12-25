@@ -1117,7 +1117,9 @@
     width: 100%;
   }
 
-  .entry-live-status {
+  .entry-toolbar.entry-live-status {
+    /* Match tool activity so status transitions keep the same bottom baseline. */
+    min-height: 32px;
     opacity: 1;
     color: var(--muted);
     font-size: 12px;
@@ -1558,7 +1560,8 @@
   }
 
   /* Activity, tool inspection, approvals, live banners */
-  .activity-line {
+  .activity-line,
+  .entry-compaction {
     min-width: 0;
     color: var(--muted);
     font-size: 12px;
@@ -1586,8 +1589,17 @@
     background: var(--surface-2);
   }
 
-  .activity-line details[open] .activity-chevron {
+  :is(.activity-line, .entry-compaction) details[open] > summary .activity-chevron {
     transform: rotate(90deg);
+  }
+
+  .compaction-body {
+    padding: 8px 12px;
+    color: var(--text);
+  }
+
+  .entry-compaction .entry-toolbar {
+    padding-inline: 12px;
   }
 
   .activity-tools {

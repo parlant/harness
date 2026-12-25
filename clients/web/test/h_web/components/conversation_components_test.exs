@@ -271,6 +271,78 @@ defmodule HWeb.ConversationComponentsTest do
     end
   end
 
+  describe "compaction_marker/1" do
+    test "starts collapsed and shows the full summary and fork action inside the disclosure" do
+      doc =
+        render_component(&ConversationComponents.compaction_marker/1,
+          id: "entry-42",
+          entry: %{
+            "id" => "42",
+            "kind" => "compaction",
+            "data" => %{"summary" => "Saved **context**"}
+          },
+          can_fork?: true
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.query(doc, "#entry-42-details > summary span") |> LazyHTML.text() ==
+               "Compacted"
+
+      assert LazyHTML.query(doc, "details[open]") |> LazyHTML.to_tree() == []
+
+      assert LazyHTML.query(doc, "details .compaction-body strong") |> LazyHTML.text() ==
+               "context"
+
+      assert LazyHTML.query(doc, "details .fork-btn") |> LazyHTML.attribute("phx-value-entry_id") ==
+               ["42"]
+
+      assert LazyHTML.query(doc, ".edit-btn") |> LazyHTML.to_tree() == []
+    end
+
+    test "handles legacy or absent summaries and respects fork eligibility" do
+      for data <- [%{"text" => "Legacy summary"}, %{}, %{"summary" => %{}}] do
+        doc =
+          render_component(&ConversationComponents.compaction_marker/1,
+            id: "entry-42",
+            entry: %{"id" => "42", "kind" => "compaction", "data" => data}
+          )
+          |> LazyHTML.from_fragment()
+
+        expected = data["text"] || "No compaction summary available."
+        assert LazyHTML.query(doc, ".compaction-body") |> LazyHTML.text() =~ expected
+        assert LazyHTML.query(doc, ".fork-btn") |> LazyHTML.to_tree() == []
+      end
+    end
+  end
+
+  test "active slots without an abort target do not add an empty layout gap" do
+    for status <- ["running", "waiting", "pending", "retrying"] do
+      doc =
+        render_component(&ConversationComponents.live_region/1,
+          live: %{"tools" => %{"call-1" => %{"name" => "bash", "status" => status}}},
+          inbox: []
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.query(doc, "#live-activity") |> LazyHTML.to_tree() != []
+      assert LazyHTML.query(doc, "#live-active-tools") |> LazyHTML.to_tree() == []
+    end
+  end
+
+  test "active slots with abort targets still render controls" do
+    doc =
+      render_component(&ConversationComponents.live_region/1,
+        live: %{
+          "tools" => %{"call-1" => %{"name" => "bash", "status" => "running", "task_id" => "t1"}}
+        },
+        inbox: []
+      )
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.query(doc, "#live-active-tools #abort-task-t1")
+           |> LazyHTML.attribute("phx-value-task-id") == ["t1"]
+  end
+
   describe "message?/1" do
     test "keeps assistant messages containing only a supported image visible" do
       for image <- @images do

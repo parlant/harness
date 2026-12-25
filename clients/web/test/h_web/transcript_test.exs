@@ -37,6 +37,92 @@ defmodule HWeb.TranscriptTest do
     end
   end
 
+  describe "compaction boundaries" do
+    test "snapshot and commit emit full checkpoints, not generic activity" do
+      checkpoint = compaction(3)
+
+      {:ok, [row], snapshot} =
+        Transcript.apply_snapshot(Transcript.new(), %{"seq" => 1, "entries" => [checkpoint]})
+
+      assert row["data"] == checkpoint["data"]
+      assert row["kind"] == "compaction"
+      assert snapshot.tail_activity == nil
+      refute snapshot.has_visible_message?
+      assert snapshot.reducer.entries == []
+
+      {:ok, [], active} =
+        Transcript.apply_commit(snapshot, %{"seq" => 2, "appended_entries" => [tool_result(4)]})
+
+      next_checkpoint = compaction(5)
+
+      assert {:ok, [%{"id" => "activity-4"}, %{"id" => "5", "kind" => "compaction"}], finished} =
+               Transcript.apply_commit(active, %{
+                 "seq" => 3,
+                 "appended_entries" => [next_checkpoint]
+               })
+
+      assert finished.tail_activity == nil
+      assert finished.reducer.entries == []
+    end
+
+    test "live activity after a checkpoint does not become the page's leading activity" do
+      {:ok, [%{"id" => "2"}], snapshot} =
+        Transcript.apply_snapshot(Transcript.new(), %{"seq" => 1, "entries" => [compaction(2)]})
+
+      {:ok, [], active} =
+        Transcript.apply_commit(snapshot, %{"seq" => 2, "appended_entries" => [tool_result(3)]})
+
+      assert active.head_activity == nil
+
+      assert {[%{"id" => "activity-1"}], paged} =
+               Transcript.prepend_older_page(active, [tool_result(1)], nil)
+
+      assert paged.head_activity.id == "1"
+      assert paged.tail_activity.id == "3"
+      assert map_size(paged.tail_activity.tools) == 1
+    end
+
+    test "paging never merges activity across a checkpoint" do
+      # Split the same transcript at every page boundary. Combining projected
+      # rows must preserve the marker and the separate activities on either side.
+      entries = [tool_result(1), compaction(2), tool_result(3), compaction(4), tool_result(5)]
+
+      for split <- 1..4 do
+        {older, newer} = Enum.split(entries, split)
+
+        {:ok, rows, snapshot} =
+          Transcript.apply_snapshot(Transcript.new(), %{
+            "seq" => 1,
+            "entries" => Enum.reverse(newer)
+          })
+
+        {older_rows, paged} = Transcript.prepend_older_page(snapshot, Enum.reverse(older), nil)
+        combined = Enum.uniq_by(older_rows ++ rows, & &1["id"])
+        assert Enum.map(combined, & &1["id"]) == ["activity-1", "2", "activity-3", "4"]
+        assert paged.tail_activity.id == "5"
+        assert paged.tail_activity.other == 0
+        assert paged.reducer.entries == []
+
+        {duplicate_rows, _} = Transcript.prepend_older_page(paged, Enum.reverse(older), nil)
+        assert duplicate_rows == []
+      end
+    end
+  end
+
+  defp compaction(id),
+    do: %{
+      "id" => to_string(id),
+      "kind" => "compaction",
+      "data" => %{"summary" => "Full checkpoint summary", "kept_from_id" => 1}
+    }
+
+  defp tool_result(id),
+    do: %{
+      "id" => to_string(id),
+      "kind" => "tool_result",
+      "data" => %{"tool_call_id" => "call-#{id}", "content" => "result"}
+    }
+
   describe "prepend_older_page/3" do
     test "joins an older assistant tool call to the trailing result and emits one summary on the next reply" do
       {:ok, [], snapshot} =
