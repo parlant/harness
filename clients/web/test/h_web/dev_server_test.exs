@@ -9,6 +9,8 @@ defmodule HWeb.DevServerTest do
       {:harness, :data_dir},
       {:harness_web, :backend},
       {:harness_web, :http_backend},
+      {:harness_web, :web_extensions},
+      {:harness_web, :daemon_opts},
       {:harness_web, HWeb.Endpoint}
     ]
 
@@ -44,6 +46,22 @@ defmodule HWeb.DevServerTest do
     assert DevServer.loopback?(config)
   end
 
+  test "extensions load by default and support an environment bypass and explicit override" do
+    previous = System.get_env("H_NO_EXTENSIONS")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("H_NO_EXTENSIONS", previous),
+        else: System.delete_env("H_NO_EXTENSIONS")
+    end)
+
+    System.delete_env("H_NO_EXTENSIONS")
+    assert {:ok, %{no_extensions: false}} = DevServer.parse(["--attach"])
+    System.put_env("H_NO_EXTENSIONS", "1")
+    assert {:ok, %{no_extensions: true}} = DevServer.parse(["--attach"])
+    assert {:ok, %{no_extensions: false}} = DevServer.parse(["--attach", "--extensions"])
+  end
+
   test "attach configuration overrides embedded runtime startup before H.Application starts" do
     Application.put_env(:harness, :data_dir, "/unused")
     Application.put_env(:harness, :start_daemon, true)
@@ -61,6 +79,95 @@ defmodule HWeb.DevServerTest do
     assert endpoint[:check_origin] == ["http://192.168.1.5:4001"]
     assert endpoint[:http] == [ip: {192, 168, 1, 5}, port: 4001]
     refute endpoint[:secret_key_base] =~ "dev_only"
+  end
+
+  test "loads enabled prebuilt extension UI without starting its declared workers" do
+    dir = Path.join("/private/tmp", "h-dev-extensions-#{System.unique_integer([:positive])}")
+    package = Path.join(dir, "pkg")
+    File.mkdir_p!(Path.join(package, "ebin"))
+    File.mkdir_p!(Path.join(package, "priv/static"))
+    File.write!(Path.join(package, "priv/static/fixture.css"), "/* fixture */")
+    module = Fixture.DevWebExtension
+
+    on_exit(fn ->
+      :code.purge(module)
+      :code.delete(module)
+      File.rm_rf!(dir)
+    end)
+
+    [{^module, beam}] =
+      Code.compile_string("""
+      defmodule Fixture.DevWebExtension do
+        use Phoenix.Component
+        def configure(settings, _context) do
+          {:ok, %{
+            children: [%{id: :worker, start: {__MODULE__, :start_link, []}}],
+            web: %{
+              pages: [%{slug: "dev-fixture", module: __MODULE__}],
+              nav_items: [%{id: "dev-fixture", slug: "dev-fixture", label: settings["label"]}],
+              stylesheets: ["fixture.css"]
+            }
+          }}
+        end
+        def start_link, do: raise("must not start an extension worker in attach mode")
+        def render(assigns), do: ~H"<p>Fixture page</p>"
+      end
+      """)
+
+    :code.purge(module)
+    :code.delete(module)
+    File.write!(Path.join(package, "ebin/Elixir.Fixture.DevWebExtension.beam"), beam)
+
+    File.write!(
+      Path.join(package, "extension.json"),
+      JSON.encode!(%{
+        id: "dev-fixture",
+        api_version: 1,
+        module: "Elixir.Fixture.DevWebExtension"
+      })
+    )
+
+    File.write!(
+      Path.join(dir, "extensions.json"),
+      JSON.encode!(%{
+        version: 1,
+        extensions: [
+          %{path: "pkg", settings: %{label: "Dev fixture"}},
+          %{path: "not-installed", enabled: false}
+        ]
+      })
+    )
+
+    {:ok, config} = DevServer.parse(["--attach", "--data-dir", dir, "--extensions"])
+    assert :ok = DevServer.configure(config)
+    assert :ok = DevServer.load_extensions(config)
+    assert [] == H.Application.children()
+    assert [%{label: "Dev fixture", path: "/ext/dev-fixture"}] = HWeb.Extensions.nav_items()
+    assert {:ok, %{module: ^module}} = HWeb.Extensions.find_page("dev-fixture")
+    assert [%{href: "/ext-assets/dev-fixture/fixture.css"}] = HWeb.Extensions.stylesheets()
+    assert HWeb.Backend.InVM.daemon_opts() == [data_dir: dir]
+    refute File.exists?(Path.join(dir, "extensions_state"))
+
+    {:ok, bypass} = DevServer.parse(["--attach", "--data-dir", dir, "--no-extensions"])
+    assert bypass.no_extensions
+    assert :ok = DevServer.load_extensions(bypass)
+    assert [] == HWeb.Extensions.list()
+  end
+
+  test "missing extension config is stock; invalid config fails with a bypass hint" do
+    dir = Path.join("/private/tmp", "h-dev-no-extensions-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, config} = DevServer.parse(["--attach", "--data-dir", dir, "--extensions"])
+    assert :ok = DevServer.load_extensions(config)
+    assert HWeb.Extensions.list() == []
+    refute File.exists?(dir)
+
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "extensions.json"), "secret-sentinel invalid JSON")
+    assert {:error, message} = DevServer.load_extensions(config)
+    assert message =~ "--no-extensions"
+    refute message =~ "secret-sentinel"
+    assert :ok = DevServer.load_extensions(%{config | no_extensions: true})
   end
 
   test "missing credentials and unavailable socket fail without creating data or leaking tokens" do

@@ -2763,11 +2763,15 @@ defmodule HWeb.SessionLive do
     if total == 0 and input == 0 and output == 0 do
       nil
     else
-      "tokens: #{input} in / #{output} out"
+      "tokens: #{compact_token_count(input)} in / #{compact_token_count(output)} out"
     end
   end
 
   defp usage_summary(_), do: nil
+
+  defp compact_token_count(n) when n >= 1_000_000, do: "#{div(n, 1_000_000)}m"
+  defp compact_token_count(n) when n >= 1_000, do: "#{div(n, 1_000)}k"
+  defp compact_token_count(n), do: to_string(n)
 
   defp non_empty(val) when is_binary(val) do
     trimmed = String.trim(val)

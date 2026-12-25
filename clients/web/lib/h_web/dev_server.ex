@@ -4,11 +4,17 @@ defmodule HWeb.DevServer do
   alias HWeb.Backend.HTTP
 
   @enforce_keys [:data_dir, :ip, :host, :port]
-  defstruct [:data_dir, :ip, :host, :port]
+  defstruct [:data_dir, :ip, :host, :port, no_extensions: false]
 
   def parse(args) do
     case OptionParser.parse(args,
-           strict: [attach: :boolean, data_dir: :string, port: :integer, bind: :string]
+           strict: [
+             attach: :boolean,
+             data_dir: :string,
+             port: :integer,
+             bind: :string,
+             extensions: :boolean
+           ]
          ) do
       {opts, [], []} -> build(opts)
       _ -> {:error, "Invalid options. See mix help hiweb.dev."}
@@ -28,7 +34,9 @@ defmodule HWeb.DevServer do
          data_dir: Path.expand(dir),
          ip: ip,
          host: ip |> :inet.ntoa() |> to_string(),
-         port: port
+         port: port,
+         no_extensions:
+           not Keyword.get(opts, :extensions, System.get_env("H_NO_EXTENSIONS") != "1")
        }}
     end
   end
@@ -87,6 +95,28 @@ defmodule HWeb.DevServer do
     )
 
     :ok
+  end
+
+  # Load trusted, prebuilt packages through the existing startup validator, but
+  # register only their UI. configure/2 is declarative; daemon children, policies,
+  # and observers must never be started in this attach-only process.
+  def load_extensions(%__MODULE__{} = config) do
+    case H.Extensions.load_state(data_dir: config.data_dir, no_extensions: config.no_extensions) do
+      {:ok, _opts, state} ->
+        Application.put_env(:harness_web, :web_extensions, state.web_extensions, persistent: true)
+        # Read-only pages such as Analytics can scan local data without starting
+        # a second Store. Do not copy daemon runtime registrations into this VM.
+        Application.put_env(:harness_web, :daemon_opts, [data_dir: config.data_dir],
+          persistent: true
+        )
+
+        :ok
+
+      {:error, _reason} ->
+        {:error,
+         "Cannot load configured extensions. Check extensions.json and rebuild compatible packages, " <>
+           "then restart; use --no-extensions to bypass. No extension services were started."}
+    end
   end
 
   def backend_options(%__MODULE__{data_dir: dir}) do

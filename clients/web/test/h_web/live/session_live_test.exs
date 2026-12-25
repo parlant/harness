@@ -1287,6 +1287,37 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(reopened, details <> " .compaction-body strong", "context")
   end
 
+  test "sidebar abbreviates input and output tokens at thousand and million boundaries", ctx do
+    {:ok, %{session: session}} =
+      Daemon.create_session(%{"cwd" => ctx.projects_dir}, ctx.daemon_opts)
+
+    {:ok, view, _} =
+      live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{session.session_id}")
+
+    for {{input, output, label}, seq} <-
+          Enum.with_index(
+            [
+              {0, 999, "tokens: 0 in / 999 out"},
+              {1_000, 1_999, "tokens: 1k in / 1k out"},
+              {999_000, 999_999, "tokens: 999k in / 999k out"},
+              {1_000_000, 2_999_999, "tokens: 1m in / 2m out"}
+            ],
+            2
+          ) do
+      json =
+        JSON.encode!(%{
+          seq: seq,
+          appended_entries: [],
+          doc_ops: %{
+            usage: [["replace", %{"input_tokens" => input, "output_tokens" => output}]]
+          }
+        })
+
+      send(view.pid, {:commit_frame, seq, json})
+      assert has_element?(view, "#hdr-usage", label)
+    end
+  end
+
   test "stock SessionLive does not render #session-metrics-chart without the turn_metrics extension",
        ctx do
     {:ok, %{session: session}} =

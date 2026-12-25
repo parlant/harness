@@ -32,6 +32,35 @@ held inside that web session, not forwarded as a separate browser cookie.
 Multiple development servers on the same host still need separate browser
 profiles to avoid colliding with each other.
 
+### Configured extensions
+
+The attach task automatically loads enabled, **trusted prebuilt packages** from
+`<data-dir>/extensions.json`, using the same validation and settings as daemon
+startup. It registers their pages, navigation, sidebar components, and static
+assets in the development UI. Missing configuration means the stock UI;
+disabled packages are skipped. Invalid/incompatible packages stop startup with
+a bypass hint:
+
+```sh
+mix hiweb.dev --attach --no-extensions
+```
+
+`H_NO_EXTENSIONS=1` also disables loading (`--extensions` explicitly overrides
+it). Loading runs each trusted package's declarative `configure/2` callback,
+but **never starts its children, observers, account policies, or a second daemon**.
+Extension callbacks must obey the existing no-effects startup contract.
+
+Turn Metrics uses the current transcript directly. Analytics uses its read-only
+local scan fallback against the selected data directory, without a second index
+worker (its index status can show offline). Other pages that require in-VM
+daemon workers need an HTTP-capable or read-only fallback to work in attach mode.
+
+This loads the configured artifacts, not every extension checkout. Build/install
+packages using their own instructions, then restart `mix hiweb.dev` after
+changing extension code, settings, or enabled packages. There is no automatic
+package compilation or BEAM hot-reloading, and H.app's loaded packages are not
+changed by restarting the dev UI.
+
 ### Test from an iPhone on a trusted private network
 
 Bind explicitly to the Mac's private IP address, for example:
