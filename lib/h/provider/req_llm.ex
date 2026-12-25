@@ -469,12 +469,15 @@ defmodule H.Provider.ReqLLM do
     end
 
     try do
+      terminal_policy =
+        if config[:managed_codex] == true, do: :require_terminal, else: :allow_stream_end
+
       result =
         run_event_loop(
           StreamResponse.events(stream_resp),
           model,
           emit,
-          config[:managed_codex] == true
+          terminal_policy
         )
 
       case result do
@@ -499,8 +502,11 @@ defmodule H.Provider.ReqLLM do
   end
 
   defp consume_stream(event_stream, model, config, emit) do
+    terminal_policy =
+      if config[:managed_codex] == true, do: :require_terminal, else: :allow_stream_end
+
     try do
-      run_event_loop(event_stream, model, emit, config[:managed_codex] == true)
+      run_event_loop(event_stream, model, emit, terminal_policy)
     after
       case Map.get(config, :close_fn) do
         fun when is_function(fun, 0) -> fun.()
@@ -517,7 +523,10 @@ defmodule H.Provider.ReqLLM do
     :exit, _ -> :ok
   end
 
-  defp run_event_loop(events, model, emit, require_terminal) do
+  defp run_event_loop(events, model, emit, terminal_policy)
+       when terminal_policy in [:require_terminal, :allow_stream_end] do
+    require_terminal = terminal_policy == :require_terminal
+
     init = %{
       model: model,
       blocks: [],

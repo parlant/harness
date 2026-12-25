@@ -21,7 +21,11 @@ defmodule HWeb.ReviewFileController do
 
     with {:ok, read_opts} <- parse_offset(params),
          {:ok, file} <- Backend.read_review_file(sid, path, source, read_opts) do
-      respond(conn, file, params["preview"] == "1")
+      if params["preview"] == "1" do
+        respond_preview(conn, file)
+      else
+        respond_json(conn, file)
+      end
     else
       {:error, :invalid_offset} ->
         conn
@@ -54,10 +58,9 @@ defmodule HWeb.ReviewFileController do
   defp parse_offset(%{"offset" => _}), do: {:error, :invalid_offset}
   defp parse_offset(_), do: {:ok, []}
 
-  defp respond(
+  defp respond_json(
          conn,
-         %{kind: :text_page, text: text, offset: offset, next_offset: next_offset} = file,
-         false
+         %{kind: :text_page, text: text, offset: offset, next_offset: next_offset} = file
        ) do
     payload = %{
       kind: "text_page",
@@ -75,7 +78,7 @@ defmodule HWeb.ReviewFileController do
     json(conn, payload)
   end
 
-  defp respond(conn, %{revision: revision} = file, false) do
+  defp respond_json(conn, %{revision: revision} = file) do
     etag = ~s("#{revision}")
     conn = put_resp_header(conn, "etag", etag)
 
@@ -95,13 +98,13 @@ defmodule HWeb.ReviewFileController do
     end
   end
 
-  defp respond(conn, %{kind: :text, preview: {_mode, mime}, text: text}, true),
+  defp respond_preview(conn, %{kind: :text, preview: {_mode, mime}, text: text}),
     do: preview(conn, mime, text)
 
-  defp respond(conn, %{kind: :media, mime: mime, bytes: bytes}, true),
+  defp respond_preview(conn, %{kind: :media, mime: mime, bytes: bytes}),
     do: preview(conn, mime, bytes)
 
-  defp respond(conn, _, true), do: send_resp(conn, 404, "No preview available")
+  defp respond_preview(conn, _file), do: send_resp(conn, 404, "No preview available")
 
   # No workspace document should ever execute with the owner origin. Inline
   # styles/data images are enough to preview static HTML without requesting

@@ -98,8 +98,8 @@ defmodule HWeb.ModelCatalog do
     end
   end
 
-  defp rate(rates, key) when is_map(rates) do
-    value = Map.get(rates, key, Map.get(rates, Atom.to_string(key)))
+  defp rate(rates, key) when is_map(rates) and is_atom(key) do
+    value = Map.get(rates, key)
 
     if is_number(value) and value >= 0 do
       "$#{value}"

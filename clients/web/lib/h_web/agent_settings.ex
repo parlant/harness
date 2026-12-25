@@ -126,9 +126,9 @@ defmodule HWeb.AgentSettings do
   end
 
   defp first_harness_id(harnesses) do
-    case Enum.find(harnesses, &((&1["id"] || &1[:id]) == "coding")) || List.first(harnesses) do
+    case Enum.find(harnesses, &(&1.id == "coding")) || List.first(harnesses) do
       nil -> "coding"
-      harness -> harness["id"] || harness[:id] || "coding"
+      harness -> harness.id || "coding"
     end
   end
 

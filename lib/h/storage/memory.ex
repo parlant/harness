@@ -16,6 +16,17 @@ defmodule H.Storage.Memory do
             tasks: %{},
             doc_histories: %{}
 
+  @type t :: %__MODULE__{
+          seq: non_neg_integer(),
+          next_id: pos_integer(),
+          session_meta: map(),
+          conversations: %{pos_integer() => map()},
+          entries: %{pos_integer() => map()},
+          submissions: %{String.t() => map()},
+          tasks: %{pos_integer() => map()},
+          doc_histories: %{H.Storage.doc_address() => [map()]}
+        }
+
   @impl true
   def open(opts \\ []) when is_list(opts) do
     session_meta =

@@ -327,8 +327,10 @@ defmodule H.Accounts do
   end
 
   def handle_call({:stage_provider, {id, _, _, _} = edit}, _from, state) do
-    result =
-      Compatible.stage(state.dir, edit, state.compatible_providers, Map.has_key?(state.keys, id))
+    credential_state =
+      if Map.has_key?(state.keys, id), do: :credential_present, else: :credential_absent
+
+    result = Compatible.stage(state.dir, edit, state.compatible_providers, credential_state)
 
     {:reply, result, state}
   end

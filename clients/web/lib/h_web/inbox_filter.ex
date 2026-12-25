@@ -9,6 +9,14 @@ defmodule HWeb.InboxFilter do
 
   defstruct mode: "inbox", query: "", workspace: nil, tag: nil, subsessions: false
 
+  @type t :: %__MODULE__{
+          mode: String.t(),
+          query: String.t(),
+          workspace: nil | {String.t(), String.t()},
+          tag: nil | String.t(),
+          subsessions: boolean()
+        }
+
   def from_params(params) do
     %__MODULE__{
       mode: if(params["filter"] in @modes, do: params["filter"], else: "inbox"),

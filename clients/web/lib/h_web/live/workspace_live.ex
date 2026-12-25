@@ -290,8 +290,7 @@ defmodule HWeb.WorkspaceLive do
 
     case Backend.create_session(create_params) do
       {:ok, %{session: session}} ->
-        sid = session[:session_id] || session["session_id"]
-        {:noreply, push_navigate(socket, to: ~p"/sessions/#{sid}")}
+        {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}")}
 
       {:error, reason} ->
         {:noreply, assign(socket, :new_session, %{draft | error: format_error(reason)})}

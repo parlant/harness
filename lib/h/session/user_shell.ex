@@ -13,7 +13,17 @@ defmodule H.Session.UserShell do
 
   alias H.{Document, ExecutionEnv, Schema, Storage, Submission, Task}
   alias H.Session.LiveOutput
-  alias H.Session.Server.{State, Stream, Submissions, WorkspaceWait}
+
+  alias H.Session.Server.{
+    ConversationEvents,
+    Ephemeral,
+    StagedBatch,
+    State,
+    Stream,
+    Submissions,
+    Worker,
+    WorkspaceWait
+  }
 
   @default_timeout_ms 120_000
 
@@ -135,12 +145,14 @@ defmodule H.Session.UserShell do
           {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
         ]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{command: "user_shell", conversation_id: cid, request_id: req_id, args: args}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
           submissions: [sub],
           effects: [{:spawn_user_shell, cid, task_id}],
           reply_from: from,
@@ -268,7 +280,7 @@ defmodule H.Session.UserShell do
 
                     ref = Process.monitor(worker_pid)
 
-                    worker_info = %{
+                    worker_info = %Worker{
                       task_id: task_id,
                       conv_id: cid,
                       kind: :user_shell,
@@ -311,7 +323,7 @@ defmodule H.Session.UserShell do
   end
 
   @doc "Merges buffered ephemeral `user_shell` output into `live`."
-  @spec merge_ephemeral(map(), map() | nil) :: map()
+  @spec merge_ephemeral(map(), Ephemeral.t() | nil) :: map()
   def merge_ephemeral(live, eph), do: Stream.merge_user_shell_ephemeral(live, eph)
 
   @doc "Stages completion of a `user_shell` worker result."
@@ -321,7 +333,7 @@ defmodule H.Session.UserShell do
           {:user_shell_result, non_neg_integer(), term()},
           map()
         ) ::
-          {:skip, map()} | {:batch, map(), map()}
+          {:skip, map()} | {:batch, StagedBatch.t(), map()}
   def stage_done(tid, attempt_id, {:user_shell_result, duration_ms, exec_res}, state) do
     {worker, workers} = Map.pop(state.workers, attempt_id)
     if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
@@ -408,16 +420,16 @@ defmodule H.Session.UserShell do
             sub_writes ++
             [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, tid, attempt_id, {:user_shell_result, duration_ms, exec_res}},
           writes: writes,
           conv_events: %{
-            cid => %{entries: [entry], doc_ops: %{"live" => [["replace", next_live]]}}
+            cid => %ConversationEvents{
+              entries: [entry],
+              doc_ops: %{"live" => [["replace", next_live]]}
+            }
           },
-          submissions: [],
-          effects: [{:release_lease, cid}],
-          reply_from: nil,
-          receipt: nil
+          effects: [{:release_lease, cid}]
         }
 
         {:batch, staged, state}
@@ -429,7 +441,7 @@ defmodule H.Session.UserShell do
   unsafe work; preserves any streamed partial output.
   """
   @spec stage_crashed(pos_integer(), pos_integer(), term(), map()) ::
-          {:skip, map()} | {:batch, map(), map()}
+          {:skip, map()} | {:batch, StagedBatch.t(), map()}
   def stage_crashed(tid, attempt_id, _reason, state) do
     {worker, workers} = Map.pop(state.workers, attempt_id)
     if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
@@ -458,16 +470,16 @@ defmodule H.Session.UserShell do
             _ -> []
           end)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_crashed, tid, attempt_id, :crash},
           writes: writes,
           conv_events: %{
-            cid => %{entries: appended, doc_ops: %{"live" => [["replace", next_live]]}}
+            cid => %ConversationEvents{
+              entries: appended,
+              doc_ops: %{"live" => [["replace", next_live]]}
+            }
           },
-          submissions: [],
-          effects: [{:release_lease, cid}],
-          reply_from: nil,
-          receipt: nil
+          effects: [{:release_lease, cid}]
         }
 
         {:batch, staged, state}

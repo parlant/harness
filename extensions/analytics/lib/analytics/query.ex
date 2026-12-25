@@ -33,35 +33,54 @@ defmodule Extensions.Analytics.Query do
   """
   @spec normalize_filters(map()) :: map()
   def normalize_filters(params \\ %{}) when is_map(params) do
-    get = fn k -> Map.get(params, k) || Map.get(params, Atom.to_string(k)) end
-
     %{
       window:
-        normalize_enum(get.(:window), ["24h", "7d", "30d", "90d", "all"], @default_filters.window),
+        normalize_enum(
+          fetch_param(params, :window, "window"),
+          ["24h", "7d", "30d", "90d", "all"],
+          @default_filters.window
+        ),
       source:
         normalize_enum(
-          get.(:source),
+          fetch_param(params, :source, "source"),
           ["all", "native", "native_active", "native_archived", "imported_archive"],
           @default_filters.source
         ),
       subsessions:
         normalize_enum(
-          get.(:subsessions),
+          fetch_param(params, :subsessions, "subsessions"),
           ["all", "roots_only", "subsessions_only"],
           @default_filters.subsessions
         ),
-      provider: normalize_optional_string(get.(:provider)),
-      model: normalize_optional_string(get.(:model)),
-      cwd: normalize_optional_string(get.(:cwd)),
-      cache: normalize_enum(get.(:cache), ["all", "hit", "miss"], @default_filters.cache),
+      provider: normalize_optional_string(fetch_param(params, :provider, "provider")),
+      model: normalize_optional_string(fetch_param(params, :model, "model")),
+      cwd: normalize_optional_string(fetch_param(params, :cwd, "cwd")),
+      cache:
+        normalize_enum(
+          fetch_param(params, :cache, "cache"),
+          ["all", "hit", "miss"],
+          @default_filters.cache
+        ),
       sort_by:
         normalize_enum(
-          get.(:sort_by),
+          fetch_param(params, :sort_by, "sort_by"),
           ["updated_at", "cost", "tokens", "p90_ms", "errors"],
           @default_filters.sort_by
         ),
-      sort_dir: normalize_enum(get.(:sort_dir), ["asc", "desc"], @default_filters.sort_dir)
+      sort_dir:
+        normalize_enum(
+          fetch_param(params, :sort_dir, "sort_dir"),
+          ["asc", "desc"],
+          @default_filters.sort_dir
+        )
     }
+  end
+
+  defp fetch_param(params, atom_key, str_key) do
+    case Map.fetch(params, atom_key) do
+      {:ok, val} -> val
+      :error -> Map.get(params, str_key)
+    end
   end
 
   @doc """

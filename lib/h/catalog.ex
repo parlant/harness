@@ -1225,9 +1225,9 @@ defmodule H.Catalog do
     end
   end
 
-  defp normalize_reason(reason) when is_binary(reason), do: reason
+  defp normalize_reason(reason) when is_binary(reason), do: H.Credentials.sanitize(reason)
   defp normalize_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp normalize_reason(reason), do: inspect(reason)
+  defp normalize_reason(reason), do: reason |> H.Credentials.sanitize() |> inspect()
 
   defp load_sessions!(file_path) do
     case File.read(file_path) do
@@ -1478,7 +1478,7 @@ defmodule H.Catalog do
 
     acc =
       if MapSet.member?(wanted_paths, entry_cwd) do
-        update_dir_stat(acc, entry_cwd, entry, true)
+        update_dir_stat(acc, entry_cwd, entry, :direct)
       else
         acc
       end
@@ -1487,7 +1487,7 @@ defmodule H.Catalog do
     |> ancestor_paths()
     |> Enum.reduce(acc, fn anc_path, inner_acc ->
       if MapSet.member?(wanted_paths, anc_path) do
-        update_dir_stat(inner_acc, anc_path, entry, false)
+        update_dir_stat(inner_acc, anc_path, entry, :ancestor)
       else
         inner_acc
       end
@@ -1503,9 +1503,9 @@ defmodule H.Catalog do
     end
   end
 
-  defp update_dir_stat(acc, path, entry, direct?) do
+  defp update_dir_stat(acc, path, entry, scope) when scope in [:direct, :ancestor] do
     active_inc = if entry.active == true, do: 1, else: 0
-    direct_inc = if direct?, do: 1, else: 0
+    direct_inc = if scope == :direct, do: 1, else: 0
 
     Map.update(
       acc,

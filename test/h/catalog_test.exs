@@ -264,6 +264,23 @@ defmodule H.CatalogTest do
       assert updated.quarantine_reason == "corrupt_log"
       assert {:ok, ^updated} = Catalog.get_session("s1", table)
     end
+
+    test "sanitizes credential values in quarantine reasons before persisting or projecting", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      start_supervised!({Catalog, data_dir: data_dir, name: server, table: table})
+      {:ok, _} = Catalog.put_session(server, %{session_id: "s1", cwd: "/tmp/s1", active: true})
+
+      raw_reason = {:storage_failed, "Authorization: Bearer sk-secret-token-12345"}
+      assert {:ok, updated} = Catalog.quarantine(server, "s1", raw_reason)
+      refute updated.quarantine_reason =~ "sk-secret-token-12345"
+      refute updated.activity_label =~ "sk-secret-token-12345"
+
+      persisted = File.read!(Path.join([data_dir, "catalog", "sessions.json"]))
+      refute persisted =~ "sk-secret-token-12345"
+    end
   end
 
   describe "delete_session/2" do

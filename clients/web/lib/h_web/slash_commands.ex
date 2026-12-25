@@ -291,13 +291,13 @@ defmodule HWeb.SlashCommands do
   Returns:
   - `{:command, cmd_name, arg}` for known commands (including `"/"` -> `"/help"`)
   - `{:unknown_command, cmd_name}` for single-line unknown `/...` commands
-  - `{:user_shell, command, include_in_context?}` for single-line `!cmd` / `!!cmd`
+  - `{:user_shell, command, :include_in_context | :exclude_from_context}` for single-line `!cmd` / `!!cmd`
   - `{:message, text}` for normal prompts (with `//...` unescaped to `/...`)
   """
   @spec parse_input(String.t()) ::
           {:command, String.t(), String.t()}
           | {:unknown_command, String.t()}
-          | {:user_shell, String.t(), boolean()}
+          | {:user_shell, String.t(), :include_in_context | :exclude_from_context}
           | {:message, String.t()}
   def parse_input(raw) when is_binary(raw) do
     trimmed = String.trim(raw)
@@ -348,7 +348,7 @@ defmodule HWeb.SlashCommands do
     if cmd == "" do
       {:message, "!!"}
     else
-      {:user_shell, cmd, false}
+      {:user_shell, cmd, :exclude_from_context}
     end
   end
 
@@ -358,7 +358,7 @@ defmodule HWeb.SlashCommands do
     if cmd == "" do
       {:message, "!"}
     else
-      {:user_shell, cmd, true}
+      {:user_shell, cmd, :include_in_context}
     end
   end
 
@@ -859,12 +859,11 @@ defmodule HWeb.SlashCommands do
   end
 
   defp entry_type(entry) when is_map(entry) do
-    Map.get(entry, :type) || Map.get(entry, "type") || Map.get(entry, :kind) ||
-      Map.get(entry, "kind")
+    Map.get(entry, :type) || Map.get(entry, :kind)
   end
 
   defp entry_path(entry) when is_map(entry) do
-    Map.get(entry, :path) || Map.get(entry, "path") || ""
+    Map.get(entry, :path) || ""
   end
 
   defp valid_child_name?(name, base_down) when is_binary(name) do

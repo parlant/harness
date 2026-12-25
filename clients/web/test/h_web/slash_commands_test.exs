@@ -79,8 +79,13 @@ defmodule HWeb.SlashCommandsTest do
       assert {:command, "/cwd", "../other"} = SlashCommands.parse_input("/cwd   ../other ")
       assert {:unknown_command, "/bogus"} = SlashCommands.parse_input("/bogus arg")
       assert {:message, "/literal"} = SlashCommands.parse_input("//literal")
-      assert {:user_shell, "git status", true} = SlashCommands.parse_input("!git status")
-      assert {:user_shell, "ls -la", false} = SlashCommands.parse_input("!!ls -la")
+
+      assert {:user_shell, "git status", :include_in_context} =
+               SlashCommands.parse_input("!git status")
+
+      assert {:user_shell, "ls -la", :exclude_from_context} =
+               SlashCommands.parse_input("!!ls -la")
+
       assert {:message, "line1\n/tree"} = SlashCommands.parse_input("line1\n/tree")
       assert {:message, "/first\nsecond"} = SlashCommands.parse_input("/first\nsecond")
     end

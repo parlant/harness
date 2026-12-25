@@ -339,7 +339,7 @@ defmodule H.Session.Server.State do
       cond do
         awaiting != [] ->
           detail = child_blocker || approval
-          blocker = detail || (local_retry && retry_label(local_retry, true))
+          blocker = detail || (local_retry && retry_label(local_retry, :waiting))
           blocked? = local_activity == nil and all_children_retrying?
 
           label = if detail, do: "waiting on subagent · #{detail}", else: "waiting on subagent"
@@ -351,15 +351,15 @@ defmodule H.Session.Server.State do
           {"running", "tool", approval, approval}
 
         checking_provider?(local_activity) and length(local) == 1 ->
-          detail = retry_label(local_activity, false)
+          detail = retry_label(local_activity, :requesting)
           {"retrying", "retry", detail, detail}
 
         local_activity ->
           {kind, label} = local_activity_label(local_activity)
-          {"running", kind, label, local_retry && retry_label(local_retry, true)}
+          {"running", kind, label, local_retry && retry_label(local_retry, :waiting)}
 
         local_retry ->
-          detail = retry_label(local_retry, true)
+          detail = retry_label(local_retry, :waiting)
           {"retrying", "retry", detail, detail}
 
         true ->
@@ -418,19 +418,24 @@ defmodule H.Session.Server.State do
 
   defp awaiting_approval_task?(_), do: false
 
-  defp retry_label(task, waiting?) do
+  defp retry_label(task, mode) when mode in [:waiting, :requesting] do
     case {task.checkpoint["wait"], task.checkpoint["retry"]} do
       {%{} = wait, _} ->
         title = wait["title"] || "Waiting"
         code = wait["code"]
-        phase = if waiting?, do: "waiting", else: "checking"
+        phase = if mode == :waiting, do: "waiting", else: "checking"
 
         if is_binary(code) and code != "",
           do: "#{title} · #{code} · #{phase}",
           else: "#{title} · #{phase}"
 
       {_, %{"attempt" => attempt, "max_attempts" => limit, "code" => code, "delay_ms" => delay}} ->
-        phase = if waiting?, do: "waiting #{ceil(delay / 1_000)}s", else: "requesting"
+        phase =
+          case mode do
+            :waiting -> "waiting #{ceil(delay / 1_000)}s"
+            :requesting -> "requesting"
+          end
+
         "Retry #{attempt}/#{limit} · #{code} · #{phase}"
 
       _ ->
@@ -479,7 +484,7 @@ defmodule H.Session.Server.State do
   def terminate_all_workers(state) do
     Enum.each(state.workers, fn {_attempt_id, worker} ->
       Process.demonitor(worker.monitor_ref, [:flush])
-      if worker[:abort_ref], do: send(worker.pid, {:abort_exec, worker.abort_ref})
+      if worker.abort_ref, do: send(worker.pid, {:abort_exec, worker.abort_ref})
       terminate_worker_pid(state.task_sup, worker.pid)
     end)
   end
@@ -536,6 +541,7 @@ defmodule H.Session.Server.State do
 
   def stringify_tool_calls(_), do: []
 
+  def stringify_json(%H.Credentials.Redacted{}), do: "[REDACTED]"
   def stringify_json(val) when is_struct(val), do: val |> Map.from_struct() |> stringify_json()
 
   def stringify_json(val) when is_map(val) do

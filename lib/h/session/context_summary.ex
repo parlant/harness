@@ -15,12 +15,11 @@ defmodule H.Session.ContextSummary do
 
   def doc_kind, do: @doc_kind
 
-  @doc "Returns `true` if a raw or wired entry is a visible user or assistant prose message."
+  @doc "Returns `true` if a normalized entry is a visible user or assistant prose message."
   def visible_message?(entry) when is_map(entry) do
-    kind = Map.get(entry, :kind) || Map.get(entry, "kind")
-    data = Map.get(entry, :data) || Map.get(entry, "data") || %{}
+    data = Map.get(entry, :data) || %{}
 
-    case kind do
+    case Map.get(entry, :kind) do
       "user" ->
         true
 
@@ -81,10 +80,10 @@ defmodule H.Session.ContextSummary do
   end
 
   defp update_state(acc, entry) do
-    kind = Map.get(entry, :kind) || Map.get(entry, "kind")
-    data = Map.get(entry, :data) || Map.get(entry, "data") || %{}
+    kind = Map.get(entry, :kind)
+    data = Map.get(entry, :data) || %{}
     id = entry_id_str(entry)
-    created_at = Map.get(entry, :created_at) || Map.get(entry, "created_at")
+    created_at = Map.get(entry, :created_at)
 
     case kind do
       "user" ->
@@ -134,11 +133,7 @@ defmodule H.Session.ContextSummary do
         end
 
       "compaction" ->
-        summary =
-          compact_text(
-            Map.get(data, "summary") || Map.get(data, :summary) || "",
-            @max_snippet_chars
-          )
+        summary = compact_text(Map.get(data, "summary") || "", @max_snippet_chars)
 
         if summary != "" do
           %{acc | last_compaction: summary, updated_at: created_at || acc.updated_at}
@@ -147,7 +142,7 @@ defmodule H.Session.ContextSummary do
         end
 
       "tool_result" ->
-        name = Map.get(data, "name") || Map.get(data, :name)
+        name = Map.get(data, "name")
 
         if is_binary(name) and name != "" do
           recent = ([name] ++ acc.recent_tools) |> Enum.uniq() |> Enum.take(@max_recent_tools)
@@ -215,14 +210,14 @@ defmodule H.Session.ContextSummary do
   defp maybe_prepend(list, value, fun), do: [fun.(value) | list]
 
   defp entry_id_str(entry) do
-    case Map.get(entry, :id) || Map.get(entry, "id") do
+    case Map.get(entry, :id) do
       nil -> nil
       id -> to_string(id)
     end
   end
 
   defp extract_text(data) when is_map(data) do
-    content = Map.get(data, "content") || Map.get(data, :content)
+    content = Map.get(data, "content")
 
     cond do
       is_binary(content) ->
@@ -232,7 +227,6 @@ defmodule H.Session.ContextSummary do
         content
         |> Enum.flat_map(fn
           %{"type" => "text", "text" => t} when is_binary(t) -> [t]
-          %{type: "text", text: t} when is_binary(t) -> [t]
           t when is_binary(t) -> [t]
           _ -> []
         end)
@@ -249,30 +243,25 @@ defmodule H.Session.ContextSummary do
   defp extract_text(_), do: ""
 
   defp has_images?(data) when is_map(data) do
-    content = Map.get(data, "content") || Map.get(data, :content)
+    content = Map.get(data, "content")
 
     is_list(content) and
-      Enum.any?(content, fn
-        %{"type" => "image"} -> true
-        %{type: "image"} -> true
-        _ -> false
-      end)
+      Enum.any?(content, &match?(%{"type" => "image"}, &1))
   end
 
   defp has_images?(_), do: false
 
   defp filtered_notice?(data) when is_map(data) do
-    Map.get(data, "finish_reason") in ["content_filter", "refusal"] or
-      Map.get(data, :finish_reason) in ["content_filter", "refusal"]
+    Map.get(data, "finish_reason") in ["content_filter", "refusal"]
   end
 
   defp filtered_notice?(_), do: false
 
   defp extract_tool_names(data) when is_map(data) do
-    calls = Map.get(data, "tool_calls") || Map.get(data, :tool_calls) || []
+    calls = Map.get(data, "tool_calls") || []
 
     for call <- List.wrap(calls),
-        name = Map.get(call, "name") || Map.get(call, :name),
+        name = Map.get(call, "name"),
         is_binary(name) and name != "",
         do: name
   end

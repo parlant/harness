@@ -7,7 +7,14 @@ defmodule H.Session.Server.Stream do
 
   alias H.{Document, Storage}
   alias H.Session.ContextSummary
-  alias H.Session.Server.{State, Submissions}
+
+  alias H.Session.Server.{
+    ConversationEvents,
+    Ephemeral,
+    StagedBatch,
+    State,
+    Submissions
+  }
 
   @max_replay_ring 64
 
@@ -114,20 +121,12 @@ defmodule H.Session.Server.Stream do
       nil ->
         live_msg = get_in(state.docs[cid]["live"], ["generation", "message"]) || %{}
 
-        %{
+        %Ephemeral{
           thinking: Map.get(live_msg, "thinking", ""),
-          text: Map.get(live_msg, "text", ""),
-          tool_calls: %{},
-          tool_order: [],
-          tool_outputs: %{},
-          user_shell_output: nil,
-          dirty: false,
-          pending_ops: [],
-          emit_timer: nil,
-          flush_timer: nil
+          text: Map.get(live_msg, "text", "")
         }
 
-      eph ->
+      %Ephemeral{} = eph ->
         eph
     end
   end
@@ -233,12 +232,12 @@ defmodule H.Session.Server.Stream do
 
   def merge_user_shell_ephemeral(live, nil), do: live
 
-  def merge_user_shell_ephemeral(%{"user_shell" => shell_live} = live, eph)
-      when is_map(shell_live) and is_map(eph) do
-    case Map.get(eph, :user_shell_output) do
-      output when is_binary(output) -> put_in(live, ["user_shell", "output"], output)
-      _ -> live
-    end
+  def merge_user_shell_ephemeral(
+        %{"user_shell" => shell_live} = live,
+        %Ephemeral{user_shell_output: output}
+      )
+      when is_map(shell_live) and is_binary(output) do
+    put_in(live, ["user_shell", "output"], output)
   end
 
   def merge_user_shell_ephemeral(live, _eph), do: live
@@ -285,14 +284,12 @@ defmodule H.Session.Server.Stream do
         next_eph = %{eph | dirty: false, flush_timer: nil}
         state = %{state | ephemeral: Map.put(state.ephemeral, cid, next_eph)}
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:flush_live, cid},
           writes: [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}],
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: [],
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          }
         }
 
         {:batch, staged, state}
@@ -590,13 +587,12 @@ defmodule H.Session.Server.Stream do
   end
 
   defp extract_assistant_text(%{kind: "assistant", data: data}) when is_map(data) do
-    blocks = Map.get(data, "content", Map.get(data, :content, []))
+    blocks = Map.get(data, "content", [])
 
     if is_list(blocks) do
       blocks
       |> Enum.flat_map(fn
         %{"type" => "text", "text" => text} when is_binary(text) -> [text]
-        %{type: "text", text: text} when is_binary(text) -> [text]
         _ -> []
       end)
       |> Enum.join("")

@@ -161,7 +161,7 @@ defmodule H.Storage.Engine do
     submission_ids =
       state.submissions
       |> Map.values()
-      |> Enum.map(&(Map.get(&1, :id) || Map.get(&1, "id")))
+      |> Enum.map(&Map.get(&1, :id))
       |> Enum.filter(&is_integer/1)
 
     [

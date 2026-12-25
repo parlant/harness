@@ -1207,8 +1207,7 @@ defmodule H.Session.Subagents do
   end
 
   defp parent_depth(state) do
-    get_in(state, [:session_meta, :parent, :depth]) ||
-      get_in(state, [:session_meta, :parent, "depth"]) || 0
+    get_in(state, [:session_meta, :parent, :depth]) || 0
   end
 
   defp format_diagnostic(:not_found), do: "child_not_found"

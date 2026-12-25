@@ -1,0 +1,31 @@
+defmodule H.Session.Server.Worker do
+  @moduledoc """
+  Transient runtime handle for one supervised in-flight attempt (`:generation`,
+  `:compaction`, `:tool_call`, or `:user_shell`) owned by `H.Session.Server`.
+  """
+
+  @type kind :: :generation | :compaction | :tool_call | :user_shell
+
+  @enforce_keys [:task_id, :conv_id, :kind, :pid, :monitor_ref, :started_at, :deadline_mono_ms]
+  defstruct [
+    :task_id,
+    :conv_id,
+    :kind,
+    :pid,
+    :monitor_ref,
+    :started_at,
+    :deadline_mono_ms,
+    abort_ref: nil
+  ]
+
+  @type t :: %__MODULE__{
+          task_id: pos_integer(),
+          conv_id: pos_integer(),
+          kind: kind(),
+          pid: pid(),
+          monitor_ref: reference(),
+          started_at: integer(),
+          deadline_mono_ms: integer(),
+          abort_ref: nil | reference()
+        }
+end

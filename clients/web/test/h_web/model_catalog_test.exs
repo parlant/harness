@@ -3,19 +3,19 @@ defmodule HWeb.ModelCatalogTest do
 
   alias HWeb.ModelCatalog
 
-  test "prices distinguish absent, invalid, partial and zero values across transports" do
+  test "prices distinguish absent, invalid, partial and zero values" do
     assert ModelCatalog.price(%{}) == "Input unknown · output unknown per million tokens"
 
     assert ModelCatalog.price(%{price_per_million_tokens: %{input: 1.25, output: 0}}) ==
              "Input $1.25 · output $0 per million tokens"
 
-    assert ModelCatalog.price(%{price_per_million_tokens: %{"input" => 0.01, "output" => 2}}) ==
+    assert ModelCatalog.price(%{price_per_million_tokens: %{input: 0.01, output: 2}}) ==
              "Input $0.01 · output $2 per million tokens"
 
     assert ModelCatalog.price(%{price_per_million_tokens: %{input: -1, output: "0"}}) ==
              "Input unknown · output unknown per million tokens"
 
-    assert ModelCatalog.price(%{price_per_million_tokens: %{"input" => 0}}) ==
+    assert ModelCatalog.price(%{price_per_million_tokens: %{input: 0}}) ==
              "Input $0 · output unknown per million tokens"
   end
 

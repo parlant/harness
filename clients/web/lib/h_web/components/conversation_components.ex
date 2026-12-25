@@ -769,10 +769,6 @@ defmodule HWeb.ConversationComponents do
   defp active_tool_slots(_), do: []
 
   defp child_parent_task_id(%{parent: %{task_id: tid}}) when not is_nil(tid), do: to_string(tid)
-
-  defp child_parent_task_id(%{"parent" => %{"task_id" => tid}}) when not is_nil(tid),
-    do: to_string(tid)
-
   defp child_parent_task_id(_), do: nil
 
   defp slot_task_id(slot, approvals) when is_map(slot) do

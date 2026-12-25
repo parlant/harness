@@ -115,11 +115,12 @@ defmodule Extensions.Analytics.Scanner do
   """
   @spec normalize_assistant_turn(map(), map() | nil, integer() | nil) :: map()
   def normalize_assistant_turn(entry, agent_doc, prev_ts) do
-    data = map_field(entry, :data) || %{}
-    ts = int_or_nil(map_field(entry, :created_at)) || 0
-    seq = int_or_nil(map_field(entry, :seq))
-    cid = parse_int_id(map_field(entry, :conversation_id)) || 1
-    entry_id = parse_int_id(map_field(entry, :id))
+    entry = ensure_normalized_entry(entry)
+    data = entry.data
+    ts = entry.created_at || 0
+    seq = entry.seq
+    cid = entry.conversation_id
+    entry_id = entry.id
 
     {provider, model} = resolve_provider_model(data, agent_doc)
     thinking = resolve_thinking(data, agent_doc)
@@ -169,10 +170,11 @@ defmodule Extensions.Analytics.Scanner do
   """
   @spec normalize_tool_result(map()) :: map()
   def normalize_tool_result(entry) do
-    data = map_field(entry, :data) || %{}
-    ts = int_or_nil(map_field(entry, :created_at)) || 0
-    cid = parse_int_id(map_field(entry, :conversation_id)) || 1
-    entry_id = parse_int_id(map_field(entry, :id))
+    entry = ensure_normalized_entry(entry)
+    data = entry.data
+    ts = entry.created_at || 0
+    cid = entry.conversation_id
+    entry_id = entry.id
     name = string_or_nil(data["name"]) || string_or_nil(data["toolName"]) || "unknown"
     is_error = data["is_error"] == true or data["isError"] == true
     duration_ms = non_neg_int(data["duration_ms"] || data["durationMs"])
@@ -363,8 +365,8 @@ defmodule Extensions.Analytics.Scanner do
           decoded =
             Enum.map(bins, fn bin ->
               case JSON.decode(bin) do
-                {:ok, map} when is_map(map) -> map
-                _ -> %{}
+                {:ok, map} when is_map(map) -> decode_archive_entry(map)
+                _ -> decode_archive_entry(%{})
               end
             end)
 
@@ -385,16 +387,17 @@ defmodule Extensions.Analytics.Scanner do
   defp build_session_summary(entry, entries, agent_lookup, restarts) do
     {turns_rev, tools_rev, _prev_ts_by_cid} =
       Enum.reduce(entries, {[], [], %{}}, fn raw_entry, {turns_acc, tools_acc, prev_by_cid} ->
-        kind = map_field(raw_entry, :kind)
-        cid = parse_int_id(map_field(raw_entry, :conversation_id)) || 1
-        ts = int_or_nil(map_field(raw_entry, :created_at))
+        norm_entry = ensure_normalized_entry(raw_entry)
+        kind = norm_entry.kind
+        cid = norm_entry.conversation_id
+        ts = norm_entry.created_at
 
         case kind do
           "assistant" ->
-            seq = int_or_nil(map_field(raw_entry, :seq))
+            seq = norm_entry.seq
             agent_doc = agent_lookup.(cid, seq)
             prev_ts = Map.get(prev_by_cid, cid)
-            turn = normalize_assistant_turn(raw_entry, agent_doc, prev_ts)
+            turn = normalize_assistant_turn(norm_entry, agent_doc, prev_ts)
 
             compact_turn = %{
               ts: turn.ts,
@@ -421,7 +424,7 @@ defmodule Extensions.Analytics.Scanner do
             {[compact_turn | turns_acc], tools_acc, next_prev}
 
           "tool_result" ->
-            tool = normalize_tool_result(raw_entry)
+            tool = normalize_tool_result(norm_entry)
 
             compact_tool = %{
               ts: tool.ts,
@@ -469,19 +472,20 @@ defmodule Extensions.Analytics.Scanner do
   defp build_waterfall(entries, agent_lookup) do
     {events_rev, _prev_by_cid} =
       Enum.reduce(entries, {[], %{}}, fn raw_entry, {acc, prev_by_cid} ->
-        kind = map_field(raw_entry, :kind)
-        cid = parse_int_id(map_field(raw_entry, :conversation_id)) || 1
-        ts = int_or_nil(map_field(raw_entry, :created_at))
-        entry_id = parse_int_id(map_field(raw_entry, :id))
-        data = map_field(raw_entry, :data) || %{}
+        norm_entry = ensure_normalized_entry(raw_entry)
+        kind = norm_entry.kind
+        cid = norm_entry.conversation_id
+        ts = norm_entry.created_at
+        entry_id = norm_entry.id
+        data = norm_entry.data
 
         event =
           case kind do
             "assistant" ->
-              seq = int_or_nil(map_field(raw_entry, :seq))
+              seq = norm_entry.seq
               agent_doc = agent_lookup.(cid, seq)
               prev_ts = Map.get(prev_by_cid, cid)
-              turn = normalize_assistant_turn(raw_entry, agent_doc, prev_ts)
+              turn = normalize_assistant_turn(norm_entry, agent_doc, prev_ts)
 
               tool_calls =
                 data
@@ -495,7 +499,7 @@ defmodule Extensions.Analytics.Scanner do
               })
 
             "tool_result" ->
-              raw_tool = normalize_tool_result(raw_entry)
+              raw_tool = normalize_tool_result(norm_entry)
               Map.put(raw_tool, :kind, "tool_result")
 
             other ->
@@ -707,7 +711,7 @@ defmodule Extensions.Analytics.Scanner do
 
   defp count_task_restarts(tasks) when is_map(tasks) do
     Enum.reduce(tasks, 0, fn {_id, task}, acc ->
-      acc + non_neg_int(Map.get(task, :restarts) || Map.get(task, "restarts"))
+      acc + non_neg_int(Map.get(task, :restarts))
     end)
   end
 
@@ -721,8 +725,11 @@ defmodule Extensions.Analytics.Scanner do
     case File.read(path) do
       {:ok, raw} ->
         case JSON.decode(raw) do
-          {:ok, %{"sessions" => list}} when is_list(list) -> list
-          _ -> []
+          {:ok, %{"sessions" => list}} when is_list(list) ->
+            Enum.map(list, &decode_catalog_json_entry/1)
+
+          _ ->
+            []
         end
 
       _ ->
@@ -730,20 +737,15 @@ defmodule Extensions.Analytics.Scanner do
     end
   end
 
-  defp normalize_catalog_entry(entry) when is_map(entry) do
-    raw_archive = Map.get(entry, :archive) || Map.get(entry, "archive")
-
+  defp decode_catalog_json_entry(raw) when is_map(raw) do
     archive =
-      case raw_archive do
-        %{generation: gen} when is_integer(gen) ->
-          raw_archive
-
-        %{"generation" => gen} when is_integer(gen) ->
+      case raw["archive"] do
+        %{"generation" => gen} = a when is_integer(gen) ->
           %{
-            source: raw_archive["source"],
-            source_id: raw_archive["source_id"],
-            revision: raw_archive["revision"],
-            size: raw_archive["size"],
+            source: a["source"],
+            source_id: a["source_id"],
+            revision: a["revision"],
+            size: a["size"],
             generation: gen
           }
 
@@ -751,30 +753,58 @@ defmodule Extensions.Analytics.Scanner do
           nil
       end
 
-    raw_parent = Map.get(entry, :parent) || Map.get(entry, "parent")
-
     parent =
-      case raw_parent do
-        %{session_id: sid} when is_binary(sid) -> raw_parent
+      case raw["parent"] do
         %{"session_id" => sid} when is_binary(sid) -> %{session_id: sid}
         _ -> nil
       end
 
-    status = Map.get(entry, :status) || Map.get(entry, "status") || "ok"
-
-    archived =
-      status == "archived" or Map.get(entry, :archived, Map.get(entry, "archived", false)) == true
+    status = raw["status"] || "ok"
 
     %{
-      session_id: Map.get(entry, :session_id) || Map.get(entry, "session_id"),
-      title: Map.get(entry, :title) || Map.get(entry, "title"),
-      cwd: Map.get(entry, :cwd) || Map.get(entry, "cwd") || "",
-      env_id: Map.get(entry, :env_id) || Map.get(entry, "env_id") || "host",
-      harness_id: Map.get(entry, :harness_id) || Map.get(entry, "harness_id") || "coding",
+      session_id: raw["session_id"],
+      title: raw["title"],
+      cwd: raw["cwd"] || "",
+      env_id: raw["env_id"] || "host",
+      harness_id: raw["harness_id"] || "coding",
       parent: parent,
-      role: Map.get(entry, :role) || Map.get(entry, "role"),
-      created_at: Map.get(entry, :created_at) || Map.get(entry, "created_at"),
-      updated_at: Map.get(entry, :updated_at) || Map.get(entry, "updated_at"),
+      role: raw["role"],
+      created_at: raw["created_at"],
+      updated_at: raw["updated_at"],
+      status: status,
+      archived: status == "archived" or Map.get(raw, "archived", false) == true,
+      archive: archive
+    }
+  end
+
+  defp normalize_catalog_entry(%{"session_id" => _} = raw), do: decode_catalog_json_entry(raw)
+
+  defp normalize_catalog_entry(entry) when is_map(entry) do
+    archive =
+      case Map.get(entry, :archive) do
+        %{generation: gen} = a when is_integer(gen) -> a
+        _ -> nil
+      end
+
+    parent =
+      case Map.get(entry, :parent) do
+        %{session_id: sid} = p when is_binary(sid) -> p
+        _ -> nil
+      end
+
+    status = Map.get(entry, :status) || "ok"
+    archived = status == "archived" or Map.get(entry, :archived, false) == true
+
+    %{
+      session_id: Map.get(entry, :session_id),
+      title: Map.get(entry, :title),
+      cwd: Map.get(entry, :cwd) || "",
+      env_id: Map.get(entry, :env_id) || "host",
+      harness_id: Map.get(entry, :harness_id) || "coding",
+      parent: parent,
+      role: Map.get(entry, :role),
+      created_at: Map.get(entry, :created_at),
+      updated_at: Map.get(entry, :updated_at),
       status: status,
       archived: archived,
       archive: archive
@@ -831,11 +861,28 @@ defmodule Extensions.Analytics.Scanner do
 
   defp ts_to_day(_), do: "unknown"
 
-  defp map_field(map, key) when is_map(map) and is_atom(key) do
-    case Map.fetch(map, key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, Atom.to_string(key))
-    end
+  defp decode_archive_entry(raw) when is_map(raw) do
+    %{
+      id: parse_int_id(raw["id"]),
+      conversation_id: parse_int_id(raw["conversation_id"]) || 1,
+      seq: int_or_nil(raw["seq"]),
+      kind: raw["kind"],
+      data: if(is_map(raw["data"]), do: raw["data"], else: %{}),
+      created_at: int_or_nil(raw["created_at"])
+    }
+  end
+
+  defp ensure_normalized_entry(%{"kind" => _} = raw), do: decode_archive_entry(raw)
+
+  defp ensure_normalized_entry(entry) when is_map(entry) do
+    %{
+      id: parse_int_id(Map.get(entry, :id)),
+      conversation_id: parse_int_id(Map.get(entry, :conversation_id)) || 1,
+      seq: int_or_nil(Map.get(entry, :seq)),
+      kind: Map.get(entry, :kind),
+      data: if(is_map(Map.get(entry, :data)), do: Map.get(entry, :data), else: %{}),
+      created_at: int_or_nil(Map.get(entry, :created_at))
+    }
   end
 
   defp int_or_nil(v) when is_integer(v), do: v

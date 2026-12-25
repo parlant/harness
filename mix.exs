@@ -68,7 +68,8 @@ defmodule H.MixProject do
           H.Auth,
           H.Accounts,
           H.Accounts.Vault,
-          H.Credentials
+          H.Credentials,
+          H.Credentials.Redacted
         ],
         "Sessions & Domain": [
           H.Session,
@@ -86,6 +87,10 @@ defmodule H.MixProject do
           H.Session.Supervisor,
           H.Session.Server,
           H.Session.Server.State,
+          H.Session.Server.StagedBatch,
+          H.Session.Server.ConversationEvents,
+          H.Session.Server.Worker,
+          H.Session.Server.Ephemeral,
           H.Session.Server.Commands,
           H.Session.Server.Generation,
           H.Session.Server.Tools,

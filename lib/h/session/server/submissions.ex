@@ -335,7 +335,7 @@ defmodule H.Session.Server.Submissions do
               not Context.pi_transcript_only?(e.data)
 
             e.kind == "user_shell" ->
-              Map.get(e.data, "include_in_context", Map.get(e.data, :include_in_context)) == true
+              Map.get(e.data, "include_in_context") == true
 
             true ->
               true

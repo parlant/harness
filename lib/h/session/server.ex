@@ -563,13 +563,16 @@ defmodule H.Session.Server do
                 {:put_doc, {:conversation, cid, "summary"},
                  Document.wrap("summary", next_summary)}
 
-              next_ev =
-                update_in(ev, [:doc_ops], &Map.put(&1, "summary", [["replace", next_summary]]))
+              next_ev = %{
+                ev
+                | doc_ops: Map.put(ev.doc_ops, "summary", [["replace", next_summary]])
+              }
 
-              next_staged =
+              next_staged = %{
                 cur_staged
-                |> Map.update!(:writes, &(&1 ++ [doc_write]))
-                |> Map.update!(:conv_events, &Map.put(&1, cid, next_ev))
+                | writes: cur_staged.writes ++ [doc_write],
+                  conv_events: Map.put(cur_staged.conv_events, cid, next_ev)
+              }
 
               {next_staged, next_state}
             end
@@ -923,8 +926,8 @@ defmodule H.Session.Server do
 
   defp apply_effect({:kill_worker, attempt_id, pid, ref}, state) do
     Process.demonitor(ref, [:flush])
-    worker = state.workers[attempt_id]
-    if worker && worker[:abort_ref], do: send(pid, {:abort_exec, worker.abort_ref})
+    worker = Map.get(state.workers, attempt_id)
+    if worker && worker.abort_ref, do: send(pid, {:abort_exec, worker.abort_ref})
     State.terminate_worker_pid(state.task_sup, pid)
     %{state | workers: Map.delete(state.workers, attempt_id)}
   end

@@ -7,7 +7,17 @@ defmodule H.Session.Server.Tools do
 
   alias H.{Document, ExecutionEnv, Storage, Task, Tool}
   alias H.Session.{LiveOutput, Signals, Subagents}
-  alias H.Session.Server.{Generation, State, Stream, Submissions, WorkspaceWait}
+
+  alias H.Session.Server.{
+    ConversationEvents,
+    Generation,
+    StagedBatch,
+    State,
+    Stream,
+    Submissions,
+    Worker,
+    WorkspaceWait
+  }
 
   @doc """
   Computes the next `{:spawn_tool, cid, tid}` effects for a generation's tool round.
@@ -207,7 +217,7 @@ defmodule H.Session.Server.Tools do
         ref = Process.monitor(worker_pid)
         tool_timeout_ms = resolve_tool_timeout_ms(tool_mod, validated_args)
 
-        worker_info = %{
+        worker_info = %Worker{
           abort_ref: abort_ref,
           task_id: tool_task_id,
           conv_id: cid,
@@ -302,14 +312,16 @@ defmodule H.Session.Server.Tools do
           {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
         ]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, done_tool_task.id, :none, :settled},
           writes: writes,
-          conv_events: %{cid => %{entries: [entry], doc_ops: %{"live" => [["replace", live]]}}},
-          submissions: [],
-          effects: base_effects ++ next_spawn_effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{
+              entries: [entry],
+              doc_ops: %{"live" => [["replace", live]]}
+            }
+          },
+          effects: base_effects ++ next_spawn_effects
         }
 
         {:batch, staged, state}
@@ -321,14 +333,16 @@ defmodule H.Session.Server.Tools do
           {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
         ]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, done_tool_task.id, :none, :settled},
           writes: writes,
-          conv_events: %{cid => %{entries: [entry], doc_ops: %{"live" => [["replace", live]]}}},
-          submissions: [],
-          effects: base_effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{
+              entries: [entry],
+              doc_ops: %{"live" => [["replace", live]]}
+            }
+          },
+          effects: base_effects
         }
 
         {:batch, staged, state}
@@ -364,14 +378,11 @@ defmodule H.Session.Server.Tools do
 
         writes = [{:append_entry, entry}, {:put_task, done_tool_task}] ++ round_writes
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, done_tool_task.id, :none, :settled},
           writes: writes,
-          conv_events: %{cid => %{entries: appended, doc_ops: doc_ops}},
-          submissions: [],
-          effects: base_effects ++ round_effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{cid => %ConversationEvents{entries: appended, doc_ops: doc_ops}},
+          effects: base_effects ++ round_effects
         }
 
         {:batch, staged, state}
@@ -727,7 +738,7 @@ defmodule H.Session.Server.Tools do
   # Internal helpers
 
   defp resolve_tool_timeout_ms(tool_mod, validated_args) do
-    case validated_args["timeout_ms"] || validated_args[:timeout_ms] do
+    case validated_args["timeout_ms"] do
       ms when is_integer(ms) and ms > 0 ->
         ms
 

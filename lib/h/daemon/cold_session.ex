@@ -44,10 +44,9 @@ defmodule H.Daemon.ColdSession do
         meta = bootstrap.session_meta || %{}
 
         session_entry =
-          cond do
-            Map.has_key?(meta, :title) -> %{entry | title: meta.title}
-            Map.has_key?(meta, "title") -> %{entry | title: meta["title"]}
-            true -> entry
+          case Map.fetch(meta, :title) do
+            {:ok, title} -> %{entry | title: title}
+            :error -> entry
           end
 
         sorted_convs = conversations |> Map.values() |> Enum.sort_by(& &1.id)
@@ -81,10 +80,9 @@ defmodule H.Daemon.ColdSession do
         meta = bootstrap.session_meta || %{}
 
         session_entry =
-          cond do
-            Map.has_key?(meta, :title) -> %{entry | title: meta.title}
-            Map.has_key?(meta, "title") -> %{entry | title: meta["title"]}
-            true -> entry
+          case Map.fetch(meta, :title) do
+            {:ok, title} -> %{entry | title: title}
+            :error -> entry
           end
 
         {wired_convs, nodes, truncated} = Tree.build_native(conversations, entries)

@@ -13,7 +13,7 @@ defmodule HWeb.Backend.HTTP do
   @behaviour HWeb.Backend
 
   alias H.Credentials.Redacted
-  alias HWeb.Backend.HTTP.SSEBridge
+  alias HWeb.Backend.HTTP.{Config, SSEBridge}
 
   @default_timeout_ms 30_000
   @default_subscribe_timeout_ms 10_000
@@ -66,7 +66,7 @@ defmodule HWeb.Backend.HTTP do
   }
 
   @doc "Resolves HTTP client config (`base_url`, `unix_socket`, redacted `token`, `host`)."
-  @spec config(keyword()) :: {:ok, map()} | {:error, term()}
+  @spec config(keyword()) :: {:ok, Config.t()} | {:error, term()}
   def config(opts \\ []) when is_list(opts) do
     app_cfg = Application.get_env(:harness_web, :http_backend, [])
 
@@ -94,7 +94,7 @@ defmodule HWeb.Backend.HTTP do
     with {:ok, token} <- token_result,
          {:ok, base_url, socket_path, host} <- resolve_transport(daemon_url, unix_socket, merged) do
       {:ok,
-       %{
+       %Config{
          base_url: base_url,
          unix_socket: socket_path,
          token: token,
@@ -222,7 +222,7 @@ defmodule HWeb.Backend.HTTP do
   def list_harnesses(opts \\ []) do
     case request(:get, "/api/v1/harnesses", opts) do
       {:ok, %{"harnesses" => harnesses}} when is_list(harnesses) ->
-        harnesses
+        Enum.map(harnesses, &normalize_harness/1)
 
       _ ->
         []
@@ -1015,11 +1015,24 @@ defmodule HWeb.Backend.HTTP do
         |> maybe_put_query("commit", fetch_any(params, "commit"))
         |> maybe_put_query(
           "changes",
-          case fetch_any(params, "changes?") || fetch_any(params, "changes") do
+          case fetch_changes_param(params) do
             nil -> nil
             v -> to_string(v)
           end
         )
+    end
+  end
+
+  defp fetch_changes_param(params) do
+    case fetch_any_result(params, "changes?") do
+      {:ok, val} ->
+        val
+
+      :error ->
+        case fetch_any_result(params, "changes") do
+          {:ok, val} -> val
+          :error -> nil
+        end
     end
   end
 
@@ -1037,18 +1050,38 @@ defmodule HWeb.Backend.HTTP do
   end
 
   defp fetch_any(map, key) when is_binary(key) do
+    case fetch_any_result(map, key) do
+      {:ok, val} -> val
+      :error -> nil
+    end
+  end
+
+  defp fetch_any_result(map, key) when is_binary(key) do
     case Map.fetch(map, key) do
       {:ok, val} ->
-        val
+        {:ok, val}
 
       :error ->
-        Enum.find_value(map, fn
+        Enum.find_value(map, :error, fn
           {k, v} when is_atom(k) ->
-            if Atom.to_string(k) == key, do: v, else: nil
+            if Atom.to_string(k) == key, do: {:ok, v}, else: nil
 
           _ ->
             nil
         end)
+    end
+  end
+
+  defp normalize_harness(h) when is_map(h) do
+    base = %{
+      id: h["id"],
+      name: h["name"],
+      description: h["description"]
+    }
+
+    case Map.fetch(h, "aliases") do
+      {:ok, aliases} when is_list(aliases) -> Map.put(base, :aliases, aliases)
+      _ -> base
     end
   end
 
@@ -1233,19 +1266,27 @@ defmodule HWeb.Backend.HTTP do
 
   defp normalize_receipt(r) when is_map(r) do
     %{}
-    |> put_if_present(:version, r["version"])
-    |> put_if_present(:request_id, r["request_id"])
-    |> put_if_present(:seq, r["seq"])
-    |> put_if_present(:conversation_id, r["conversation_id"])
-    |> put_if_present(:submission_id, r["submission_id"])
-    |> put_if_present(:signal_id, r["signal_id"])
-    |> put_if_present(:topic, r["topic"])
-    |> put_if_present(:status, r["status"])
-    |> put_if_present(:consumed_by_task_id, r["consumed_by_task_id"])
-    |> put_if_present(:withdrawn, r["withdrawn"])
-    |> put_if_present(:title, r["title"])
+    |> put_if_key_present(r, "version", :version)
+    |> put_if_key_present(r, "request_id", :request_id)
+    |> put_if_key_present(r, "seq", :seq)
+    |> put_if_key_present(r, "conversation_id", :conversation_id)
+    |> put_if_key_present(r, "submission_id", :submission_id)
+    |> put_if_key_present(r, "signal_id", :signal_id)
+    |> put_if_key_present(r, "topic", :topic)
+    |> put_if_key_present(r, "status", :status)
+    |> put_if_key_present(r, "consumed_by_task_id", :consumed_by_task_id)
+    |> put_if_key_present(r, "withdrawn", :withdrawn)
+    |> put_if_key_present(r, "title", :title)
     |> put_if_present(:reason, r["reason"])
-    |> put_if_present(:aborted_conversations, r["aborted_conversations"])
+    |> put_if_key_present(r, "aborted_conversations", :aborted_conversations)
+    |> put_if_key_present(r, "seeded", :seeded)
+  end
+
+  defp put_if_key_present(map, raw, str_key, atom_key) do
+    case Map.fetch(raw, str_key) do
+      {:ok, val} -> Map.put(map, atom_key, val)
+      :error -> map
+    end
   end
 
   defp put_if_present(map, _key, nil), do: map
@@ -1418,9 +1459,9 @@ defmodule HWeb.Backend.HTTP do
 
   defp normalize_key_mutation(body) when is_map(body) do
     %{}
-    |> put_if_present(:provider, body["provider"])
-    |> put_if_present(:active, body["active"])
-    |> put_if_present(:removed, body["removed"])
+    |> put_if_key_present(body, "provider", :provider)
+    |> put_if_key_present(body, "active", :active)
+    |> put_if_key_present(body, "removed", :removed)
   end
 
   defp normalize_login_provider(p) when is_map(p) do

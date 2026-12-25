@@ -10,6 +10,8 @@ defmodule H.Credentials do
 
   use GenServer
 
+  alias H.Credentials.Redacted
+
   @default_ttl_ms 3_600_000
   @default_ttl_margin_ms 60_000
 
@@ -54,20 +56,12 @@ defmodule H.Credentials do
                     "token"
                   ])
 
-  defmodule Redacted do
-    @moduledoc false
-    @enforce_keys [:value]
-    defstruct [:value]
-
-    defimpl Inspect do
-      def inspect(_struct, _opts), do: "#H.Credentials.Redacted<[REDACTED]>"
-    end
-  end
-
   defmodule CacheEntry do
     @moduledoc false
     @enforce_keys [:token, :expires_at]
     defstruct [:token, :expires_at]
+
+    @type t :: %__MODULE__{token: term(), expires_at: integer()}
 
     defimpl Inspect do
       def inspect(%{expires_at: expires_at}, _opts) do
@@ -218,6 +212,9 @@ defmodule H.Credentials do
   lists, tuples, exceptions, and strings so credentials never leak into logs or errors.
   """
   @spec sanitize(term()) :: term()
+  def sanitize(%Redacted{}), do: "[REDACTED]"
+  def sanitize(%CacheEntry{}), do: "[REDACTED]"
+
   def sanitize(%_{} = struct) do
     if is_exception(struct) do
       struct |> Exception.message() |> sanitize_binary()

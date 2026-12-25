@@ -10,6 +10,7 @@ defmodule HWeb.Transcript do
 
   alias HWeb.{Activity, ConversationComponents, SubagentCards}
 
+  @enforce_keys [:reducer]
   defstruct [
     :reducer,
     :head_activity,

@@ -42,9 +42,9 @@ defmodule HWeb.SessionTree do
     query = Keyword.get(opts, :query, "") |> to_string() |> String.trim()
     folded_ids = Keyword.get(opts, :folded_ids, MapSet.new())
 
-    raw_convs = fetch(tree_data, :conversations) || []
-    raw_nodes = fetch(tree_data, :nodes) || []
-    truncated? = fetch(tree_data, :truncated) == true
+    raw_convs = Map.get(tree_data, :conversations) || []
+    raw_nodes = Map.get(tree_data, :nodes) || []
+    truncated? = Map.get(tree_data, :truncated) == true
 
     convs = Enum.map(raw_convs, &normalize_conversation/1)
     nodes = Enum.map(raw_nodes, &normalize_node/1)
@@ -509,63 +509,54 @@ defmodule HWeb.SessionTree do
 
   # Normalizers
 
-  defp normalize_conversation(conv) do
+  defp normalize_conversation(conv) when is_map(conv) do
     parent =
-      case fetch(conv, :parent) do
+      case Map.get(conv, :parent) do
         nil ->
           nil
 
         p when is_map(p) ->
           %{
-            conversation_id: to_string(fetch(p, :conversation_id) || ""),
-            at: to_string(fetch(p, :at) || "")
+            conversation_id: to_string(Map.get(p, :conversation_id) || ""),
+            at: to_string(Map.get(p, :at) || "")
           }
       end
 
     leaf =
-      case fetch(conv, :leaf_entry_id) do
+      case Map.get(conv, :leaf_entry_id) do
         nil -> nil
         val -> to_string(val)
       end
 
     %{
-      id: to_string(fetch(conv, :id) || ""),
+      id: to_string(Map.get(conv, :id) || ""),
       parent: parent,
-      owner: fetch(conv, :owner) || "ownerless",
+      owner: Map.get(conv, :owner) || "ownerless",
       leaf_entry_id: leaf
     }
   end
 
-  defp normalize_node(node) do
+  defp normalize_node(node) when is_map(node) do
     parent_id =
-      case fetch(node, :parent_id) do
+      case Map.get(node, :parent_id) do
         nil -> nil
         "" -> nil
         val -> to_string(val)
       end
 
     %{
-      id: to_string(fetch(node, :id) || ""),
+      id: to_string(Map.get(node, :id) || ""),
       parent_id: parent_id,
-      conversation_id: to_string(fetch(node, :conversation_id) || "1"),
-      kind: to_string(fetch(node, :kind) || "unknown"),
-      preview: to_string(fetch(node, :preview) || ""),
-      has_text: fetch(node, :has_text) == true,
-      tool_name: fetch(node, :tool_name),
-      aborted: fetch(node, :aborted) == true,
-      is_error: fetch(node, :is_error) == true or fetch(node, :error) == true,
-      created_at: fetch(node, :created_at)
+      conversation_id: to_string(Map.get(node, :conversation_id) || "1"),
+      kind: to_string(Map.get(node, :kind) || "unknown"),
+      preview: to_string(Map.get(node, :preview) || ""),
+      has_text: Map.get(node, :has_text) == true,
+      tool_name: Map.get(node, :tool_name),
+      aborted: Map.get(node, :aborted) == true,
+      is_error: Map.get(node, :is_error) == true or Map.get(node, :error) == true,
+      created_at: Map.get(node, :created_at)
     }
   end
-
-  defp fetch(map, key) when is_map(map) and is_atom(key) do
-    case Map.fetch(map, key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, Atom.to_string(key))
-    end
-  end
-
-  defp fetch(_, _), do: nil
 
   defp parse_int_or_zero(str) do
     case Integer.parse(to_string(str)) do

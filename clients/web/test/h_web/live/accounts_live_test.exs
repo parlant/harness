@@ -85,13 +85,13 @@ defmodule HWeb.AccountsLiveTest do
         id: "anthropic:free",
         provider: "anthropic",
         name: "Zero",
-        price_per_million_tokens: %{"input" => 0, "output" => 0}
+        price_per_million_tokens: %{input: 0, output: 0}
       },
       %{
         id: "google:partial",
         provider: "google",
         name: "Partial",
-        price_per_million_tokens: %{"input" => 0.001}
+        price_per_million_tokens: %{input: 0.001}
       }
     ]
 
@@ -100,7 +100,7 @@ defmodule HWeb.AccountsLiveTest do
       provider: "named",
       provider_name: "Named Provider",
       name: "Named model",
-      price_per_million_tokens: %{"input" => 0.2, "output" => 0.8}
+      price_per_million_tokens: %{input: 0.2, output: 0.8}
     }
 
     current_duplicate = %{

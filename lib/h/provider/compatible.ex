@@ -76,10 +76,11 @@ defmodule H.Provider.Compatible do
   def parse_remove(_), do: {:error, :invalid_provider_config}
 
   # Called only by Accounts, the serialized writer under the daemon's store lock.
-  def stage(dir, {id, provider, url, expected}, running, key_exists?) do
+  def stage(dir, {id, provider, url, expected}, running, credential_state)
+      when credential_state in [:credential_present, :credential_absent] do
     with {:ok, document, saved} <- read(dir),
          :ok <- check_revision(document, expected),
-         :ok <- check_binding(saved[id], running[id], url, key_exists?),
+         :ok <- check_binding(saved[id], running[id], url, credential_state),
          next = put_in(document["providers"][id], provider),
          {:ok, _} <- parse(next),
          bytes when byte_size(bytes) <= @max_bytes <- JSON.encode!(next) <> "\n" do
@@ -117,11 +118,11 @@ defmodule H.Provider.Compatible do
     if revision(document) == expected, do: :ok, else: {:error, :stale_provider_config}
   end
 
-  defp check_binding(saved, running, url, key_exists?) do
-    case {saved, running} do
-      {nil, nil} when key_exists? -> {:error, :provider_key_binding}
-      {%{base_url: existing}, _} when existing != url -> {:error, :provider_key_binding}
-      {_, %{base_url: existing}} when existing != url -> {:error, :provider_key_binding}
+  defp check_binding(saved, running, url, credential_state) do
+    case {saved, running, credential_state} do
+      {nil, nil, :credential_present} -> {:error, :provider_key_binding}
+      {%{base_url: existing}, _, _} when existing != url -> {:error, :provider_key_binding}
+      {_, %{base_url: existing}, _} when existing != url -> {:error, :provider_key_binding}
       _ -> :ok
     end
   end

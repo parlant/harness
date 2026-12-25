@@ -287,7 +287,7 @@ defmodule HWeb.SessionLive do
      |> recompute_catalog_assigns()}
   end
 
-  def handle_event("new_session", _params, socket), do: new_session(socket, false)
+  def handle_event("new_session", _params, socket), do: new_session(socket, :keep_draft)
 
   def handle_event("add_session_tags", %{"tags" => raw_tags}, socket) when is_binary(raw_tags) do
     new_tags =
@@ -395,7 +395,7 @@ defmodule HWeb.SessionLive do
 
         case Backend.execute_command(socket.assigns.session_id, envelope) do
           {:ok, receipt} ->
-            new_cid = to_string(receipt[:conversation_id] || receipt["conversation_id"] || "")
+            new_cid = to_string(Map.get(receipt, :conversation_id) || "")
 
             socket =
               socket
@@ -595,7 +595,7 @@ defmodule HWeb.SessionLive do
 
       case Backend.fork_session(socket.assigns.session_id, fork_params) do
         {:ok, %{session: new_session}} ->
-          new_sid = new_session[:session_id] || new_session["session_id"]
+          new_sid = new_session.session_id
 
           {:noreply,
            socket
@@ -627,7 +627,7 @@ defmodule HWeb.SessionLive do
   def handle_event("submit", params, socket) do
     raw_text = if is_binary(params["content"]), do: params["content"], else: ""
     text = non_empty(raw_text) || ""
-    steer? = params["mode"] == "steer"
+    submit_mode = if params["mode"] == "steer", do: :steer, else: :follow_up
 
     cond do
       params["destination"] != composer_destination(socket.assigns) ->
@@ -642,10 +642,10 @@ defmodule HWeb.SessionLive do
 
       true ->
         case SlashCommands.parse_input(raw_text) do
-          {:command, cmd, arg} when not steer? ->
+          {:command, cmd, arg} when submit_mode != :steer ->
             execute_slash_command(socket, cmd, arg, params["request_id"])
 
-          {:unknown_command, cmd} when not steer? ->
+          {:unknown_command, cmd} when submit_mode != :steer ->
             {:noreply,
              assign(socket,
                error_banner: "Unknown command #{cmd} · type / for commands",
@@ -653,14 +653,14 @@ defmodule HWeb.SessionLive do
                composer_text: raw_text
              )}
 
-          {:user_shell, shell_cmd, include_in_context?} when not steer? ->
-            execute_user_shell(socket, shell_cmd, include_in_context?, params["request_id"])
+          {:user_shell, shell_cmd, context_mode} when submit_mode != :steer ->
+            execute_user_shell(socket, shell_cmd, context_mode, params["request_id"])
 
           {:message, clean_text} ->
-            submit_message(socket, clean_text, steer?, params["request_id"])
+            submit_message(socket, clean_text, submit_mode, params["request_id"])
 
           _ ->
-            submit_message(socket, text, steer?, params["request_id"])
+            submit_message(socket, text, submit_mode, params["request_id"])
         end
     end
   end
@@ -905,7 +905,7 @@ defmodule HWeb.SessionLive do
 
         case Backend.execute_command(socket.assigns.session_id, envelope) do
           {:ok, receipt} ->
-            new_cid = to_string(receipt[:conversation_id] || receipt["conversation_id"] || "")
+            new_cid = to_string(Map.get(receipt, :conversation_id) || "")
             socket = refresh_detail(socket)
 
             if new_cid != "" do
@@ -967,14 +967,16 @@ defmodule HWeb.SessionLive do
     end
   end
 
-  defp new_session(socket, clear_draft?) do
+  defp new_session(socket, draft_mode) when draft_mode in [:keep_draft, :clear_draft] do
     if socket.assigns.session && !socket.assigns.cwd_missing? do
       session = socket.assigns.session
 
       case Backend.create_session(%{"env_id" => session.env_id, "cwd" => session.cwd}) do
         {:ok, %{session: new_session}} ->
-          sid = new_session[:session_id] || new_session["session_id"]
-          socket = if clear_draft?, do: clear_composer_and_draft(socket), else: socket
+          sid = new_session.session_id
+
+          socket =
+            if draft_mode == :clear_draft, do: clear_composer_and_draft(socket), else: socket
 
           {:noreply,
            socket
@@ -1442,8 +1444,8 @@ defmodule HWeb.SessionLive do
   defp resolve_session_parent(session, catalog, session_id) do
     raw_parent =
       cond do
-        is_map(session) and not is_nil(session[:parent] || session["parent"]) ->
-          session[:parent] || session["parent"]
+        is_map(session) and not is_nil(Map.get(session, :parent)) ->
+          session.parent
 
         is_map(catalog) ->
           case Map.get(catalog.by_id, session_id) do
@@ -1734,16 +1736,22 @@ defmodule HWeb.SessionLive do
     assign(socket, :tree_view, view)
   end
 
-  defp submit_message(socket, text, steer?, request_id) do
+  defp submit_message(socket, text, mode, request_id) when mode in [:steer, :follow_up] do
     with {:ok, content} <- composer_content(socket, text) do
       if content == "" do
         {:noreply, socket}
       else
+        {when_busy, when_idle} =
+          case mode do
+            :steer -> {"steer", "reject"}
+            :follow_up -> {"follow_up", "start"}
+          end
+
         args = %{
           "type" => "input",
           "content" => content,
-          "when_busy" => if(steer?, do: "steer", else: "follow_up"),
-          "when_idle" => if(steer?, do: "reject", else: "start")
+          "when_busy" => when_busy,
+          "when_idle" => when_idle
         }
 
         send_submit(socket, args, request_id, clear_composer?: true)
@@ -1785,7 +1793,7 @@ defmodule HWeb.SessionLive do
 
           case Backend.create_session(create_params) do
             {:ok, %{session: new_session}} ->
-              new_sid = new_session[:session_id] || new_session["session_id"]
+              new_sid = new_session.session_id
 
               envelope =
                 build_envelope_for(
@@ -1833,7 +1841,7 @@ defmodule HWeb.SessionLive do
 
           case Backend.execute_command(socket.assigns.session_id, envelope) do
             {:ok, receipt} ->
-              new_cid = to_string(receipt[:conversation_id] || receipt["conversation_id"] || "")
+              new_cid = to_string(Map.get(receipt, :conversation_id) || "")
 
               socket =
                 socket
@@ -1958,7 +1966,7 @@ defmodule HWeb.SessionLive do
   defp fetch_transcript_entry(_session_id, _cid, _entry_id), do: nil
 
   defp extract_entry_plain_text(data) when is_map(data) do
-    case data["content"] || data[:content] do
+    case data["content"] do
       text when is_binary(text) ->
         text
 
@@ -1967,7 +1975,6 @@ defmodule HWeb.SessionLive do
         |> Enum.flat_map(fn
           b when is_binary(b) -> [b]
           %{"type" => "text", "text" => t} when is_binary(t) -> [t]
-          %{type: "text", text: t} when is_binary(t) -> [t]
           %{"text" => t} when is_binary(t) -> [t]
           _ -> []
         end)
@@ -1980,7 +1987,8 @@ defmodule HWeb.SessionLive do
 
   defp extract_entry_plain_text(_), do: nil
 
-  defp execute_user_shell(socket, shell_cmd, include_in_context?, request_id) do
+  defp execute_user_shell(socket, shell_cmd, context_mode, request_id)
+       when context_mode in [:include_in_context, :exclude_from_context] do
     seq = socket.assigns.cursor_seq
 
     if is_nil(seq) do
@@ -1993,7 +2001,7 @@ defmodule HWeb.SessionLive do
     else
       args = %{
         "command" => shell_cmd,
-        "include_in_context" => include_in_context?,
+        "include_in_context" => context_mode == :include_in_context,
         "expected_seq" => seq
       }
 
@@ -2074,7 +2082,7 @@ defmodule HWeb.SessionLive do
 
         case Backend.execute_command(socket.assigns.session_id, envelope) do
           {:ok, receipt} ->
-            new_cid = to_string(receipt[:conversation_id] || receipt["conversation_id"] || "")
+            new_cid = to_string(Map.get(receipt, :conversation_id) || "")
 
             socket =
               socket
@@ -2167,7 +2175,7 @@ defmodule HWeb.SessionLive do
 
         case Backend.fork_session(socket.assigns.session_id, fork_params) do
           {:ok, %{session: new_session}} ->
-            new_sid = new_session[:session_id] || new_session["session_id"]
+            new_sid = new_session.session_id
 
             {:noreply,
              socket
@@ -2184,7 +2192,8 @@ defmodule HWeb.SessionLive do
     end
   end
 
-  defp execute_slash_command(socket, "/new", _arg, _request_id), do: new_session(socket, true)
+  defp execute_slash_command(socket, "/new", _arg, _request_id),
+    do: new_session(socket, :clear_draft)
 
   defp execute_slash_command(socket, "/inbox", _arg, _request_id) do
     {:noreply,
@@ -2494,7 +2503,7 @@ defmodule HWeb.SessionLive do
   defp execute_slash_command(socket, "/dequeue", _arg, request_id) do
     ids =
       socket.assigns.inbox
-      |> Enum.map(fn item -> item["submission_id"] || item[:submission_id] end)
+      |> Enum.map(& &1["submission_id"])
       |> Enum.flat_map(fn
         id when is_integer(id) and id > 0 ->
           [id]
@@ -2519,12 +2528,12 @@ defmodule HWeb.SessionLive do
 
       case Backend.execute_command(socket.assigns.session_id, envelope) do
         {:ok, receipt} ->
-          withdrawn = receipt[:withdrawn] || receipt["withdrawn"] || []
+          withdrawn = Map.get(receipt, :withdrawn, [])
 
           restored =
             withdrawn
             |> Enum.map(fn item ->
-              extract_entry_plain_text(%{"content" => item[:content] || item["content"]})
+              extract_entry_plain_text(%{"content" => item["content"]})
             end)
             |> Enum.reject(&(&1 in [nil, ""]))
             |> Enum.join("\n\n")
@@ -2663,7 +2672,7 @@ defmodule HWeb.SessionLive do
     if arg == "" do
       {:noreply, assign(socket, :error_banner, "Usage: /steer <message>")}
     else
-      submit_message(socket, arg, true, request_id)
+      submit_message(socket, arg, :steer, request_id)
     end
   end
 
@@ -2671,7 +2680,7 @@ defmodule HWeb.SessionLive do
     if arg == "" do
       {:noreply, assign(socket, :error_banner, "Usage: /follow-up <message>")}
     else
-      submit_message(socket, arg, false, request_id)
+      submit_message(socket, arg, :follow_up, request_id)
     end
   end
 
@@ -2681,7 +2690,7 @@ defmodule HWeb.SessionLive do
            socket.assigns.conversation_id,
            %{"order" => "desc", "limit" => 1}
          ) do
-      {:ok, %{items: [latest | _]}} -> latest[:id] || latest["id"]
+      {:ok, %{items: [latest | _]}} -> latest.id
       _ -> nil
     end
   end
@@ -3051,23 +3060,4 @@ defmodule HWeb.SessionLive do
   end
 
   defp format_extension_status_summary(_), do: ""
-
-  defp active_subagent_task_id(child_id, tasks) when is_binary(child_id) and is_list(tasks) do
-    Enum.find_value(tasks, fn task ->
-      tid = task[:id] || task["id"]
-      kind = task[:kind] || task["kind"]
-      status = task[:status] || task["status"]
-      memos = task[:memos] || task["memos"] || %{}
-      checkpoint = task[:checkpoint] || task["checkpoint"] || %{}
-      name = checkpoint["name"] || checkpoint[:name]
-      task_child_id = memos["child_session_id"] || memos[:child_session_id]
-
-      if kind == "tool_call" and name == "subagent" and task_child_id == child_id and
-           status in ["pending", "running", "sleeping", "retrying", "waiting"] do
-        to_string(tid)
-      end
-    end)
-  end
-
-  defp active_subagent_task_id(_, _), do: nil
 end

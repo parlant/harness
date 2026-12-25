@@ -7,7 +7,15 @@ defmodule H.Session.Server.Commands do
 
   alias H.{Document, Storage, Submission, Task}
   alias H.Session.{Compaction, UserShell}
-  alias H.Session.Server.{Generation, State, Submissions, Tools}
+
+  alias H.Session.Server.{
+    ConversationEvents,
+    Generation,
+    StagedBatch,
+    State,
+    Submissions,
+    Tools
+  }
 
   def stage(from, cmd, state, staged_rev) do
     req_id = cmd.request_id
@@ -79,12 +87,12 @@ defmodule H.Session.Server.Commands do
   end
 
   defp dispatch(from, "fork", cid, req_id, fp, args, state, _staged_rev) do
-    stage_fork(from, cid, req_id, fp, args, state, false)
+    stage_fork(from, cid, req_id, fp, args, state, :fork_only)
   end
 
   defp dispatch(from, "fork_and_submit", cid, req_id, fp, args, state, _staged_rev) do
     if State.cwd_available?(state) do
-      stage_fork(from, cid, req_id, fp, args, state, true)
+      stage_fork(from, cid, req_id, fp, args, state, :fork_and_submit)
     else
       {:immediate, from, {:error, {:conflict, "cwd_missing"}}, [], state}
     end
@@ -135,12 +143,11 @@ defmodule H.Session.Server.Commands do
               created_at: now
             })
 
-          staged = %{
+          staged = %StagedBatch{
             raw_item:
               {:command, from,
                %{command: "workspace_wait", conversation_id: cid, request_id: req_id, args: args}},
             writes: [{:check, {:unique_request_id, req_id, fp}}, {:put_submission, sub}],
-            conv_events: %{},
             submissions: [sub],
             effects: [{:stop_workspace_holder, cid, args.task_id, args.lease_id}],
             reply_from: from,
@@ -211,14 +218,13 @@ defmodule H.Session.Server.Commands do
       {:put_submission, sub}
     ]
 
-    staged = %{
+    staged = %StagedBatch{
       raw_item:
         {:command, from,
          %{command: "submit", conversation_id: cid, request_id: req_id, args: args}},
       writes: writes,
-      conv_events: %{cid => %{entries: [entry], doc_ops: %{}}},
+      conv_events: %{cid => %ConversationEvents{entries: [entry]}},
       submissions: [sub],
-      effects: [],
       reply_from: from,
       receipt: Submission.to_receipt(sub, state.seq)
     }
@@ -273,14 +279,13 @@ defmodule H.Session.Server.Commands do
           {:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", next_inbox)}
         ]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{command: "submit", conversation_id: cid, request_id: req_id, args: args}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"inbox" => [doc_op]}}},
+          conv_events: %{cid => %ConversationEvents{doc_ops: %{"inbox" => [doc_op]}}},
           submissions: [sub],
-          effects: [],
           reply_from: from,
           receipt: Submission.to_receipt(sub, state.seq)
         }
@@ -340,12 +345,12 @@ defmodule H.Session.Server.Commands do
           %{"live" => [["replace", next_live]]}
           |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{command: "submit", conversation_id: cid, request_id: req_id, args: args}},
           writes: writes,
-          conv_events: %{cid => %{entries: all_entries, doc_ops: doc_ops}},
+          conv_events: %{cid => %ConversationEvents{entries: all_entries, doc_ops: doc_ops}},
           submissions: [sub],
           effects: [{:spawn_generation, cid, gen_task.id}],
           reply_from: from,
@@ -406,7 +411,7 @@ defmodule H.Session.Server.Commands do
           %{"live" => [["replace", next_live]]}
           |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{
@@ -416,7 +421,7 @@ defmodule H.Session.Server.Commands do
                args: %{type: "continue"}
              }},
           writes: writes,
-          conv_events: %{cid => %{entries: drained_entries, doc_ops: doc_ops}},
+          conv_events: %{cid => %ConversationEvents{entries: drained_entries, doc_ops: doc_ops}},
           submissions: [sub],
           effects: [{:spawn_generation, cid, gen_task.id}],
           reply_from: from,
@@ -446,7 +451,7 @@ defmodule H.Session.Server.Commands do
           {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
         ]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{
@@ -456,9 +461,10 @@ defmodule H.Session.Server.Commands do
                args: %{type: "continue"}
              }},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
           submissions: [sub],
-          effects: [],
           reply_from: from,
           receipt: Submission.to_receipt(sub, state.seq)
         }
@@ -468,7 +474,8 @@ defmodule H.Session.Server.Commands do
     end
   end
 
-  defp stage_fork(from, parent_cid, req_id, fp, args, state, submit?) do
+  defp stage_fork(from, parent_cid, req_id, fp, args, state, mode)
+       when mode in [:fork_only, :fork_and_submit] do
     at_entry_id = args.at_entry_id
     now = System.system_time(:millisecond)
 
@@ -508,104 +515,107 @@ defmodule H.Session.Server.Commands do
            Document.wrap("usage", fork_docs["usage"])}
         ]
 
-        if submit? do
-          {:ok, entry_id, store} = Storage.mint_id(state.store)
-          {:ok, sub_id, store} = Storage.mint_id(store)
-          state = %{state | store: store}
+        case mode do
+          :fork_and_submit ->
+            {:ok, entry_id, store} = Storage.mint_id(state.store)
+            {:ok, sub_id, store} = Storage.mint_id(store)
+            state = %{state | store: store}
 
-          content = State.normalize_content(args.content)
-          entry = State.build_entry(entry_id, child_cid, "user", %{"content" => content}, now)
-          state = State.record_entry(state, child_cid, entry_id)
+            content = State.normalize_content(args.content)
+            entry = State.build_entry(entry_id, child_cid, "user", %{"content" => content}, now)
+            state = State.record_entry(state, child_cid, entry_id)
 
-          sub =
-            Submission.new(%{
-              id: sub_id,
-              request_id: req_id,
-              fingerprint: fp,
-              kind: "fork_and_submit",
-              status: "placed",
-              conversation_id: child_cid,
-              entry_id: entry_id,
-              when_busy: Map.get(args, :when_busy, "follow_up"),
-              when_idle: Map.get(args, :when_idle, "start"),
-              created_at: now
-            })
+            sub =
+              Submission.new(%{
+                id: sub_id,
+                request_id: req_id,
+                fingerprint: fp,
+                kind: "fork_and_submit",
+                status: "placed",
+                conversation_id: child_cid,
+                entry_id: entry_id,
+                when_busy: Map.get(args, :when_busy, "follow_up"),
+                when_idle: Map.get(args, :when_idle, "start"),
+                created_at: now
+              })
 
-          {gen_task, next_live, state} =
-            Submissions.start_pending_generation(child_cid, [sub_id], state, now)
+            {gen_task, next_live, state} =
+              Submissions.start_pending_generation(child_cid, [sub_id], state, now)
 
-          writes =
-            base_writes ++
-              [
-                {:append_entry, entry},
-                {:put_submission, sub},
-                {:put_task, gen_task},
-                {:put_doc, {:conversation, child_cid, "live"}, Document.wrap("live", next_live)}
-              ]
+            writes =
+              base_writes ++
+                [
+                  {:append_entry, entry},
+                  {:put_submission, sub},
+                  {:put_task, gen_task},
+                  {:put_doc, {:conversation, child_cid, "live"}, Document.wrap("live", next_live)}
+                ]
 
-          doc_ops = %{
-            "agent" => [["replace", fork_docs["agent"]]],
-            "live" => [["replace", next_live]],
-            "inbox" => [["replace", fork_docs["inbox"]]],
-            "usage" => [["replace", fork_docs["usage"]]]
-          }
+            doc_ops = %{
+              "agent" => [["replace", fork_docs["agent"]]],
+              "live" => [["replace", next_live]],
+              "inbox" => [["replace", fork_docs["inbox"]]],
+              "usage" => [["replace", fork_docs["usage"]]]
+            }
 
-          staged = %{
-            raw_item:
-              {:command, from,
-               %{
-                 command: "fork_and_submit",
-                 conversation_id: parent_cid,
-                 request_id: req_id,
-                 args: args
-               }},
-            writes: writes,
-            conv_events: %{child_cid => %{entries: [entry], doc_ops: doc_ops}},
-            submissions: [sub],
-            effects: [{:spawn_generation, child_cid, gen_task.id}],
-            reply_from: from,
-            receipt: Submission.to_receipt(sub, state.seq)
-          }
+            staged = %StagedBatch{
+              raw_item:
+                {:command, from,
+                 %{
+                   command: "fork_and_submit",
+                   conversation_id: parent_cid,
+                   request_id: req_id,
+                   args: args
+                 }},
+              writes: writes,
+              conv_events: %{
+                child_cid => %ConversationEvents{entries: [entry], doc_ops: doc_ops}
+              },
+              submissions: [sub],
+              effects: [{:spawn_generation, child_cid, gen_task.id}],
+              reply_from: from,
+              receipt: Submission.to_receipt(sub, state.seq)
+            }
 
-          {:batch, staged, state}
-        else
-          {:ok, sub_id, store} = Storage.mint_id(state.store)
-          state = %{state | store: store}
+            {:batch, staged, state}
 
-          sub =
-            Submission.new(%{
-              id: sub_id,
-              request_id: req_id,
-              fingerprint: fp,
-              kind: "fork",
-              status: "done",
-              conversation_id: child_cid,
-              entry_id: at_entry_id,
-              created_at: now
-            })
+          :fork_only ->
+            {:ok, sub_id, store} = Storage.mint_id(state.store)
+            state = %{state | store: store}
 
-          writes = base_writes ++ [{:put_submission, sub}]
+            sub =
+              Submission.new(%{
+                id: sub_id,
+                request_id: req_id,
+                fingerprint: fp,
+                kind: "fork",
+                status: "done",
+                conversation_id: child_cid,
+                entry_id: at_entry_id,
+                created_at: now
+              })
 
-          doc_ops = %{
-            "agent" => [["replace", fork_docs["agent"]]],
-            "live" => [["replace", fork_docs["live"]]],
-            "inbox" => [["replace", fork_docs["inbox"]]],
-            "usage" => [["replace", fork_docs["usage"]]]
-          }
+            writes = base_writes ++ [{:put_submission, sub}]
 
-          staged = %{
-            raw_item:
-              {:command, from,
-               %{command: "fork", conversation_id: parent_cid, request_id: req_id, args: args}},
-            writes: writes,
-            conv_events: %{child_cid => %{entries: [], doc_ops: doc_ops}},
-            submissions: [sub],
-            effects: [],
-            reply_from: from,
-            receipt: Submission.to_receipt(sub, state.seq)
-          }
+            doc_ops = %{
+              "agent" => [["replace", fork_docs["agent"]]],
+              "live" => [["replace", fork_docs["live"]]],
+              "inbox" => [["replace", fork_docs["inbox"]]],
+              "usage" => [["replace", fork_docs["usage"]]]
+            }
 
-          {:batch, staged, state}
+            staged = %StagedBatch{
+              raw_item:
+                {:command, from,
+                 %{command: "fork", conversation_id: parent_cid, request_id: req_id, args: args}},
+              writes: writes,
+              conv_events: %{child_cid => %ConversationEvents{doc_ops: doc_ops}},
+              submissions: [sub],
+              reply_from: from,
+              receipt: Submission.to_receipt(sub, state.seq)
+            }
+
+            {:batch, staged, state}
         end
 
       {:error, :entry_not_visible, state} ->
@@ -662,12 +672,12 @@ defmodule H.Session.Server.Commands do
           []
         end
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item:
           {:command, from,
            %{command: "configure", conversation_id: cid, request_id: req_id, args: args}},
         writes: writes,
-        conv_events: %{cid => %{entries: [], doc_ops: %{"agent" => doc_ops}}},
+        conv_events: %{cid => %ConversationEvents{doc_ops: %{"agent" => doc_ops}}},
         submissions: [sub],
         effects: wake_effects,
         reply_from: from,
@@ -699,11 +709,10 @@ defmodule H.Session.Server.Commands do
     if writes == [] do
       {:immediate, from, {:ok, %{aborted_conversations: 0, seq: state.seq}}, [], state}
     else
-      staged = %{
+      staged = %StagedBatch{
         raw_item: {:abort_all, from, reason},
         writes: writes,
         conv_events: conv_events,
-        submissions: [],
         effects: effects,
         reply_from: from,
         receipt: %{aborted_conversations: aborted_count}
@@ -728,26 +737,23 @@ defmodule H.Session.Server.Commands do
           {id, %{acc_st | store: store}}
         end)
 
+      normalized_seeds = Enum.map(raw_entries, &normalize_seed_entry(&1, now))
+
       source_ids =
-        raw_entries
+        normalized_seeds
         |> Enum.zip(ids)
-        |> Enum.reduce(%{}, fn {raw, id}, acc ->
-          case Map.get(raw, :id) || Map.get(raw, "id") do
-            source_id when is_integer(source_id) -> Map.put(acc, source_id, id)
-            _ -> acc
-          end
+        |> Enum.reduce(%{}, fn {%{source_id: source_id}, id}, acc ->
+          if is_integer(source_id), do: Map.put(acc, source_id, id), else: acc
         end)
 
-      with {:ok, entries} <- build_seed_entries(raw_entries, ids, source_ids, cid, now) do
+      with {:ok, entries} <- build_seed_entries(normalized_seeds, ids, source_ids, cid) do
         state = Enum.reduce(ids, state, &State.record_entry(&2, cid, &1))
         writes = Enum.map(entries, &{:append_entry, &1})
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:seed_entries, from, cid, raw_entries},
           writes: writes,
-          conv_events: %{cid => %{entries: entries, doc_ops: %{}}},
-          submissions: [],
-          effects: [],
+          conv_events: %{cid => %ConversationEvents{entries: entries}},
           reply_from: from,
           receipt: %{seeded: length(entries)}
         }
@@ -759,17 +765,32 @@ defmodule H.Session.Server.Commands do
     end
   end
 
-  defp build_seed_entries(raw_entries, ids, source_ids, cid, now) do
-    raw_entries
-    |> Enum.zip(ids)
-    |> Enum.reduce_while({:ok, []}, fn {raw, id}, {:ok, acc} ->
-      kind = Map.get(raw, :kind) || Map.get(raw, "kind")
-      data = Map.get(raw, :data) || Map.get(raw, "data") || %{}
-      created_at = Map.get(raw, :created_at) || Map.get(raw, "created_at") || now
+  defp normalize_seed_entry(raw, now) when is_map(raw) do
+    %{
+      source_id: fetch_seed_field(raw, :id, "id"),
+      kind: fetch_seed_field(raw, :kind, "kind"),
+      data: State.stringify_json(fetch_seed_field(raw, :data, "data") || %{}),
+      created_at: fetch_seed_field(raw, :created_at, "created_at") || now
+    }
+  end
 
-      case remap_seed_compaction(kind, data, source_ids) do
-        {:ok, data} -> {:cont, {:ok, [State.build_entry(id, cid, kind, data, created_at) | acc]}}
-        {:error, _} = error -> {:halt, error}
+  defp fetch_seed_field(map, atom_key, str_key) do
+    case Map.fetch(map, atom_key) do
+      {:ok, val} -> val
+      :error -> Map.get(map, str_key)
+    end
+  end
+
+  defp build_seed_entries(normalized_seeds, ids, source_ids, cid) do
+    normalized_seeds
+    |> Enum.zip(ids)
+    |> Enum.reduce_while({:ok, []}, fn {seed, id}, {:ok, acc} ->
+      case remap_seed_compaction(seed.kind, seed.data, source_ids) do
+        {:ok, data} ->
+          {:cont, {:ok, [State.build_entry(id, cid, seed.kind, data, seed.created_at) | acc]}}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
     |> case do
@@ -779,9 +800,7 @@ defmodule H.Session.Server.Commands do
   end
 
   defp remap_seed_compaction("compaction", data, source_ids) when is_map(data) do
-    boundary = Map.get(data, "kept_from_id") || Map.get(data, :kept_from_id)
-
-    case boundary do
+    case Map.get(data, "kept_from_id") do
       nil ->
         {:ok, data}
 
@@ -792,7 +811,7 @@ defmodule H.Session.Server.Commands do
       id when is_integer(id) ->
         case Map.fetch(source_ids, id) do
           {:ok, new_id} ->
-            {:ok, data |> Map.delete(:kept_from_id) |> Map.put("kept_from_id", new_id)}
+            {:ok, Map.put(data, "kept_from_id", new_id)}
 
           :error ->
             {:error, {:bad_request, "compaction boundary not in seeded entries"}}
@@ -819,7 +838,7 @@ defmodule H.Session.Server.Commands do
     active_compactions = active_for.("compaction")
 
     if active_gens == [] and active_shells == [] and active_compactions == [] do
-      {[], %{entries: [], doc_ops: %{}}, [], false, state}
+      {[], %ConversationEvents{}, [], false, state}
     else
       {abort_writes, state, kill_effects} =
         Enum.reduce(active_gens, {[], state, []}, fn gen_task, {acc_w, acc_s, acc_eff} ->
@@ -854,7 +873,11 @@ defmodule H.Session.Server.Commands do
           _ -> []
         end)
 
-      ev = %{entries: appended, doc_ops: %{"live" => [["replace", next_live]]}}
+      ev = %ConversationEvents{
+        entries: appended,
+        doc_ops: %{"live" => [["replace", next_live]]}
+      }
+
       {all_abort_writes, ev, all_kill_effects, true, state}
     end
   end
@@ -870,14 +893,11 @@ defmodule H.Session.Server.Commands do
           System.system_time(:millisecond)
         )
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item: {:stop_workspace_holder, cwd, holder, lease_id},
         writes: writes,
         conv_events: %{cid => ev},
-        submissions: [],
-        effects: effects,
-        reply_from: nil,
-        receipt: nil
+        effects: effects
       }
 
       {:batch, staged, state}
@@ -915,7 +935,7 @@ defmodule H.Session.Server.Commands do
       writes =
         [{:check, {:unique_request_id, req_id, fp}}, {:put_submission, sub}] ++ all_abort_writes
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item:
           {:command, from,
            %{command: command, conversation_id: cid, request_id: req_id, args: args}},
@@ -990,7 +1010,7 @@ defmodule H.Session.Server.Commands do
                 _ ->
                   aborted = Task.abort(task, reason, now)
                   st = State.put_task(state, aborted)
-                  {[{:put_task, aborted}], %{entries: [], doc_ops: %{}}, [], st}
+                  {[{:put_task, aborted}], %ConversationEvents{}, [], st}
               end
 
             sub =
@@ -1009,7 +1029,7 @@ defmodule H.Session.Server.Commands do
               [{:check, {:unique_request_id, req_id, fp}}, {:put_submission, sub}] ++
                 abort_writes
 
-            staged = %{
+            staged = %StagedBatch{
               raw_item:
                 {:command, from,
                  %{command: "abort", conversation_id: cid, request_id: req_id, args: args}},
@@ -1058,7 +1078,7 @@ defmodule H.Session.Server.Commands do
         _ -> []
       end)
 
-    %{entries: appended, doc_ops: %{"live" => [["replace", live]]}}
+    %ConversationEvents{entries: appended, doc_ops: %{"live" => [["replace", live]]}}
   end
 
   defp stage_approve_tool(from, cid, req_id, fp, args, state) do
@@ -1126,7 +1146,7 @@ defmodule H.Session.Server.Commands do
                 {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
               ]
 
-              staged = %{
+              staged = %StagedBatch{
                 raw_item:
                   {:command, from,
                    %{
@@ -1136,7 +1156,9 @@ defmodule H.Session.Server.Commands do
                      args: args
                    }},
                 writes: writes,
-                conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", live]]}}},
+                conv_events: %{
+                  cid => %ConversationEvents{doc_ops: %{"live" => [["replace", live]]}}
+                },
                 submissions: [sub],
                 effects: [{:spawn_tool, cid, pending_task.id}],
                 reply_from: from,
@@ -1278,16 +1300,15 @@ defmodule H.Session.Server.Commands do
             {:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", remaining_inbox)}
           ]
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item:
           {:command, from,
            %{command: "withdraw", conversation_id: cid, request_id: req_id, args: args}},
         writes: writes,
         conv_events: %{
-          cid => %{entries: [], doc_ops: %{"inbox" => [["replace", remaining_inbox]]}}
+          cid => %ConversationEvents{doc_ops: %{"inbox" => [["replace", remaining_inbox]]}}
         },
         submissions: [sub],
-        effects: [],
         reply_from: from,
         receipt: Submission.to_receipt(sub, state.seq)
       }
@@ -1333,14 +1354,13 @@ defmodule H.Session.Server.Commands do
         {:put_submission, sub}
       ]
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item:
           {:command, from,
            %{command: "rename", conversation_id: cid, request_id: req_id, args: args}},
         writes: writes,
-        conv_events: %{cid => %{entries: [], doc_ops: %{}}},
+        conv_events: %{cid => %ConversationEvents{}},
         submissions: [sub],
-        effects: [],
         reply_from: from,
         receipt: Submission.to_receipt(sub, state.seq)
       }
@@ -1404,7 +1424,7 @@ defmodule H.Session.Server.Commands do
 
         state = State.put_task(state, task)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item:
             {:command, from,
              %{command: "compact", conversation_id: cid, request_id: req_id, args: args}},
@@ -1413,9 +1433,7 @@ defmodule H.Session.Server.Commands do
             {:put_submission, sub},
             {:put_task, task}
           ],
-          conv_events: %{},
           submissions: [sub],
-          effects: [],
           reply_from: from,
           receipt: Submission.to_receipt(sub, state.seq)
         }
@@ -1491,13 +1509,13 @@ defmodule H.Session.Server.Commands do
               {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
             ]
 
-            staged = %{
+            staged = %StagedBatch{
               raw_item:
                 {:command, from,
                  %{command: "compact", conversation_id: cid, request_id: req_id, args: args}},
               writes: writes,
               conv_events: %{
-                cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}
+                cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
               },
               submissions: [sub],
               effects: [{:spawn_compaction, cid, task_id}],
@@ -1583,7 +1601,7 @@ defmodule H.Session.Server.Commands do
             ]
           )
 
-      prev_ev = Map.get(staged.conv_events, cid, %{entries: [], doc_ops: %{}})
+      prev_ev = Map.get(staged.conv_events, cid, %ConversationEvents{})
 
       next_doc_ops =
         prev_ev.doc_ops
@@ -1594,7 +1612,7 @@ defmodule H.Session.Server.Commands do
         staged
         | writes: next_writes,
           conv_events:
-            Map.put(staged.conv_events, cid, %{
+            Map.put(staged.conv_events, cid, %ConversationEvents{
               entries: prev_ev.entries ++ drained_entries,
               doc_ops: next_doc_ops
             }),

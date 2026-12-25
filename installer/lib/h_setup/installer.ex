@@ -392,7 +392,14 @@ defmodule HSetup.Installer do
                :ok <- link_tool(Path.join(current_link, "bin/hi"), Path.join(bin_dir, "hi")),
                :ok <- maybe_link_import(dest, current_link, bin_dir),
                :ok <- maybe_link_mcp(dest, current_link, bin_dir),
-               :ok <- maybe_setup_service(opts.service, os, current_link, data_dir, log) do
+               :ok <-
+                 maybe_setup_service(
+                   if(opts.service, do: :install_service, else: :skip_service),
+                   os,
+                   current_link,
+                   data_dir,
+                   log
+                 ) do
             log.("Installed #{release_id} -> #{current_link}")
 
             if previous_release do
@@ -654,9 +661,9 @@ defmodule HSetup.Installer do
     end
   end
 
-  defp maybe_setup_service(false, _os, _current_link, _data_dir, _log), do: :ok
+  defp maybe_setup_service(:skip_service, _os, _current_link, _data_dir, _log), do: :ok
 
-  defp maybe_setup_service(true, "darwin", current_link, data_dir, log) do
+  defp maybe_setup_service(:install_service, "darwin", current_link, data_dir, log) do
     with :ok <- File.mkdir_p(data_dir),
          :ok <- File.chmod(data_dir, 0o700) do
       hi = Path.join(current_link, "bin/hi")
@@ -685,7 +692,7 @@ defmodule HSetup.Installer do
     end
   end
 
-  defp maybe_setup_service(true, "linux", current_link, data_dir, log) do
+  defp maybe_setup_service(:install_service, "linux", current_link, data_dir, log) do
     xdg = System.get_env("XDG_CONFIG_HOME") || Path.join(System.user_home!(), ".config")
     unit_dir = Path.join(xdg, "systemd/user")
     unit_path = Path.join(unit_dir, "harness-daemon.service")

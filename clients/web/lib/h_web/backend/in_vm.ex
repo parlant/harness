@@ -22,7 +22,23 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def list_harnesses(opts \\ []) do
-    H.Daemon.list_harnesses(daemon_opts(opts))
+    opts
+    |> daemon_opts()
+    |> H.Daemon.list_harnesses()
+    |> Enum.map(&normalize_harness/1)
+  end
+
+  defp normalize_harness(h) when is_map(h) do
+    base = %{
+      id: h["id"],
+      name: h["name"],
+      description: h["description"]
+    }
+
+    case Map.fetch(h, "aliases") do
+      {:ok, aliases} when is_list(aliases) -> Map.put(base, :aliases, aliases)
+      _ -> base
+    end
   end
 
   @impl HWeb.Backend

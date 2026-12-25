@@ -10,7 +10,7 @@ defmodule H.Session.Signals do
   """
 
   alias H.{Document, Storage, Submission, Task}
-  alias H.Session.Server.{State, Stream, Tools}
+  alias H.Session.Server.{StagedBatch, State, Stream, Tools}
 
   @max_history_records 512
 
@@ -143,12 +143,9 @@ defmodule H.Session.Signals do
 
           {:batch, staged, state}
         else
-          staged = %{
+          staged = %StagedBatch{
             raw_item: {:deliver_signal, from, params},
             writes: [signals_write],
-            conv_events: %{},
-            submissions: [],
-            effects: [],
             reply_from: from,
             receipt: to_receipt(record, state.seq)
           }

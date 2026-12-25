@@ -164,7 +164,6 @@
                   card={card}
                   child={@catalog.by_id[card.child_id]}
                   can_fork?={@session != nil && @session.status != "archived"}
-                  active_task_id={active_subagent_task_id(card.child_id, @tasks)}
                 />
               <% true -> %>
                 <ConversationComponents.entry_card

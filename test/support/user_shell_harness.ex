@@ -334,7 +334,7 @@ defmodule H.Test.UserShellHarness do
   def terminate(_reason, state) do
     Enum.each(state.workers, fn {_aid, w} ->
       Process.demonitor(w.monitor_ref, [:flush])
-      if w[:abort_ref], do: send(w.pid, {:abort_exec, w.abort_ref})
+      if w.abort_ref, do: send(w.pid, {:abort_exec, w.abort_ref})
 
       if is_pid(w.pid) and Process.alive?(w.pid) do
         Elixir.Task.Supervisor.terminate_child(state.task_sup, w.pid)
@@ -392,8 +392,8 @@ defmodule H.Test.UserShellHarness do
 
   defp apply_effects([{:kill_worker, attempt_id, pid, ref} | rest], state) do
     Process.demonitor(ref, [:flush])
-    worker = state.workers[attempt_id]
-    if worker && worker[:abort_ref], do: send(pid, {:abort_exec, worker.abort_ref})
+    worker = Map.get(state.workers, attempt_id)
+    if worker && worker.abort_ref, do: send(pid, {:abort_exec, worker.abort_ref})
 
     if is_pid(pid) and Process.alive?(pid) do
       Elixir.Task.Supervisor.terminate_child(state.task_sup, pid)

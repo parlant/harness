@@ -362,7 +362,12 @@ defmodule H.Provider.ReqLLM.Catalog do
   def get_nested(val, []), do: val
 
   def get_nested(map, [key | rest]) when is_map(map) do
-    next = Map.get(map, key) || Map.get(map, Atom.to_string(key))
+    next =
+      case Map.fetch(map, key) do
+        {:ok, val} -> val
+        :error -> Map.get(map, Atom.to_string(key))
+      end
+
     get_nested(next, rest)
   end
 

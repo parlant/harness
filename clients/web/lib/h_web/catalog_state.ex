@@ -189,12 +189,14 @@ defmodule HWeb.CatalogState do
     }
   end
 
-  @doc "Resolves the branch to open for a session-only URL from its session detail."
+  @doc "Resolves the branch to open for a session-only URL from its normalized session detail."
   @spec resume_conversation_id(map()) :: String.t()
-  def resume_conversation_id(session) do
-    normalize_id_string(field(session, :resume_conversation_id, "resume_conversation_id")) ||
-      normalize_id_string(field(session, :root_conversation_id, "root_conversation_id")) || "1"
+  def resume_conversation_id(session) when is_map(session) do
+    normalize_id_string(Map.get(session, :resume_conversation_id)) ||
+      normalize_id_string(Map.get(session, :root_conversation_id)) || "1"
   end
+
+  def resume_conversation_id(_), do: "1"
 
   @doc "Normalizes an optional `parent` lineage map (atom or string keys)."
   @spec normalize_parent(term()) :: parent_ref() | nil
@@ -221,7 +223,7 @@ defmodule HWeb.CatalogState do
   @spec root_session?(map()) :: boolean()
   def root_session?(%{parent: nil}), do: true
   def root_session?(%{parent: _}), do: false
-  def root_session?(session) when is_map(session), do: is_nil(field(session, :parent, "parent"))
+  def root_session?(session) when is_map(session), do: true
   def root_session?(_), do: false
 
   @doc "Returns `true` when the session is a spawned subsession (`parent != nil`)."

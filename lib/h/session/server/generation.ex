@@ -9,7 +9,16 @@ defmodule H.Session.Server.Generation do
 
   alias H.{Context, Document, Storage, Task}
   alias H.Session.Compaction
-  alias H.Session.Server.{State, Stream, Submissions, Tools}
+
+  alias H.Session.Server.{
+    ConversationEvents,
+    StagedBatch,
+    State,
+    Stream,
+    Submissions,
+    Tools,
+    Worker
+  }
 
   @max_retry_backoff_ms 60_000
   @wait_topic_regex ~r/\A[a-z0-9:._-]+\z/
@@ -160,7 +169,7 @@ defmodule H.Session.Server.Generation do
                            req =
                              Compaction.build_request(prep, agent,
                                instructions: instructions,
-                               model: Map.get(agent, "model") || Map.get(agent, :model)
+                               model: Map.get(agent, "model")
                              ),
                            projection = %{
                              session_id: session_id,
@@ -201,7 +210,7 @@ defmodule H.Session.Server.Generation do
 
                 ref = Process.monitor(worker_pid)
 
-                worker_info = %{
+                worker_info = %Worker{
                   task_id: comp_task_id,
                   conv_id: cid,
                   kind: :compaction,
@@ -276,14 +285,11 @@ defmodule H.Session.Server.Generation do
         now = System.system_time(:millisecond)
         {writes, conv_events, effects, state} = wake_sleeping_task(task, state, now)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:wake_task, tid},
           writes: writes,
           conv_events: conv_events,
-          submissions: [],
-          effects: effects,
-          reply_from: nil,
-          receipt: nil
+          effects: effects
         }
 
         {:batch, staged, state}
@@ -316,14 +322,11 @@ defmodule H.Session.Server.Generation do
           {acc_w ++ w, Map.merge(acc_ev, ev), acc_eff ++ eff, next_st}
         end)
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item: {:wait_signal, topic},
         writes: writes,
         conv_events: conv_events,
-        submissions: [],
-        effects: effects ++ [{:maybe_unwatch_wait_signal, topic}],
-        reply_from: nil,
-        receipt: nil
+        effects: effects ++ [{:maybe_unwatch_wait_signal, topic}]
       }
 
       {:batch, staged, state}
@@ -625,7 +628,9 @@ defmodule H.Session.Server.Generation do
       {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
     ]
 
-    conv_events = %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}}
+    conv_events = %{
+      cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+    }
 
     effects =
       [{:cancel_wake_timer, tid}] ++
@@ -659,7 +664,9 @@ defmodule H.Session.Server.Generation do
       {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
     ]
 
-    conv_events = %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}}
+    conv_events = %{
+      cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+    }
 
     effects =
       [{:cancel_wake_timer, tid}] ++
@@ -717,20 +724,7 @@ defmodule H.Session.Server.Generation do
 
   defp inference_config(state), do: state.provider_config
 
-  defp stream_timeout_ms(config) when is_map(config) do
-    case Map.get(config, :receive_timeout) || Map.get(config, "receive_timeout") do
-      ms when is_integer(ms) and ms > 0 -> ms
-      _ -> 300_000
-    end
-  end
-
-  defp stream_timeout_ms(config) when is_list(config) do
-    case Keyword.get(config, :receive_timeout) do
-      ms when is_integer(ms) and ms > 0 -> ms
-      _ -> 300_000
-    end
-  end
-
+  defp stream_timeout_ms(%{receive_timeout: ms}) when is_integer(ms) and ms > 0, do: ms
   defp stream_timeout_ms(_), do: 300_000
 
   defp dispatch_policy(H.Provider.ReqLLM, config, model) do
@@ -825,7 +819,7 @@ defmodule H.Session.Server.Generation do
 
         ref = Process.monitor(worker_pid)
 
-        worker_info = %{
+        worker_info = %Worker{
           task_id: gen_task_id,
           conv_id: cid,
           kind: :generation,
@@ -985,14 +979,11 @@ defmodule H.Session.Server.Generation do
         |> maybe_put_non_empty_ops("usage", usage_ops)
         |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
-      staged = %{
+      staged = %StagedBatch{
         raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
         writes: writes,
-        conv_events: %{cid => %{entries: all_entries, doc_ops: doc_ops}},
-        submissions: [],
-        effects: next_effects,
-        reply_from: nil,
-        receipt: nil
+        conv_events: %{cid => %ConversationEvents{entries: all_entries, doc_ops: doc_ops}},
+        effects: next_effects
       }
 
       {:batch, staged, state}
@@ -1068,14 +1059,11 @@ defmodule H.Session.Server.Generation do
             %{"live" => [["replace", next_live]]}
             |> maybe_put_non_empty_ops("usage", usage_ops)
 
-          staged = %{
+          staged = %StagedBatch{
             raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
             writes: writes,
-            conv_events: %{cid => %{entries: all_entries, doc_ops: doc_ops}},
-            submissions: [],
-            effects: promotion_effects,
-            reply_from: nil,
-            receipt: nil
+            conv_events: %{cid => %ConversationEvents{entries: all_entries, doc_ops: doc_ops}},
+            effects: promotion_effects
           }
 
           {:batch, staged, state}
@@ -1145,14 +1133,11 @@ defmodule H.Session.Server.Generation do
             %{"live" => [["replace", next_live]]}
             |> maybe_put_non_empty_ops("usage", usage_ops)
 
-          staged = %{
+          staged = %StagedBatch{
             raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:ok, resp}}},
             writes: writes,
-            conv_events: %{cid => %{entries: [entry], doc_ops: doc_ops}},
-            submissions: [],
-            effects: spawn_effects,
-            reply_from: nil,
-            receipt: nil
+            conv_events: %{cid => %ConversationEvents{entries: [entry], doc_ops: doc_ops}},
+            effects: spawn_effects
           }
 
           {:batch, staged, state}
@@ -1235,14 +1220,16 @@ defmodule H.Session.Server.Generation do
         _ -> []
       end)
 
-    staged = %{
+    staged = %StagedBatch{
       raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:cancelled, %{}}}},
       writes: writes,
-      conv_events: %{cid => %{entries: appended, doc_ops: %{"live" => [["replace", next_live]]}}},
-      submissions: [],
-      effects: effects,
-      reply_from: nil,
-      receipt: nil
+      conv_events: %{
+        cid => %ConversationEvents{
+          entries: appended,
+          doc_ops: %{"live" => [["replace", next_live]]}
+        }
+      },
+      effects: effects
     }
 
     {:batch, staged, state}
@@ -1257,14 +1244,13 @@ defmodule H.Session.Server.Generation do
         {writes, next_live, effects, state} =
           schedule_inference_wait(gen_task, cid, state.docs[cid]["live"], state, now, err)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:error, err}}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
+          effects: effects
         }
 
         {:batch, staged, state}
@@ -1281,14 +1267,13 @@ defmodule H.Session.Server.Generation do
             err
           )
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:error, err}}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: [{:arm_wake_timer, gen_task.id, delay_ms}],
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
+          effects: [{:arm_wake_timer, gen_task.id, delay_ms}]
         }
 
         {:batch, staged, state}
@@ -1327,18 +1312,17 @@ defmodule H.Session.Server.Generation do
               {[], live, [], State.put_doc(state, cid, "live", live)}
           end
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, gen_task.id, :none, {:generation_result, {:error, err}}},
           writes:
             [{:put_task, done_task}] ++
               sub_writes ++
               promotion_writes ++
               [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}],
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
+          effects: effects
         }
 
         {:batch, staged, state}
@@ -1372,14 +1356,12 @@ defmodule H.Session.Server.Generation do
             sub_writes ++
             [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:ok, result}}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: [],
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          }
         }
 
         {:batch, staged, state}
@@ -1487,14 +1469,11 @@ defmodule H.Session.Server.Generation do
           |> maybe_put_non_empty_ops("usage", usage_ops)
           |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:ok, result}}},
           writes: writes,
-          conv_events: %{cid => %{entries: all_entries, doc_ops: doc_ops}},
-          submissions: [],
-          effects: next_effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{cid => %ConversationEvents{entries: all_entries, doc_ops: doc_ops}},
+          effects: next_effects
         }
 
         {:batch, staged, state}
@@ -1577,14 +1556,13 @@ defmodule H.Session.Server.Generation do
         {writes, next_live, effects, state} =
           schedule_inference_wait(comp_task, cid, live, state, now, err)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:error, err}}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: effects,
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
+          effects: effects
         }
 
         {:batch, staged, state}
@@ -1593,14 +1571,13 @@ defmodule H.Session.Server.Generation do
         {writes, next_live, delay_ms, state} =
           schedule_inference_retry(comp_task, cid, live, retry_count, state, now, err)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:error, err}}},
           writes: writes,
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: [{:arm_wake_timer, comp_task.id, delay_ms}],
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          },
+          effects: [{:arm_wake_timer, comp_task.id, delay_ms}]
         }
 
         {:batch, staged, state}
@@ -1625,17 +1602,15 @@ defmodule H.Session.Server.Generation do
           |> State.put_task(done_task)
           |> State.put_doc(cid, "live", next_live)
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_done, comp_task.id, :none, {:compaction_result, {:error, err}}},
           writes:
             [{:put_task, done_task}] ++
               sub_writes ++
               [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}],
-          conv_events: %{cid => %{entries: [], doc_ops: %{"live" => [["replace", next_live]]}}},
-          submissions: [],
-          effects: [],
-          reply_from: nil,
-          receipt: nil
+          conv_events: %{
+            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+          }
         }
 
         {:batch, staged, state}

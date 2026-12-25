@@ -7,7 +7,17 @@ defmodule H.Session.Server.Recovery do
 
   alias H.{Document, Storage, Submission, Task}
   alias H.Session.{Signals, UserShell}
-  alias H.Session.Server.{Commands, Generation, State, Stream, Submissions, Tools}
+
+  alias H.Session.Server.{
+    Commands,
+    ConversationEvents,
+    Generation,
+    StagedBatch,
+    State,
+    Stream,
+    Submissions,
+    Tools
+  }
 
   @default_persist_within_ms 1_000
   @default_ephemeral_interval_ms 50
@@ -49,45 +59,45 @@ defmodule H.Session.Server.Recovery do
   def init_from_store(store, opts, session_id) do
     with {:ok, bootstrap, store} <- Storage.read_bootstrap(store) do
       meta = bootstrap.session_meta || %{}
-      cwd = Keyword.get(opts, :cwd) || Map.get(meta, :cwd) || Map.get(meta, "cwd")
+      cwd = Keyword.get(opts, :cwd) || Map.get(meta, :cwd)
       execution_env = Keyword.get(opts, :execution_env) || H.ExecutionEnv.Local.new(cwd)
 
       env_id =
         Keyword.get(opts, :env_id) ||
           Map.get(meta, :env_id) ||
-          Map.get(meta, "env_id") ||
           H.ExecutionEnv.env_id(execution_env)
 
       initial_title =
-        cond do
-          Map.has_key?(meta, :title) -> Map.get(meta, :title)
-          Map.has_key?(meta, "title") -> Map.get(meta, "title")
-          true -> Keyword.get(opts, :title)
+        case Map.fetch(meta, :title) do
+          {:ok, title} -> title
+          :error -> Keyword.get(opts, :title)
         end
 
-      title_explicit =
-        Map.get(meta, :title_explicit, Map.get(meta, "title_explicit", false)) == true
+      title_explicit = Map.get(meta, :title_explicit, false) == true
 
       parent =
-        cond do
-          Map.has_key?(meta, :parent) -> Map.get(meta, :parent)
-          Map.has_key?(meta, "parent") -> Map.get(meta, "parent")
-          true -> Keyword.get(opts, :parent)
+        case Map.fetch(meta, :parent) do
+          {:ok, parent} -> parent
+          :error -> Keyword.get(opts, :parent)
         end
 
       role =
-        cond do
-          Map.has_key?(meta, :role) -> Map.get(meta, :role)
-          Map.has_key?(meta, "role") -> Map.get(meta, "role")
-          true -> Keyword.get(opts, :role)
+        case Map.fetch(meta, :role) do
+          {:ok, role} -> role
+          :error -> Keyword.get(opts, :role)
         end
 
-      prev_clean = Map.get(meta, :clean_close, Map.get(meta, "clean_close"))
-      prev_inc = Map.get(meta, :incarnation, Map.get(meta, "incarnation", 0)) || 0
+      prior_close = if Map.get(meta, :clean_close) == true, do: :clean, else: :unclean
+      prev_inc = Map.get(meta, :incarnation, 0) || 0
       incarnation = prev_inc + 1
       now = System.system_time(:millisecond)
 
-      depth = get_in(parent, [:depth]) || get_in(parent, ["depth"]) || 0
+      depth =
+        case parent do
+          %{depth: d} when is_integer(d) -> d
+          _ -> 0
+        end
+
       max_subagent_depth = Keyword.get(opts, :max_subagent_depth, @default_max_subagent_depth)
 
       default_tools =
@@ -239,7 +249,7 @@ defmodule H.Session.Server.Recovery do
       base_meta_write = {:put_session_meta, state.session_meta}
 
       {recovery_writes, recovered_state, recovery_effects} =
-        reconcile_on_open(state, prev_clean, now)
+        reconcile_on_open(state, prior_close, now)
 
       all_writes = [base_meta_write | init_doc_writes] ++ recovery_writes
 
@@ -282,7 +292,7 @@ defmodule H.Session.Server.Recovery do
     end
   end
 
-  def reconcile_on_open(state, clean?, now) do
+  def reconcile_on_open(state, prior_close, now) when prior_close in [:clean, :unclean] do
     # Clean close leaves only potentially interrupted unsafe tools/user_shell running.
     # Do not charge those attempts against the restart budget.
     running_tasks =
@@ -302,7 +312,7 @@ defmodule H.Session.Server.Recovery do
             UserShell.unsafe_task?(task) ->
               UserShell.recover_on_open(task, acc_state, now)
 
-            clean? == true and Tools.unsafe_running_tool?(task) ->
+            prior_close == :clean and Tools.unsafe_running_tool?(task) ->
               Tools.recover_unclean_tool_call(task, acc_state, now)
 
             true ->
@@ -594,16 +604,16 @@ defmodule H.Session.Server.Recovery do
 
         next_live = state.docs[cid]["live"]
 
-        staged = %{
+        staged = %StagedBatch{
           raw_item: {:worker_crashed, tid, attempt_id, :crash},
           writes: all_writes,
           conv_events: %{
-            cid => %{entries: appended, doc_ops: %{"live" => [["replace", next_live]]}}
+            cid => %ConversationEvents{
+              entries: appended,
+              doc_ops: %{"live" => [["replace", next_live]]}
+            }
           },
-          submissions: [],
-          effects: effects,
-          reply_from: nil,
-          receipt: nil
+          effects: effects
         }
 
         {:batch, staged, state}

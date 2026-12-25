@@ -245,8 +245,8 @@ defmodule HWeb.InboxLive do
 
     case Backend.create_session(AgentSettings.create_params(draft)) do
       {:ok, %{session: session}} ->
-        sid = session[:session_id] || session["session_id"]
-        {:noreply, push_navigate(socket, to: InboxFilter.session_path(sid, filter))}
+        {:noreply,
+         push_navigate(socket, to: InboxFilter.session_path(session.session_id, filter))}
 
       {:error, reason} ->
         {:noreply, assign(socket, :new_session, %{draft | error: format_error(reason)})}
