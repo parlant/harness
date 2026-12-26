@@ -727,8 +727,9 @@ defmodule H.ToolCrashRecoveryTest do
 
       refute File.exists?(Path.join(cwd, "x.txt"))
       assert length(Fake.requests(Keyword.fetch!(opts, :provider_config).server)) == 2
+      tool_ref1 = Process.monitor(tool_pid1)
       {:ok, _} = Daemon.stop_session(sid1, %{}, opts)
-      refute Process.alive?(tool_pid1)
+      assert_receive {:DOWN, ^tool_ref1, :process, ^tool_pid1, _reason}, 1_000
 
       snap2 =
         wait_until(fn ->
