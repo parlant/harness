@@ -347,6 +347,7 @@ defmodule HWeb.ConversationComponents do
   attr(:inbox, :list, required: true)
   attr(:tail_activity, :any, default: nil)
   attr(:tasks, :list, default: [])
+  attr(:children, :map, default: %{})
 
   def live_region(assigns) do
     live = assigns.live || %{}
@@ -378,6 +379,8 @@ defmodule HWeb.ConversationComponents do
 
     tool_controls =
       for slot <- active_tools,
+          not (slot["name"] == "subagent" and slot["status"] == "waiting" and
+                 non_empty_string(slot["child_session_id"]) != nil),
           task_id = slot_task_id(slot, approvals),
           do: %{slot: slot, task_id: task_id}
 
@@ -392,7 +395,16 @@ defmodule HWeb.ConversationComponents do
           slot["status"] == "waiting",
           sid = non_empty_string(slot["child_session_id"]) do
         view = get_in(live, ["subagent_waits", slot["id"]]) || %{}
-        %{id: slot["id"], sid: sid, cid: view["conversation_id"], detail: view["detail"]}
+        child = assigns.children[sid]
+
+        %{
+          id: slot["id"],
+          sid: sid,
+          cid: view["conversation_id"],
+          detail: view["detail"],
+          title: (child && child.title) || sid,
+          task_id: slot_task_id(slot, approvals)
+        }
       end
 
     assigns =
@@ -533,25 +545,42 @@ defmodule HWeb.ConversationComponents do
         <p :if={@retry["status"] != "waiting"}>Retry request in progress.</p>
       </div>
       <div
-        :for={sub_wait <- @subagent_waits}
-        id={"subagent-wait-#{sub_wait.id}"}
+        :if={@subagent_waits != []}
+        id="subagent-waits"
         class="retry-banner subagent-wait-banner"
         role="status"
       >
-        <strong>Waiting on subagent <span class="mono">{sub_wait.sid}</span></strong>
-        <p :if={sub_wait.detail}>{sub_wait.detail}</p>
-        <p>
-          <.link
-            navigate={
-              if sub_wait.cid,
-                do: ~p"/sessions/#{sub_wait.sid}/conversations/#{sub_wait.cid}",
-                else: ~p"/sessions/#{sub_wait.sid}"
-            }
-            class="subagent-open-link"
-          >
-            Open subsession
-          </.link>
-        </p>
+        <strong>Waiting on {length(@subagent_waits)} {if length(@subagent_waits) == 1,
+          do: "subagent",
+          else: "subagents"}</strong>
+        <ul class="subagent-wait-list">
+          <li :for={sub_wait <- @subagent_waits} id={"subagent-wait-#{sub_wait.id}"}>
+            <div class="subagent-wait-row">
+              <.link
+                navigate={
+                  if sub_wait.cid,
+                    do: ~p"/sessions/#{sub_wait.sid}/conversations/#{sub_wait.cid}",
+                    else: ~p"/sessions/#{sub_wait.sid}"
+                }
+                class="subagent-open-link"
+                title="Open subsession"
+              >
+                {sub_wait.title}
+              </.link>
+              <button
+                :if={sub_wait.task_id}
+                id={"abort-task-#{sub_wait.task_id}"}
+                type="button"
+                class="btn btn-sm btn-ghost"
+                phx-click="abort_task"
+                phx-value-task-id={sub_wait.task_id}
+              >
+                Abort
+              </button>
+            </div>
+            <p :if={sub_wait.detail} class="muted">{sub_wait.detail}</p>
+          </li>
+        </ul>
       </div>
       <article
         :if={@streaming_text?}
@@ -627,54 +656,75 @@ defmodule HWeb.ConversationComponents do
         true -> nil
       end
 
-    abortable_task_id =
-      if status in ["pending", "running", "sleeping", "retrying", "waiting"],
-        do: assigns.active_task_id || child_parent_task_id(child),
-        else: nil
-
     assigns =
       assign(assigns,
         title: card.title || (child && child.title),
         prompt_preview: preview_text(card.prompt),
         status: status,
         status_class: status_class,
-        abortable_task_id: abortable_task_id
+        status_icon: subagent_status_icon(status),
+        abortable_task_id: assigns.active_task_id
       )
 
     ~H"""
-    <article
+    <div
       id={@id}
-      class="entry-card entry-subagent"
+      class="activity-line entry-subagent"
       data-child-session-id={@card.child_id}
+      data-status={@status}
     >
-      <div class="subagent-card">
-        <div class="subagent-card-head">
-          <span class="badge mono">subagent</span>
-          <span class={["badge mono subagent-status-pill", @status_class]}>{@status}</span>
-          <button
-            :if={@abortable_task_id}
-            id={"abort-subagent-#{@abortable_task_id}"}
-            type="button"
-            class="btn btn-sm btn-ghost"
-            phx-click="abort_task"
-            phx-value-task-id={@abortable_task_id}
-          >
-            Abort
-          </button>
-        </div>
-        <div :if={@title} class="subagent-card-title">{@title}</div>
-        <p :if={@prompt_preview} class="subagent-card-preview muted">{@prompt_preview}</p>
-      </div>
-      <.entry_toolbar
-        entry_id={@card.entry_id}
-        copy_text={@card.prompt}
-        copy_label="Copy prompt"
-        can_fork?={@can_fork?}
-        child_sid={@card.child_id}
-      />
-    </article>
+      <details id={@id <> "-details"} phx-mounted={JS.ignore_attributes("open")}>
+        <summary class="activity-caption">
+          <.icon
+            name={@status_icon}
+            class={if @status_icon == :loader_circle, do: "activity-spinner", else: "toolbar-icon"}
+          />
+          <span class="subagent-activity-title" title={@title}>Subagent{if @title, do: " · #{@title}"}</span>
+          <span class="subagent-activity-status">{@status}</span>
+          <.icon name={:chevron_right} class="activity-chevron toolbar-icon" />
+        </summary>
+        <article class="entry-card">
+          <div class="subagent-card">
+            <div class="subagent-card-head">
+              <span class="badge mono">subagent</span>
+              <span class={["badge mono subagent-status-pill", @status_class]}>{@status}</span>
+              <button
+                :if={@abortable_task_id}
+                id={"abort-subagent-#{@abortable_task_id}"}
+                type="button"
+                class="btn btn-sm btn-ghost"
+                phx-click="abort_task"
+                phx-value-task-id={@abortable_task_id}
+              >
+                Abort
+              </button>
+            </div>
+            <div :if={@title} class="subagent-card-title">{@title}</div>
+            <p :if={@prompt_preview} class="subagent-card-preview muted">{@prompt_preview}</p>
+          </div>
+          <.entry_toolbar
+            entry_id={@card.entry_id}
+            copy_text={@card.prompt}
+            copy_label="Copy prompt"
+            can_fork?={@can_fork?}
+            child_sid={@card.child_id}
+          />
+        </article>
+      </details>
+    </div>
     """
   end
+
+  defp subagent_status_icon(status) when status in ["pending", "running", "sleeping", "retrying"],
+    do: :loader_circle
+
+  defp subagent_status_icon("waiting"), do: :clock
+
+  defp subagent_status_icon(status) when status in ["failed", "error", "quarantined"],
+    do: :triangle_alert
+
+  defp subagent_status_icon(status) when status in ["aborted", "interrupted"], do: :circle_stop
+  defp subagent_status_icon(_), do: :check
 
   defp entry_status(data) when is_map(data) do
     cond do
@@ -808,9 +858,6 @@ defmodule HWeb.ConversationComponents do
   end
 
   defp active_tool_slots(_), do: []
-
-  defp child_parent_task_id(%{parent: %{task_id: tid}}) when not is_nil(tid), do: to_string(tid)
-  defp child_parent_task_id(_), do: nil
 
   defp slot_task_id(slot, approvals) when is_map(slot) do
     slot["task_id"] ||

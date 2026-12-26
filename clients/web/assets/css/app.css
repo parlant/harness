@@ -2928,6 +2928,43 @@
     text-decoration: underline;
   }
 
+  .entry-subagent .entry-card {
+    color: var(--text);
+  }
+
+  .subagent-activity-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .subagent-activity-status,
+  .entry-subagent .activity-chevron {
+    flex: none;
+  }
+
+  .subagent-wait-list {
+    list-style: none;
+    padding: 0;
+    margin: 8px 0 0;
+    display: grid;
+    gap: 6px;
+  }
+
+  .subagent-wait-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .subagent-wait-row a {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-decoration: underline;
+  }
+
   .subagent-card {
     @apply card bg-base-100 border border-base-300 rounded-[10px] py-2.5 px-3 gap-1.5;
     overflow-wrap: anywhere;

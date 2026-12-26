@@ -162,6 +162,7 @@
                 <ConversationComponents.subagent_card
                   id={dom_id}
                   card={card}
+                  active_task_id={card.active_task_id}
                   child={@catalog.by_id[card.child_id]}
                   can_fork?={@session != nil && @session.status != "archived"}
                 />
@@ -240,6 +241,7 @@
           inbox={@inbox}
           tail_activity={@tail_activity}
           tasks={@tasks}
+          children={@catalog.by_id}
         />
         <div :if={@session && @session.status == "archived"} class="session-recovery">
           <div class="archive-readonly-bar">

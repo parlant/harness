@@ -245,7 +245,7 @@ defmodule HWeb.ConversationComponentsTest do
       assert LazyHTML.query(doc, "footer .fork-btn") |> LazyHTML.attribute("phx-value-entry_id") ==
                ["25"]
 
-      assert LazyHTML.query(doc, ".subagent-card a, details") |> LazyHTML.to_tree() == []
+      assert LazyHTML.query(doc, ".subagent-card a, details[open]") |> LazyHTML.to_tree() == []
     end
   end
 

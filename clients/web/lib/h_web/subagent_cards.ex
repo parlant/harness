@@ -62,7 +62,12 @@ defmodule HWeb.SubagentCards do
 
   defp subagent_slots(tools) do
     for {id, %{"name" => "subagent"} = slot} <- tools, is_binary(id), into: %{} do
-      {id, %{child_id: present(slot["child_session_id"]), status: present(slot["status"])}}
+      {id,
+       %{
+         child_id: present(slot["child_session_id"]),
+         status: present(slot["status"]),
+         task_id: present(slot["task_id"])
+       }}
     end
   end
 
@@ -99,6 +104,10 @@ defmodule HWeb.SubagentCards do
         child_id: (result && result.child_id) || (slot && slot.child_id) || event.child_id,
         title: event.title || (result && result.title),
         prompt: event.prompt || (result && result.prompt),
+        active_task_id:
+          if(slot && slot.status in ["pending", "running", "sleeping", "retrying", "waiting"],
+            do: slot.task_id
+          ),
         status:
           (result && result.status) || event.status || (slot && slot.status) || "interrupted"
       }
@@ -110,7 +119,8 @@ defmodule HWeb.SubagentCards do
           first
           | title: first.title || card.title,
             prompt: first.prompt || card.prompt,
-            status: card.status
+            status: card.status,
+            active_task_id: card.active_task_id
         }
       end)
     end)

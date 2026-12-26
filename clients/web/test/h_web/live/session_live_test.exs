@@ -888,8 +888,13 @@ defmodule HWeb.SessionLiveTest do
 
     refute has_element?(view, "#live-subagents, #live-activity")
     wait_banner = "#subagent-wait-#{call_id}"
-    assert has_element?(view, wait_banner, "Waiting on subagent")
+    assert has_element?(view, "#subagent-waits > strong", "Waiting on 1 subagent")
+    assert has_element?(view, wait_banner <> " a", "Explorer Child")
+    refute has_element?(view, "#live-active-tools")
+    assert has_element?(view, bubble <> " > details > summary .activity-spinner")
+    refute has_element?(view, bubble <> " > details[open]")
     assert has_element?(view, "#abort-task-12[phx-value-task-id=\"12\"]")
+    assert has_element?(view, bubble <> " details #abort-subagent-12[phx-value-task-id=\"12\"]")
 
     send(
       view.pid,
@@ -941,6 +946,9 @@ defmodule HWeb.SessionLiveTest do
 
     wait_until(fn -> has_element?(view, bubble <> " .subagent-status-pill", "idle") end)
     refute has_element?(view, wait_banner)
+    refute has_element?(view, "#subagent-waits")
+    refute has_element?(view, bubble <> " summary .activity-spinner")
+    refute has_element?(view, bubble <> " [phx-click=abort_task]")
     assert has_element?(view, bubble <> ~s( footer [data-copy-text="#{prompt}"]))
     assert has_element?(view, bubble <> ~s( footer .fork-btn[phx-value-entry_id="4"]))
 
@@ -953,6 +961,54 @@ defmodule HWeb.SessionLiveTest do
     assert LazyHTML.query(doc, bubble <> " .badge") |> LazyHTML.text() == "subagentidle"
     refute html =~ "Subagent Output"
     refute html =~ "Found 3 matching modules."
+
+    # A follow-up to the same child must abort its new task, not the spawn task.
+    send_commit(
+      view,
+      5,
+      [
+        %{
+          id: "6",
+          kind: "assistant",
+          data: %{
+            tool_calls: [
+              %{
+                id: "follow-up",
+                name: "subagent",
+                arguments: %{session_id: child.session_id, mode: "await"}
+              }
+            ]
+          }
+        }
+      ],
+      %{
+        "tools" => %{
+          "follow-up" => %{
+            name: "subagent",
+            status: "waiting",
+            task_id: "22",
+            child_session_id: child.session_id
+          }
+        }
+      }
+    )
+
+    # Catalog is still idle while the parent has an active wait task.
+    assert has_element?(view, bubble <> " .subagent-status-pill", "idle")
+    assert has_element?(view, bubble <> " #abort-subagent-22[phx-value-task-id=\"22\"]")
+
+    assert {:ok, _} =
+             Catalog.report_runtime(catalog, child.session_id, %{
+               active: true,
+               attention: "running"
+             })
+
+    wait_until(fn ->
+      has_element?(view, bubble <> " #abort-subagent-22[phx-value-task-id=\"22\"]")
+    end)
+
+    refute has_element?(view, bubble <> " #abort-subagent-12")
+    assert has_element?(view, "#subagent-waits #abort-task-22[phx-value-task-id=\"22\"]")
   end
 
   test "loading earlier subagent calls replaces the result-only bubble with the original prompt",
@@ -995,11 +1051,11 @@ defmodule HWeb.SessionLiveTest do
              )
 
     {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{sid}")
-    assert has_element?(view, "article[id^=entry-subagent-result-] .subagent-status-pill", "done")
+    assert has_element?(view, "[id^=entry-subagent-result-] .subagent-status-pill", "done")
     refute has_element?(view, ".entry-subagent [data-copy-btn]")
 
     view |> element("#load-earlier-btn") |> render_click()
-    refute has_element?(view, "article[id^=entry-subagent-result-]")
+    refute has_element?(view, "[id^=entry-subagent-result-]")
     assert has_element?(view, ".entry-assistant .markdown", "Delegating")
     assert has_element?(view, ".entry-subagent .subagent-card-title", "Worker")
     assert has_element?(view, ~s(.entry-subagent [data-copy-text="Original task"]))
