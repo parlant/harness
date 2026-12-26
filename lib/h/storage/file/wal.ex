@@ -15,9 +15,9 @@ defmodule H.Storage.File.Wal do
   def sync_fd(fd, :sync), do: :file.sync(fd)
 
   def append_frame(fd, sync, next_id, accepted_batches) do
-    frame_bytes = encode_frame(next_id, accepted_batches)
+    frame_iodata = encode_frame_iodata(next_id, accepted_batches)
 
-    with :ok <- :file.write(fd, frame_bytes) do
+    with :ok <- :file.write(fd, frame_iodata) do
       sync_fd(fd, sync)
     end
   end
@@ -51,6 +51,10 @@ defmodule H.Storage.File.Wal do
   end
 
   def encode_frame(next_id, accepted_batches) do
+    IO.iodata_to_binary(encode_frame_iodata(next_id, accepted_batches))
+  end
+
+  defp encode_frame_iodata(next_id, accepted_batches) do
     frame = %{
       "v" => @frame_version,
       "next_id" => next_id,
@@ -63,12 +67,14 @@ defmodule H.Storage.File.Wal do
         end)
     }
 
-    payload = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
-    len = byte_size(payload)
-    crc32 = :erlang.crc32(payload)
+    payload_iodata = JSON.encode_to_iodata!(frame)
+    len = IO.iodata_length(payload_iodata)
+    crc32 = :erlang.crc32(payload_iodata)
 
-    <<@magic::32, @frame_version::8, len::unsigned-big-32, crc32::unsigned-big-32,
-      payload::binary>>
+    [
+      <<@magic::32, @frame_version::8, len::unsigned-big-32, crc32::unsigned-big-32>>,
+      payload_iodata
+    ]
   end
 
   # Internal replay & frame decoding

@@ -250,10 +250,16 @@ defmodule H.Credentials do
 
   @impl true
   def init(opts) do
+    Process.flag(:sensitive, true)
     table = :ets.new(:h_credentials_cache, [:set, :protected])
+    {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
 
     state = %{
       table: table,
+      task_sup: task_sup,
+      owned_task_sup?: owned_task_sup?,
+      in_flight: %{},
+      generation: 0,
       ttl_margin_ms: Keyword.get(opts, :ttl_margin_ms, @default_ttl_margin_ms),
       default_ttl_ms: Keyword.get(opts, :default_ttl_ms, @default_ttl_ms),
       now_fn: Keyword.get(opts, :now_fn, fn -> System.system_time(:millisecond) end)
@@ -263,7 +269,15 @@ defmodule H.Credentials do
   end
 
   @impl true
-  def handle_call({:get_or_fetch, key, fetcher_fn}, _from, state) do
+  def format_status(status) do
+    status
+    |> Map.replace(:state, :redacted)
+    |> Map.replace(:message, :redacted)
+    |> Map.replace(:log, [])
+  end
+
+  @impl true
+  def handle_call({:get_or_fetch, key, fetch_spec}, from, state) do
     now = state.now_fn.()
 
     case lookup_valid(state.table, key, now, state.ttl_margin_ms) do
@@ -271,29 +285,120 @@ defmodule H.Credentials do
         {:reply, {:ok, token}, state}
 
       :miss ->
-        case invoke_fetcher(fetcher_fn, now, state.default_ttl_ms) do
-          {:ok, %CacheEntry{} = entry} ->
-            :ets.insert(state.table, {key, entry})
-            {:reply, {:ok, entry.token}, state}
+        case Map.get(state.in_flight, key) do
+          %{waiters: waiters} = job ->
+            {:noreply, put_in(state.in_flight[key], %{job | waiters: [from | waiters]})}
 
-          {:error, _reason} = error ->
-            {:reply, error, state}
+          nil ->
+            fence = make_ref()
+            owner = self()
+            gen = state.generation
+
+            {:ok, pid} =
+              Task.Supervisor.start_child(
+                state.task_sup,
+                __MODULE__,
+                :run_fetch_worker,
+                [owner, key, fence, gen, fetch_spec, now, state.default_ttl_ms]
+              )
+
+            mon = Process.monitor(pid)
+            job = %{pid: pid, monitor: mon, fence: fence, generation: gen, waiters: [from]}
+            {:noreply, put_in(state.in_flight[key], job)}
         end
     end
   end
 
   def handle_call(:clear, _from, state) do
     :ets.delete_all_objects(state.table)
-    {:reply, :ok, state}
+    {:reply, :ok, %{state | generation: state.generation + 1}}
   end
 
   @impl true
+  def handle_info({:fetch_done, key, fence, gen, result}, state) do
+    case Map.pop(state.in_flight, key) do
+      {%{fence: ^fence, monitor: mon, waiters: waiters}, in_flight} ->
+        Process.demonitor(mon, [:flush])
+
+        reply =
+          case result do
+            {:ok, %CacheEntry{} = entry} ->
+              if gen == state.generation do
+                :ets.insert(state.table, {key, entry})
+              end
+
+              {:ok, entry.token}
+
+            {:error, _reason} = error ->
+              error
+          end
+
+        Enum.each(waiters, &GenServer.reply(&1, reply))
+        {:noreply, %{state | in_flight: in_flight}}
+
+      {nil, _} ->
+        {:noreply, state}
+
+      {other_job, in_flight} ->
+        {:noreply, %{state | in_flight: Map.put(in_flight, key, other_job)}}
+    end
+  end
+
+  def handle_info({:DOWN, mon, :process, _pid, reason}, state) do
+    case Enum.find(state.in_flight, fn {_k, job} -> job.monitor == mon end) do
+      {key, %{waiters: waiters}} ->
+        error = {:error, {:fetcher_crashed, sanitize(inspect(reason))}}
+        Enum.each(waiters, &GenServer.reply(&1, error))
+        {:noreply, %{state | in_flight: Map.delete(state.in_flight, key)}}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_msg, state), do: {:noreply, state}
+
+  @impl true
   def terminate(_reason, state) do
+    Enum.each(state.in_flight, fn {_key, job} ->
+      Process.demonitor(job.monitor, [:flush])
+      Process.exit(job.pid, :kill)
+    end)
+
+    if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
+      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+    end
+
     if :ets.info(state.table) != :undefined do
       :ets.delete(state.table)
     end
 
     :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
+  def run_fetch_worker(owner, key, fence, gen, fetch_spec, now, default_ttl_ms) do
+    Process.flag(:sensitive, true)
+    result = invoke_fetch_spec(fetch_spec, now, default_ttl_ms)
+    send(owner, {:fetch_done, key, fence, gen, result})
+  end
+
+  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
+
+  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
+    if Process.whereis(task_sup) != nil do
+      {task_sup, false}
+    else
+      {:ok, pid} = Task.Supervisor.start_link()
+      {pid, true}
+    end
+  end
+
+  defp resolve_task_supervisor(_other) do
+    {:ok, pid} = Task.Supervisor.start_link()
+    {pid, true}
   end
 
   # Resolution internals
@@ -411,23 +516,29 @@ defmodule H.Credentials do
   end
 
   defp fetch_vertex_token(project_id, opts) do
-    fetcher = Keyword.get(opts, :fetcher, &default_vertex_fetcher/1)
-    fetcher_fn = fn -> call_fetcher(fetcher, opts) end
+    fetcher = Keyword.get(opts, :fetcher)
+
+    fetch_spec =
+      case fetcher do
+        nil -> {:default_vertex, opts[:credentials_path]}
+        fun when is_function(fun, 0) -> {:custom_0, fun}
+        fun when is_function(fun, 1) -> {:custom_1, fun, Keyword.drop(opts, [:cache])}
+      end
 
     case cache_target(opts) do
       nil ->
         now = now_ms(opts)
         default_ttl = Keyword.get(opts, :default_ttl_ms, @default_ttl_ms)
 
-        case invoke_fetcher(fetcher_fn, now, default_ttl) do
+        case invoke_fetch_spec(fetch_spec, now, default_ttl) do
           {:ok, %CacheEntry{token: token}} -> {:ok, token}
           {:error, _} = error -> error
         end
 
       cache ->
-        scope = {opts[:credentials_path], get_env("CLOUDSDK_CONFIG", opts), fetcher}
+        scope = {opts[:credentials_path], get_env("CLOUDSDK_CONFIG", opts), fetcher || :default}
         cache_key = Keyword.get(opts, :cache_key, {:google_vertex, project_id, scope})
-        GenServer.call(cache, {:get_or_fetch, cache_key, fetcher_fn}, 60_000)
+        GenServer.call(cache, {:get_or_fetch, cache_key, fetch_spec}, 60_000)
     end
   end
 
@@ -467,8 +578,20 @@ defmodule H.Credentials do
     end
   end
 
-  defp invoke_fetcher(fetcher_fn, now, default_ttl_ms) do
-    case fetcher_fn.() do
+  defp invoke_fetch_spec(fetch_spec, now, default_ttl_ms) do
+    raw_result =
+      case fetch_spec do
+        {:default_vertex, credentials_path} ->
+          default_vertex_fetcher(credentials_path: credentials_path)
+
+        {:custom_0, fun} ->
+          fun.()
+
+        {:custom_1, fun, fetcher_opts} ->
+          fun.(fetcher_opts)
+      end
+
+    case raw_result do
       {:ok, raw} -> parse_token_payload(raw, now, default_ttl_ms)
       {:error, reason} -> {:error, sanitize(reason)}
       other -> {:error, {:invalid_fetcher_result, sanitize(other)}}
@@ -476,10 +599,10 @@ defmodule H.Credentials do
   rescue
     exception ->
       {:error, {:fetcher_crashed, sanitize(Exception.message(exception))}}
+  catch
+    :exit, reason ->
+      {:error, {:fetcher_crashed, sanitize(inspect(reason))}}
   end
-
-  defp call_fetcher(fun, _opts) when is_function(fun, 0), do: fun.()
-  defp call_fetcher(fun, opts) when is_function(fun, 1), do: fun.(opts)
 
   defp default_vertex_fetcher(opts) do
     credentials_path = opts[:credentials_path]
@@ -490,9 +613,9 @@ defmodule H.Credentials do
           if credentials_path do
             [
               {"GOOGLE_APPLICATION_CREDENTIALS", Path.expand(credentials_path)},
-              {"CLOUDSDK_CONFIG", nil},
-              {"CLOUDSDK_CORE_ACCOUNT", nil},
-              {"CLOUDSDK_ACTIVE_CONFIG_NAME", nil}
+              {"CLOUDSDK_CONFIG", ~c""},
+              {"CLOUDSDK_CORE_ACCOUNT", ~c""},
+              {"CLOUDSDK_ACTIVE_CONFIG_NAME", ~c""}
             ]
           else
             []
@@ -500,15 +623,62 @@ defmodule H.Credentials do
 
         # Don't include helper output in failure records; it may contain credentials.
         args = ["auth", "application-default", "print-access-token", "--quiet"]
-
-        case System.cmd(exe, args, env: env) do
-          {output, 0} -> {:ok, output}
-          {_output, status} -> {:error, {:credential_helper_failed, status}}
-        end
+        run_bounded_command(exe, args, env, 30_000)
 
       nil ->
         {:error, "Vertex ADC requires gcloud or an explicit access token"}
     end
+  end
+
+  defp run_bounded_command(exe, args, env, timeout_ms) do
+    env_opts =
+      Enum.map(env, fn
+        {k, ~c""} -> {String.to_charlist(k), false}
+        {k, nil} -> {String.to_charlist(k), false}
+        {k, v} -> {String.to_charlist(k), String.to_charlist(v)}
+      end)
+
+    port =
+      Port.open({:spawn_executable, exe}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        :stderr_to_stdout,
+        args: args,
+        env: env_opts
+      ])
+
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    try do
+      collect_command_output(port, [], deadline)
+    after
+      safe_close_cmd_port(port)
+    end
+  end
+
+  defp collect_command_output(port, acc, deadline) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {^port, {:data, chunk}} ->
+        collect_command_output(port, [chunk | acc], deadline)
+
+      {^port, {:exit_status, 0}} ->
+        {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+
+      {^port, {:exit_status, status}} ->
+        {:error, {:credential_helper_failed, status}}
+    after
+      remaining ->
+        {:error, :credential_helper_timeout}
+    end
+  end
+
+  defp safe_close_cmd_port(port) do
+    if Port.info(port) != nil, do: Port.close(port)
+  catch
+    :error, :badarg -> :ok
   end
 
   defp adc_file_available?(nil), do: true

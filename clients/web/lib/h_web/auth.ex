@@ -44,12 +44,7 @@ defmodule HWeb.Auth do
     if Code.ensure_loaded?(backend) and function_exported?(backend, :verify_browser_session, 2) do
       backend.verify_browser_session(token, [])
     else
-      table = auth_table()
-
-      case :ets.whereis(table) do
-        :undefined -> false
-        _ref -> H.Auth.verify_cookie(token, table)
-      end
+      H.Auth.verify_cookie(token, auth_table())
     end
   end
 
@@ -64,14 +59,7 @@ defmodule HWeb.Auth do
     if Code.ensure_loaded?(backend) and function_exported?(backend, :create_browser_session, 2) do
       backend.create_browser_session(owner_token, [])
     else
-      server = auth_server()
-      table = auth_table()
-
-      if :ets.whereis(table) != :undefined and GenServer.whereis(server) != nil do
-        H.Auth.create_browser_session(owner_token, server, table)
-      else
-        {:error, :auth_unavailable}
-      end
+      H.Auth.create_browser_session(owner_token, auth_server(), auth_table())
     end
   end
 
@@ -86,14 +74,7 @@ defmodule HWeb.Auth do
     if Code.ensure_loaded?(backend) and function_exported?(backend, :redeem_sign_in_code, 2) do
       backend.redeem_sign_in_code(code, [])
     else
-      server = auth_server()
-      table = auth_table()
-
-      if :ets.whereis(table) != :undefined and GenServer.whereis(server) != nil do
-        H.Auth.redeem_sign_in_code(code, server, table)
-      else
-        {:error, :auth_unavailable}
-      end
+      H.Auth.redeem_sign_in_code(code, auth_server(), auth_table())
     end
   end
 

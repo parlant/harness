@@ -6,8 +6,6 @@ defmodule HWeb.Backend.InVM do
 
   @behaviour HWeb.Backend
 
-  @default_pubsub H.PubSub
-
   @doc "Uses the booted daemon options, with a fixture fallback when no instance is running."
   @spec daemon_opts(keyword()) :: keyword()
   def daemon_opts(opts \\ []) when is_list(opts) do
@@ -271,28 +269,12 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def subscribe_sessions(subscriber_pid, opts \\ []) do
-    resolved = daemon_opts(opts)
-
-    case H.Daemon.subscribe_sessions(subscriber_pid, resolved) do
-      {:ok, result} ->
-        ensure_catalog_registered(resolved, subscriber_pid)
-        {:ok, result}
-
-      {:error, _} = err ->
-        err
-    end
+    H.Daemon.subscribe_sessions(subscriber_pid, daemon_opts(opts))
   end
 
   @impl HWeb.Backend
   def unsubscribe_sessions(opts \\ []) do
-    resolved = daemon_opts(opts)
-    pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
-
-    if not is_nil(pubsub) and not is_nil(Process.whereis(pubsub)) do
-      Registry.unregister(pubsub, :catalog)
-    end
-
-    :ok
+    H.Daemon.unsubscribe_sessions(daemon_opts(opts))
   end
 
   @impl HWeb.Backend
@@ -303,76 +285,40 @@ defmodule HWeb.Backend.InVM do
         last_event_id \\ nil,
         opts \\ []
       ) do
-    resolved = daemon_opts(opts)
-
-    case H.Daemon.subscribe_conversation(
-           session_id,
-           conversation_id,
-           subscriber_pid,
-           last_event_id,
-           resolved
-         ) do
-      {:ok, result} ->
-        ensure_registered(resolved, session_id, conversation_id, subscriber_pid)
-        {:ok, result}
-
-      {:error, _} = err ->
-        err
-    end
+    H.Daemon.subscribe_conversation(
+      session_id,
+      conversation_id,
+      subscriber_pid,
+      last_event_id,
+      daemon_opts(opts)
+    )
   end
 
   @impl HWeb.Backend
   def unsubscribe_conversation(session_id, conversation_id, opts \\ []) do
+    H.Daemon.unsubscribe_conversation(session_id, conversation_id, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def verify_browser_session(session_token, opts \\ []) do
     resolved = daemon_opts(opts)
-    pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
-
-    with cid when is_integer(cid) <- parse_cid(conversation_id),
-         true <- not is_nil(pubsub) and not is_nil(Process.whereis(pubsub)) do
-      Registry.unregister(pubsub, {:conversation, session_id, cid})
-    end
-
-    :ok
+    table = Keyword.get(resolved, :auth_table, :h_auth)
+    H.Auth.verify_cookie(session_token, table)
   end
 
-  defp ensure_catalog_registered(resolved, subscriber_pid) do
-    pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
-
-    if subscriber_pid == self() and not is_nil(pubsub) and not is_nil(Process.whereis(pubsub)) and
-         :catalog not in Registry.keys(pubsub, self()) do
-      Registry.register(pubsub, :catalog, nil)
-    end
-
-    :ok
+  @impl HWeb.Backend
+  def create_browser_session(owner_token, opts \\ []) do
+    resolved = daemon_opts(opts)
+    server = Keyword.get(resolved, :auth_server, H.Auth)
+    table = Keyword.get(resolved, :auth_table, :h_auth)
+    H.Auth.create_browser_session(owner_token, server, table)
   end
 
-  defp ensure_registered(resolved, session_id, conversation_id, subscriber_pid) do
-    pubsub = Keyword.get(resolved, :pubsub, @default_pubsub)
-
-    if subscriber_pid == self() and not is_nil(pubsub) do
-      case parse_cid(conversation_id) do
-        cid when is_integer(cid) ->
-          topic = {:conversation, session_id, cid}
-
-          if topic not in Registry.keys(pubsub, self()) do
-            Registry.register(pubsub, topic, nil)
-          end
-
-        nil ->
-          :ok
-      end
-    end
-
-    :ok
+  @impl HWeb.Backend
+  def redeem_sign_in_code(code, opts \\ []) do
+    resolved = daemon_opts(opts)
+    server = Keyword.get(resolved, :auth_server, H.Auth)
+    table = Keyword.get(resolved, :auth_table, :h_auth)
+    H.Auth.redeem_sign_in_code(code, server, table)
   end
-
-  defp parse_cid(cid) when is_integer(cid) and cid > 0, do: cid
-
-  defp parse_cid(cid) when is_binary(cid) do
-    case Integer.parse(cid) do
-      {n, ""} when n > 0 -> n
-      _ -> nil
-    end
-  end
-
-  defp parse_cid(_), do: nil
 end

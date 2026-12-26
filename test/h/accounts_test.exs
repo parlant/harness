@@ -501,7 +501,20 @@ defmodule H.AccountsTest do
       view
     else
       assert attempts > 0, "expected #{target}, got #{view.state}"
-      Process.sleep(5)
+
+      case :sys.get_state(server) do
+        %{login: %{job: %{pid: pid}}} when is_pid(pid) ->
+          mon = Process.monitor(pid)
+          assert_receive {:DOWN, ^mon, :process, ^pid, _}, 1_000
+          _ = :sys.get_state(server)
+
+        _ ->
+          receive do
+          after
+            5 -> :ok
+          end
+      end
+
       await_state(server, ref, target, attempts - 1)
     end
   end

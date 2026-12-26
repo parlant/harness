@@ -17,6 +17,29 @@ defmodule H.Application do
   end
 
   @doc false
+  def supervisor_running?, do: Process.whereis(H.Supervisor) != nil
+
+  @doc false
+  def start_instance(opts) when is_list(opts) do
+    case Supervisor.start_child(H.Supervisor, {H.Daemon.Instance, opts}) do
+      {:error, {{:shutdown, {:failed_to_start_child, _, reason}}, _}} -> {:error, reason}
+      result -> result
+    end
+  end
+
+  @doc false
+  def stop_instance do
+    case Supervisor.terminate_child(H.Supervisor, H.Daemon.Instance) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+      {:error, :not_running} -> :ok
+    end
+  end
+
+  @doc false
+  def monitor_instance, do: Process.monitor(H.Daemon.Instance)
+
+  @doc false
   def children(args \\ []) do
     data_dir = Keyword.get(args, :data_dir) || Application.get_env(:harness, :data_dir)
 

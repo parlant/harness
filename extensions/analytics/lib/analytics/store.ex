@@ -30,10 +30,11 @@ defmodule Extensions.Analytics.Store do
   """
   @spec mark_dirty(String.t(), GenServer.server()) :: :ok
   def mark_dirty(session_id, server \\ __MODULE__) when is_binary(session_id) do
-    case resolve_pid(server) do
-      nil -> :ok
-      pid -> GenServer.cast(pid, {:mark_dirty, session_id})
+    if not is_nil(server) do
+      GenServer.cast(server, {:mark_dirty, session_id})
     end
+
+    :ok
   end
 
   @doc """
@@ -42,6 +43,8 @@ defmodule Extensions.Analytics.Store do
   @spec sync_now(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def sync_now(server \\ __MODULE__) do
     GenServer.call(server, :sync_now, 60_000)
+  catch
+    :exit, _ -> {:error, :offline}
   end
 
   @doc """
@@ -55,14 +58,21 @@ defmodule Extensions.Analytics.Store do
   @spec query(map(), keyword()) :: map()
   def query(filters \\ %{}, opts \\ []) when is_map(filters) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
-    table = Keyword.get(opts, :table, @default_table)
+    explicit_table = Keyword.get(opts, :table)
+    table = explicit_table || @default_table
     sync? = Keyword.get(opts, :sync, false)
+
+    if sync?, do: _ = sync_now(server)
 
     summaries =
       cond do
-        pid = resolve_pid(server) ->
-          if sync?, do: GenServer.call(pid, :sync_now, 60_000)
-          ets_table = GenServer.call(pid, :table, 5_000)
+        not is_nil(explicit_table) and :ets.whereis(explicit_table) != :undefined ->
+          read_ets_summaries(explicit_table)
+
+        server == __MODULE__ and :ets.whereis(table) != :undefined and ets_live_owner?(table) ->
+          read_ets_summaries(table)
+
+        ets_table = call_store_or_nil(server, :table, 5_000) ->
           read_ets_summaries(ets_table)
 
         is_atom(table) and :ets.whereis(table) != :undefined ->
@@ -83,9 +93,19 @@ defmodule Extensions.Analytics.Store do
   """
   @spec stats(GenServer.server()) :: map()
   def stats(server \\ __MODULE__) do
-    case resolve_pid(server) do
-      nil -> %{status: :offline, total: 0, cached: 0, dirty: 0, errors: 0}
-      pid -> GenServer.call(pid, :stats, 5_000)
+    cond do
+      server == __MODULE__ and :ets.whereis(@default_table) != :undefined and
+          ets_live_owner?(@default_table) ->
+        case lookup_ets_meta(@default_table) do
+          %{stats: stats} when is_map(stats) -> stats
+          _ -> offline_stats()
+        end
+
+      true ->
+        case call_store_or_nil(server, :stats, 5_000) do
+          stats when is_map(stats) -> stats
+          _ -> offline_stats()
+        end
     end
   end
 
@@ -95,14 +115,24 @@ defmodule Extensions.Analytics.Store do
   """
   @spec inspect_session(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def inspect_session(session_id, opts \\ []) when is_binary(session_id) and is_list(opts) do
+    server = Keyword.get(opts, :server, __MODULE__)
+
     data_dir =
       case Keyword.get(opts, :data_dir) do
         dir when is_binary(dir) ->
           dir
 
         _ ->
-          if pid = resolve_pid(Keyword.get(opts, :server, __MODULE__)) do
-            GenServer.call(pid, :data_dir, 5_000)
+          cond do
+            server == __MODULE__ and :ets.whereis(@default_table) != :undefined and
+                ets_live_owner?(@default_table) ->
+              case lookup_ets_meta(@default_table) do
+                %{data_dir: dir} when is_binary(dir) -> dir
+                _ -> call_store_or_nil(server, :data_dir, 5_000)
+              end
+
+            true ->
+              call_store_or_nil(server, :data_dir, 5_000)
           end
       end
 
@@ -144,6 +174,16 @@ defmodule Extensions.Analytics.Store do
       :ets.insert(table, {sid, fp, summary})
     end)
 
+    initial_stats = %{
+      status: :ready,
+      total: map_size(cached),
+      cached: map_size(cached),
+      scanned: 0,
+      pruned: 0,
+      errors: 0,
+      synced_at: nil
+    }
+
     state = %{
       data_dir: data_dir,
       table: table,
@@ -152,17 +192,12 @@ defmodule Extensions.Analytics.Store do
       index_path: index_path,
       batch_size: max(1, batch_size),
       sync_interval_ms: sync_interval_ms,
+      sync_timer_ref: nil,
       dirty: MapSet.new(),
-      last_sync_stats: %{
-        status: :ready,
-        total: map_size(cached),
-        cached: map_size(cached),
-        scanned: 0,
-        pruned: 0,
-        errors: 0,
-        synced_at: nil
-      }
+      last_sync_stats: initial_stats
     }
+
+    publish_ets_meta(state)
 
     if auto_sync do
       send(self(), :initial_sync)
@@ -172,8 +207,16 @@ defmodule Extensions.Analytics.Store do
   end
 
   @impl true
+  def terminate(_reason, state) do
+    if state.sync_timer_ref, do: Process.cancel_timer(state.sync_timer_ref)
+    :ok
+  end
+
+  @impl true
   def handle_cast({:mark_dirty, session_id}, state) do
-    {:noreply, %{state | dirty: MapSet.put(state.dirty, session_id)}}
+    next_state = %{state | dirty: MapSet.put(state.dirty, session_id)}
+    publish_ets_meta(next_state)
+    {:noreply, next_state}
   end
 
   @impl true
@@ -190,43 +233,59 @@ defmodule Extensions.Analytics.Store do
   end
 
   def handle_call(:sync_now, _from, state) do
-    next_state = run_incremental_sync(state)
+    next_state = run_incremental_sync(state, :full)
     {:reply, {:ok, next_state.last_sync_stats}, next_state}
   end
 
   @impl true
   def handle_info(:initial_sync, state) do
-    next_state = run_incremental_sync(state)
-    schedule_tick(next_state.sync_interval_ms)
+    next_state = state |> run_incremental_sync(:batched) |> schedule_tick()
     {:noreply, next_state}
   end
 
   def handle_info(:tick_sync, state) do
-    next_state = run_incremental_sync(state)
-    schedule_tick(next_state.sync_interval_ms)
+    next_state =
+      %{state | sync_timer_ref: nil}
+      |> run_incremental_sync(:batched)
+      |> schedule_tick()
+
     {:noreply, next_state}
+  end
+
+  def handle_info(:continue_sync, state) do
+    {:noreply, run_incremental_sync(state, :batched)}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
 
   # Sync internals
 
-  defp schedule_tick(ms) when is_integer(ms) and ms > 0 do
-    Process.send_after(self(), :tick_sync, ms)
+  defp schedule_tick(%{sync_interval_ms: ms} = state) when is_integer(ms) and ms > 0 do
+    if state.sync_timer_ref, do: Process.cancel_timer(state.sync_timer_ref)
+    ref = Process.send_after(self(), :tick_sync, ms)
+    %{state | sync_timer_ref: ref}
   end
 
-  defp schedule_tick(_), do: :ok
+  defp schedule_tick(state), do: state
 
-  defp run_incremental_sync(state) do
+  defp run_incremental_sync(state, mode) when mode in [:full, :batched] do
     catalog_entries =
       Scanner.discover_catalog(state.data_dir, catalog_table: state.catalog_table)
 
     catalog_ids = MapSet.new(catalog_entries, & &1.session_id)
     pruned = prune_removed_entries(state.table, catalog_ids)
+    limit = if mode == :full, do: :infinity, else: state.batch_size
 
-    {scanned, errors, remaining_dirty} =
-      catalog_entries
-      |> Enum.reduce({0, 0, state.dirty}, fn entry, {scan_acc, err_acc, dirty_acc} ->
+    # Prioritize explicitly dirty sessions before cold/stale fingerprint checks.
+    ordered_entries =
+      Enum.sort_by(catalog_entries, fn entry ->
+        if MapSet.member?(state.dirty, entry.session_id), do: 0, else: 1
+      end)
+
+    {scanned, errors, remaining_dirty, more_pending?} =
+      Enum.reduce_while(ordered_entries, {0, 0, state.dirty, false}, fn entry,
+                                                                        {scan_acc, err_acc,
+                                                                         dirty_acc, _more?} ->
         sid = entry.session_id
         fp = Scanner.fingerprint(state.data_dir, entry)
         dirty? = MapSet.member?(dirty_acc, sid)
@@ -238,17 +297,22 @@ defmodule Extensions.Analytics.Store do
               _ -> true
             end
 
-        if needs_scan? do
-          case Scanner.scan_session(state.data_dir, entry) do
-            {:ok, summary} ->
-              :ets.insert(state.table, {sid, fp, summary})
-              {scan_acc + 1, err_acc, MapSet.delete(dirty_acc, sid)}
+        cond do
+          not needs_scan? ->
+            {:cont, {scan_acc, err_acc, dirty_acc, false}}
 
-            {:error, _reason} ->
-              {scan_acc, err_acc + 1, MapSet.delete(dirty_acc, sid)}
-          end
-        else
-          {scan_acc, err_acc, dirty_acc}
+          limit != :infinity and scan_acc + err_acc >= limit ->
+            {:halt, {scan_acc, err_acc, dirty_acc, true}}
+
+          true ->
+            case Scanner.scan_session(state.data_dir, entry) do
+              {:ok, summary} ->
+                :ets.insert(state.table, {sid, fp, summary})
+                {:cont, {scan_acc + 1, err_acc, MapSet.delete(dirty_acc, sid), false}}
+
+              {:error, _reason} ->
+                {:cont, {scan_acc, err_acc + 1, MapSet.delete(dirty_acc, sid), false}}
+            end
         end
       end)
 
@@ -256,36 +320,66 @@ defmodule Extensions.Analytics.Store do
       persist_index_etf(state.index_path, state.table)
     end
 
+    if mode == :batched and more_pending? do
+      send(self(), :continue_sync)
+    end
+
     stats = %{
       status: :ready,
       total: length(catalog_entries),
-      cached: :ets.info(state.table, :size) || 0,
+      cached: count_ets_summaries(state.table),
       scanned: scanned,
       pruned: pruned,
       errors: errors,
       synced_at: System.system_time(:millisecond)
     }
 
-    %{state | dirty: remaining_dirty, last_sync_stats: stats}
+    next_state = %{state | dirty: remaining_dirty, last_sync_stats: stats}
+    publish_ets_meta(next_state)
+    next_state
   end
 
   defp prune_removed_entries(table, live_ids) do
-    table
-    |> :ets.tab2list()
-    |> Enum.reduce(0, fn {sid, _fp, _summary}, acc ->
-      if MapSet.member?(live_ids, sid) do
-        acc
-      else
-        :ets.delete(table, sid)
-        acc + 1
-      end
-    end)
+    :ets.foldl(
+      fn
+        {sid, _fp, _summary}, acc when is_binary(sid) ->
+          if MapSet.member?(live_ids, sid) do
+            acc
+          else
+            :ets.delete(table, sid)
+            acc + 1
+          end
+
+        _meta, acc ->
+          acc
+      end,
+      0,
+      table
+    )
   end
 
   defp read_ets_summaries(table) do
-    table
-    |> :ets.tab2list()
-    |> Enum.map(fn {_sid, _fp, summary} -> summary end)
+    :ets.foldl(
+      fn
+        {sid, _fp, summary}, acc when is_binary(sid) -> [summary | acc]
+        _meta, acc -> acc
+      end,
+      [],
+      table
+    )
+  rescue
+    ArgumentError -> []
+  end
+
+  defp count_ets_summaries(table) do
+    :ets.foldl(
+      fn
+        {sid, _fp, _summary}, acc when is_binary(sid) -> acc + 1
+        _meta, acc -> acc
+      end,
+      0,
+      table
+    )
   end
 
   defp direct_scan_summaries(data_dir, opts) do
@@ -319,9 +413,14 @@ defmodule Extensions.Analytics.Store do
 
   defp persist_index_etf(path, table) do
     entries =
-      table
-      |> :ets.tab2list()
-      |> Map.new(fn {sid, fp, summary} -> {sid, {fp, summary}} end)
+      :ets.foldl(
+        fn
+          {sid, fp, summary}, acc when is_binary(sid) -> Map.put(acc, sid, {fp, summary})
+          _meta, acc -> acc
+        end,
+        %{},
+        table
+      )
 
     payload = :erlang.term_to_binary(%{version: @index_version, entries: entries})
     tmp = path <> ".tmp.#{System.unique_integer([:positive])}"
@@ -337,8 +436,41 @@ defmodule Extensions.Analytics.Store do
     end
   end
 
-  defp resolve_pid(pid) when is_pid(pid), do: if(Process.alive?(pid), do: pid, else: nil)
-  defp resolve_pid(name) when is_atom(name), do: Process.whereis(name)
-  defp resolve_pid({:via, _, _} = via), do: GenServer.whereis(via)
-  defp resolve_pid(_), do: nil
+  defp publish_ets_meta(state) do
+    meta = %{
+      owner: self(),
+      data_dir: state.data_dir,
+      stats: Map.put(state.last_sync_stats, :dirty, MapSet.size(state.dirty))
+    }
+
+    :ets.insert(state.table, {:__meta__, meta})
+  end
+
+  defp lookup_ets_meta(table) do
+    case :ets.lookup(table, :__meta__) do
+      [{:__meta__, meta}] when is_map(meta) -> meta
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp ets_live_owner?(table) do
+    case lookup_ets_meta(table) do
+      %{owner: pid} when is_pid(pid) -> Process.alive?(pid)
+      _ -> false
+    end
+  end
+
+  defp offline_stats do
+    %{status: :offline, total: 0, cached: 0, dirty: 0, errors: 0}
+  end
+
+  defp call_store_or_nil(nil, _msg, _timeout), do: nil
+
+  defp call_store_or_nil(server, msg, timeout) do
+    GenServer.call(server, msg, timeout)
+  catch
+    :exit, _ -> nil
+  end
 end

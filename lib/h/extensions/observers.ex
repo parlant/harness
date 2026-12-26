@@ -37,7 +37,11 @@ defmodule H.Extensions.Observers do
         :ok
 
       target ->
-        GenServer.cast(target, {:event, kind, sanitize_event(kind, payload)})
+        if within_mailbox_budget?(target) do
+          GenServer.cast(target, {:event, kind, sanitize_event(kind, payload)})
+        else
+          :ok
+        end
     end
   end
 
@@ -82,6 +86,13 @@ defmodule H.Extensions.Observers do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  defp within_mailbox_budget?(pid) when is_pid(pid) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, len} -> len < @max_queue_len
+      nil -> false
+    end
+  end
 
   defp maybe_schedule_drain(%{queue_len: len, scheduled: false} = state) when len > 0 do
     send(self(), :drain)

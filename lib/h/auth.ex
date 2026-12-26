@@ -44,7 +44,10 @@ defmodule H.Auth do
   def verify_bearer(candidate, table \\ @default_table)
 
   def verify_bearer(candidate, table) when is_binary(candidate) do
-    Plug.Crypto.secure_compare(candidate, owner_token(table))
+    case fetch_owner_token(table) do
+      {:ok, stored} -> Plug.Crypto.secure_compare(candidate, stored)
+      {:error, :auth_unavailable} -> false
+    end
   end
 
   def verify_bearer(_candidate, _table), do: false
@@ -54,21 +57,29 @@ defmodule H.Auth do
   32-byte browser session cookie stored in ETS.
   """
   @spec create_browser_session(term(), GenServer.server(), atom()) ::
-          {:ok, String.t()} | {:error, :unauthorized}
-  def create_browser_session(owner_token_candidate, server \\ __MODULE__, table \\ @default_table) do
-    if verify_bearer(owner_token_candidate, table) do
-      GenServer.call(server, :create_browser_session)
-    else
-      {:error, :unauthorized}
+          {:ok, String.t()} | {:error, :unauthorized | :auth_unavailable}
+  def create_browser_session(owner_token_candidate, server \\ __MODULE__, table \\ @default_table)
+
+  def create_browser_session(owner_token_candidate, server, table)
+      when is_binary(owner_token_candidate) do
+    with {:ok, stored} <- fetch_owner_token(table) do
+      if Plug.Crypto.secure_compare(owner_token_candidate, stored) do
+        call_auth(server, :create_browser_session)
+      else
+        {:error, :unauthorized}
+      end
     end
   end
+
+  def create_browser_session(_owner_token_candidate, _server, _table),
+    do: {:error, :unauthorized}
 
   @doc """
   Verifies `owner_token_candidate` in constant time and, if valid, mints a fresh
   short-lived single-use browser sign-in code stored in ETS.
   """
   @spec create_sign_in_code(term(), GenServer.server(), atom(), pos_integer()) ::
-          {:ok, String.t()} | {:error, :unauthorized}
+          {:ok, String.t()} | {:error, :unauthorized | :auth_unavailable}
   def create_sign_in_code(
         owner_token_candidate,
         server \\ __MODULE__,
@@ -76,8 +87,14 @@ defmodule H.Auth do
         ttl_ms \\ @default_sign_in_code_ttl_ms
       )
       when is_integer(ttl_ms) and ttl_ms > 0 do
-    if verify_bearer(owner_token_candidate, table) do
-      GenServer.call(server, {:create_sign_in_code, ttl_ms})
+    if is_binary(owner_token_candidate) do
+      with {:ok, stored} <- fetch_owner_token(table) do
+        if Plug.Crypto.secure_compare(owner_token_candidate, stored) do
+          call_auth(server, {:create_sign_in_code, ttl_ms})
+        else
+          {:error, :unauthorized}
+        end
+      end
     else
       {:error, :unauthorized}
     end
@@ -88,12 +105,16 @@ defmodule H.Auth do
   deletes the code and mints a fresh 32-byte browser session cookie.
   """
   @spec redeem_sign_in_code(term(), GenServer.server(), atom()) ::
-          {:ok, String.t()} | {:error, :unauthorized}
-  def redeem_sign_in_code(code_candidate, server \\ __MODULE__, _table \\ @default_table)
+          {:ok, String.t()} | {:error, :unauthorized | :auth_unavailable}
+  def redeem_sign_in_code(code_candidate, server \\ __MODULE__, table \\ @default_table)
 
-  def redeem_sign_in_code(code_candidate, server, _table)
+  def redeem_sign_in_code(code_candidate, server, table)
       when is_binary(code_candidate) and byte_size(code_candidate) > 0 do
-    GenServer.call(server, {:redeem_sign_in_code, code_candidate})
+    if :ets.whereis(table) == :undefined do
+      {:error, :auth_unavailable}
+    else
+      call_auth(server, {:redeem_sign_in_code, code_candidate})
+    end
   end
 
   def redeem_sign_in_code(_code_candidate, _server, _table), do: {:error, :unauthorized}
@@ -110,6 +131,8 @@ defmodule H.Auth do
     |> Enum.reduce(false, fn [stored], matched? ->
       if Plug.Crypto.secure_compare(cookie_candidate, stored), do: true, else: matched?
     end)
+  rescue
+    ArgumentError -> false
   end
 
   def verify_cookie(_cookie_candidate, _table), do: false
@@ -148,6 +171,7 @@ defmodule H.Auth do
 
   @impl true
   def init(opts) do
+    Process.flag(:sensitive, true)
     data_dir = Keyword.fetch!(opts, :data_dir) |> Path.expand()
     table_name = Keyword.get(opts, :table, @default_table)
 
@@ -167,6 +191,14 @@ defmodule H.Auth do
        cookie_order: :queue.new(),
        code_order: :queue.new()
      }}
+  end
+
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace(:state, :redacted)
+    |> Map.replace(:message, :redacted)
+    |> Map.replace(:log, [])
   end
 
   @impl true
@@ -258,6 +290,20 @@ defmodule H.Auth do
       end)
 
     %{state | code_order: :queue.from_list(kept)}
+  end
+
+  defp fetch_owner_token(table) when is_atom(table) do
+    {:ok, :ets.lookup_element(table, :owner_token, 2)}
+  rescue
+    ArgumentError -> {:error, :auth_unavailable}
+  end
+
+  defp call_auth(nil, _msg), do: {:error, :auth_unavailable}
+
+  defp call_auth(server, msg) do
+    GenServer.call(server, msg)
+  catch
+    :exit, _ -> {:error, :auth_unavailable}
   end
 
   defp load_or_create_token!(token_path) do

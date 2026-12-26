@@ -10,11 +10,11 @@ defmodule H.Daemon.Maintenance do
         fun.()
 
       table ->
-        with :ok <- GenServer.call(H.Daemon.Boot, {:admit, table}) do
+        with {:ok, token} <- H.Daemon.Boot.admit(table) do
           try do
             fun.()
           after
-            GenServer.cast(H.Daemon.Boot, {:release, self()})
+            H.Daemon.Boot.release(token)
           end
         end
     end
@@ -23,7 +23,7 @@ defmodule H.Daemon.Maintenance do
   def stop_if_idle(opts) do
     with table when is_reference(table) <- opts[:maintenance_table],
          true <- :ets.lookup_element(table, :managed, 2, false) do
-      GenServer.call(H.Daemon.Boot, :stop_if_idle, 10_000)
+      H.Daemon.Boot.stop_if_idle(10_000)
     else
       _ -> {:error, :shutdown_not_supported}
     end
@@ -34,7 +34,7 @@ defmodule H.Daemon.Maintenance do
   def drain_and_stop(opts) do
     with table when is_reference(table) <- opts[:maintenance_table],
          true <- :ets.lookup_element(table, :managed, 2, false) do
-      GenServer.call(H.Daemon.Boot, :begin_drain, 15_000)
+      H.Daemon.Boot.begin_drain(15_000)
     else
       _ -> {:error, :shutdown_not_supported}
     end
@@ -45,7 +45,7 @@ defmodule H.Daemon.Maintenance do
   def extensions_status(opts) do
     case opts[:maintenance_table] do
       table when is_reference(table) ->
-        GenServer.call(H.Daemon.Boot, :extensions_status, 5_000)
+        H.Daemon.Boot.extensions_status()
 
       _ ->
         {:ok,
@@ -60,7 +60,7 @@ defmodule H.Daemon.Maintenance do
   def status(opts) do
     case opts[:maintenance_table] do
       table when is_reference(table) ->
-        GenServer.call(H.Daemon.Boot, :status, 5_000)
+        H.Daemon.Boot.status(5_000)
 
       _ ->
         {:ok,

@@ -41,6 +41,22 @@ defmodule H.Session.Supervisor do
     GenServer.start_link(__MODULE__, {opts, idle_exit}, gen_opts)
   end
 
+  @doc "Looks up the registered per-session supervisor wrapper PID, or `nil` when absent."
+  @spec lookup_wrapper(atom() | nil, String.t()) :: pid() | nil
+  def lookup_wrapper(registry, session_id)
+      when is_atom(registry) and not is_nil(registry) and is_binary(session_id) do
+    if Process.whereis(registry) != nil do
+      case Registry.lookup(registry, {:session_supervisor, session_id}) do
+        [{pid, _}] when is_pid(pid) -> if Process.alive?(pid), do: pid, else: nil
+        _ -> nil
+      end
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  def lookup_wrapper(_registry, _session_id), do: nil
+
   @doc """
   Cleanly stops and unloads the per-session supervisor and its children from RAM
   without quarantining the session in `H.Catalog`.
@@ -115,8 +131,17 @@ defmodule H.Session.Supervisor do
          Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
       :ok
     else
-      Process.sleep(5)
-      await_registry_cleanup(registry, session_id, attempts - 1)
+      :erlang.yield()
+
+      if Registry.lookup(registry, {:session, session_id}) == [] and
+           Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
+        :ok
+      else
+        receive do
+        after
+          2 -> await_registry_cleanup(registry, session_id, attempts - 1)
+        end
+      end
     end
   end
 
@@ -229,22 +254,11 @@ defmodule H.Session.Supervisor do
   defp broadcast_unloaded(catalog, session_id) do
     # The coordinator is gone, but this wrapper still owns its name. A new
     # coordinator cannot register until the unloaded event has been published.
-    H.Catalog.broadcast_live_state(catalog, session_id)
-  catch
-    :exit, _ -> :ok
+    H.Catalog.safe_broadcast_live_state(catalog, session_id)
   end
 
-  defp safe_quarantine(nil, _session_id, _reason), do: :ok
-
   defp safe_quarantine(catalog, session_id, reason) do
-    if GenServer.whereis(catalog) do
-      try do
-        H.Catalog.quarantine(catalog, session_id, reason)
-      catch
-        :exit, _ -> :ok
-      end
-    end
-
+    _ = H.Catalog.safe_quarantine(catalog, session_id, reason)
     :ok
   end
 end

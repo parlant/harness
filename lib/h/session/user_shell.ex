@@ -265,18 +265,23 @@ defmodule H.Session.UserShell do
                         Keyword.get(opts, :lease_ms, Map.get(state, :user_shell_lease_ms))
                       )
 
-                    {:ok, worker_pid} =
-                      Elixir.Task.Supervisor.start_child(state.task_sup, fn ->
-                        Process.flag(:trap_exit, true)
-                        t0 = System.monotonic_time(:millisecond)
-                        res = ExecutionEnv.exec(env, {:shell, command}, exec_opts)
-                        dur = max(0, System.monotonic_time(:millisecond) - t0)
+                    worker_spec = %{
+                      server_pid: server_pid,
+                      inc: inc,
+                      task_id: task_id,
+                      attempt_id: attempt_id,
+                      env: env,
+                      command: command,
+                      exec_opts: exec_opts
+                    }
 
-                        send(
-                          server_pid,
-                          {:worker_done, inc, task_id, attempt_id, {:user_shell_result, dur, res}}
-                        )
-                      end)
+                    {:ok, worker_pid} =
+                      Elixir.Task.Supervisor.start_child(
+                        state.task_sup,
+                        __MODULE__,
+                        :run_shell_worker,
+                        [worker_spec]
+                      )
 
                     ref = Process.monitor(worker_pid)
 
@@ -299,6 +304,23 @@ defmodule H.Session.UserShell do
       _ ->
         state
     end
+  end
+
+  @doc false
+  def run_shell_worker(%{
+        server_pid: server_pid,
+        inc: inc,
+        task_id: task_id,
+        attempt_id: attempt_id,
+        env: env,
+        command: command,
+        exec_opts: exec_opts
+      }) do
+    Process.flag(:trap_exit, true)
+    t0 = System.monotonic_time(:millisecond)
+    res = ExecutionEnv.exec(env, {:shell, command}, exec_opts)
+    dur = max(0, System.monotonic_time(:millisecond) - t0)
+    send(server_pid, {:worker_done, inc, task_id, attempt_id, {:user_shell_result, dur, res}})
   end
 
   @doc "Requests cooperative cancellation of an active `user_shell` worker via `abort_ref`."
@@ -542,12 +564,7 @@ defmodule H.Session.UserShell do
         sub_writes ++
         [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
 
-    kill_effects =
-      state.workers
-      |> Enum.filter(fn {_aid, w} -> w.task_id == shell_task.id end)
-      |> Enum.map(fn {aid, w} ->
-        {:kill_worker, aid, w.pid, w.monitor_ref}
-      end)
+    kill_effects = State.worker_kill_effects(state, shell_task.id)
 
     {writes, state, kill_effects ++ [{:release_lease, cid}]}
   end

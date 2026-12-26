@@ -21,11 +21,7 @@ defmodule H.Session.Server.WorkspaceWait do
   end
 
   defp request_lease(lease, key, holder, token) do
-    if not is_nil(lease) and not is_nil(GenServer.whereis(lease)) do
-      WorkspaceLease.acquire_or_wait(lease, key, holder, self(), token)
-    else
-      :unmanaged
-    end
+    WorkspaceLease.acquire_or_wait_or_unmanaged(lease, key, holder, self(), token)
   end
 
   def blocked(_token, _holder, _lease_id, %{storage_failed: true} = state), do: state
@@ -64,7 +60,7 @@ defmodule H.Session.Server.WorkspaceWait do
   def stop_holder(cid, task_id, lease_id, state) do
     case Map.get(state.workspace_waits, cid) do
       %{task_id: ^task_id, token: token, key: key} ->
-        WorkspaceLease.stop_holder(
+        WorkspaceLease.safe_stop_holder(
           state.workspace_lease,
           key,
           {state.session_id, cid},

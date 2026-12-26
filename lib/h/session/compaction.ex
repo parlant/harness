@@ -91,10 +91,10 @@ defmodule H.Session.Compaction do
         &Map.get(limits, &1)
       ) || model_threshold(adapter, model, config)
 
-    # Estimate a single provider-visible request, not cumulative usage or raw history.
+    # Estimate a single provider-visible request, not cumulative usage or raw history,
+    # without allocating a serialized JSON copy of the transcript on every turn.
     if is_integer(limit) and limit > 0 and
-         IO.iodata_length(JSON.encode_to_iodata!(Map.take(request, [:messages, :tools]))) >
-           4 * limit do
+         estimated_json_bytes_exceed?(Map.take(request, [:messages, :tools]), 4 * limit) do
       case prepare(entries, keep_recent_chars: min(keep_chars, 2 * limit)) do
         {:ok, prep} -> prep.kept_from_id
         {:error, _no_cut} -> nil
@@ -103,6 +103,87 @@ defmodule H.Session.Compaction do
   end
 
   def auto_boundary(_, _, _, _, _, _, _), do: nil
+
+  defp estimated_json_bytes_exceed?(term, max_bytes) do
+    estimate_json_bytes(term, max_bytes + 1) <= 0
+  end
+
+  defp estimate_json_bytes(_term, remaining) when remaining <= 0, do: 0
+  defp estimate_json_bytes(nil, remaining), do: remaining - 4
+  defp estimate_json_bytes(true, remaining), do: remaining - 4
+  defp estimate_json_bytes(false, remaining), do: remaining - 5
+
+  defp estimate_json_bytes(atom, remaining) when is_atom(atom),
+    do: remaining - (byte_size(Atom.to_string(atom)) + 2)
+
+  defp estimate_json_bytes(bin, remaining) when is_binary(bin),
+    do: remaining - (byte_size(bin) + 2)
+
+  defp estimate_json_bytes(num, remaining) when is_integer(num),
+    do: remaining - integer_decimal_bytes(num)
+
+  defp estimate_json_bytes(num, remaining) when is_float(num),
+    do: remaining - byte_size(Float.to_string(num))
+
+  defp estimate_json_bytes(list, remaining) when is_list(list) do
+    case list do
+      [] ->
+        remaining - 2
+
+      [first | rest] ->
+        rem1 = estimate_json_bytes(first, remaining - 2)
+
+        Enum.reduce_while(rest, rem1, fn item, acc ->
+          if acc <= 0 do
+            {:halt, 0}
+          else
+            {:cont, estimate_json_bytes(item, acc - 1)}
+          end
+        end)
+    end
+  end
+
+  defp estimate_json_bytes(%_{} = struct, remaining) do
+    estimate_json_bytes(Map.from_struct(struct), remaining)
+  end
+
+  defp estimate_json_bytes(map, remaining) when is_map(map) do
+    if map_size(map) == 0 do
+      remaining - 2
+    else
+      {rem_final, _first?} =
+        Enum.reduce_while(map, {remaining - 2, true}, fn {k, v}, {acc, first?} ->
+          if acc <= 0 do
+            {:halt, {0, false}}
+          else
+            comma = if first?, do: 0, else: 1
+            after_k = estimate_json_bytes(k, acc - comma - 1)
+
+            if after_k <= 0 do
+              {:halt, {0, false}}
+            else
+              {:cont, {estimate_json_bytes(v, after_k), false}}
+            end
+          end
+        end)
+
+      rem_final
+    end
+  end
+
+  defp estimate_json_bytes(_other, remaining), do: remaining - 4
+
+  defp integer_decimal_bytes(0), do: 1
+  defp integer_decimal_bytes(n) when n < 0, do: 1 + positive_decimal_bytes(-n)
+  defp integer_decimal_bytes(n), do: positive_decimal_bytes(n)
+
+  defp positive_decimal_bytes(n) when n < 10, do: 1
+  defp positive_decimal_bytes(n) when n < 100, do: 2
+  defp positive_decimal_bytes(n) when n < 1_000, do: 3
+  defp positive_decimal_bytes(n) when n < 10_000, do: 4
+  defp positive_decimal_bytes(n) when n < 100_000, do: 5
+  defp positive_decimal_bytes(n) when n < 1_000_000, do: 6
+  defp positive_decimal_bytes(n), do: byte_size(Integer.to_string(n))
 
   defp model_threshold(H.Provider.ReqLLM, model, config) do
     case H.Provider.ReqLLM.context_window(model, config) do

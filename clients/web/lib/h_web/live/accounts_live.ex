@@ -12,6 +12,7 @@ defmodule HWeb.AccountsLive do
      |> assign(
        active_tab: normalize_tab(params),
        flow: nil,
+       poll_timer_ref: nil,
        selected_key_provider: params["provider"],
        sources: [],
        allow_credits: false,
@@ -100,8 +101,15 @@ defmodule HWeb.AccountsLive do
   def handle_event(_, _, socket), do: {:noreply, socket}
 
   @impl true
+  def terminate(_reason, socket) do
+    if timer = socket.assigns[:poll_timer_ref], do: Process.cancel_timer(timer)
+    :ok
+  end
+
+  @impl true
   def handle_info({:poll, ref}, %{assigns: %{flow: %{operation: ref, state: state}}} = socket)
       when state in ["starting", "pending"] do
+    socket = assign(socket, :poll_timer_ref, nil)
     operation(socket, Backend.login_operation(:status, %{"operation" => ref}))
   end
 
@@ -119,15 +127,38 @@ defmodule HWeb.AccountsLive do
   defp result(socket, {:error, reason}), do: {:noreply, put_flash(socket, :error, error(reason))}
 
   defp operation(socket, {:ok, %{operation: ref, state: state} = flow}) do
-    if state in ["starting", "pending"], do: Process.send_after(self(), {:poll, ref}, 1000)
+    socket = cancel_poll_timer(socket)
+
+    socket =
+      if state in ["starting", "pending"] do
+        delay =
+          case Map.get(flow, :poll_after_ms) do
+            ms when is_integer(ms) and ms > 0 -> ms
+            _ -> 1_000
+          end
+
+        assign(socket, :poll_timer_ref, Process.send_after(self(), {:poll, ref}, delay))
+      else
+        socket
+      end
+
     {:noreply, socket |> assign(:flow, flow) |> refresh()}
   end
 
   defp operation(socket, {:error, reason})
        when reason in [:login_not_found, :accounts_unavailable],
-       do: result(assign(socket, :flow, nil), {:error, reason})
+       do: result(socket |> cancel_poll_timer() |> assign(:flow, nil), {:error, reason})
 
   defp operation(socket, {:error, reason}), do: result(socket, {:error, reason})
+
+  defp cancel_poll_timer(socket) do
+    if timer = socket.assigns[:poll_timer_ref] do
+      Process.cancel_timer(timer)
+      assign(socket, :poll_timer_ref, nil)
+    else
+      socket
+    end
+  end
 
   defp refresh(socket) do
     {sources, allow_credits, provider_status_note, login_note} =

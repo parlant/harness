@@ -106,11 +106,7 @@ defmodule Extensions.EditorHost do
   """
   @impl H.Extension.StatusProjection
   def project(scope) when is_map(scope) do
-    if Process.whereis(Broker) do
-      Broker.project_status(scope)
-    else
-      :omit
-    end
+    Broker.project_status(scope)
   end
 
   def project(_), do: :omit

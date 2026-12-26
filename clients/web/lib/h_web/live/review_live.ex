@@ -14,8 +14,6 @@ defmodule HWeb.ReviewLive do
            Backend.get_session_detail(sid),
          cid = cid || CatalogState.resume_conversation_id(session),
          true <- Enum.any?(conversations, &(&1.id == cid)) do
-      if connected?(socket), do: Process.send_after(self(), :review_refresh, @refresh_ms)
-
       {:ok,
        assign(socket,
          session_id: sid,
@@ -28,6 +26,7 @@ defmodule HWeb.ReviewLive do
          dirs: %{},
          working_dirs: %{},
          refresh_offset: 0,
+         refresh_timer: nil,
          history: nil,
          history_page: 0,
          commit: nil,
@@ -36,7 +35,8 @@ defmodule HWeb.ReviewLive do
          browser_error: nil
        )
        |> refresh_initial()
-       |> reveal_initial_file()}
+       |> reveal_initial_file()
+       |> sync_refresh_timer()}
     else
       _ ->
         {:ok,
@@ -47,14 +47,19 @@ defmodule HWeb.ReviewLive do
   end
 
   @impl true
+  def terminate(_reason, socket) do
+    if timer = socket.assigns[:refresh_timer], do: Process.cancel_timer(timer)
+    :ok
+  end
+
+  @impl true
   def handle_info(:review_refresh, socket) do
-    Process.send_after(self(), :review_refresh, @refresh_ms)
-    {:noreply, refresh(socket)}
+    {:noreply, socket |> assign(:refresh_timer, nil) |> refresh() |> sync_refresh_timer()}
   end
 
   @impl true
   def handle_event("review_tab", %{"tab" => tab}, socket) when tab in ["changes", "files"] do
-    {:noreply, refresh(assign(socket, tab: tab))}
+    {:noreply, socket |> assign(tab: tab) |> refresh() |> sync_refresh_timer()}
   end
 
   def handle_event("review_history", _, %{assigns: a} = socket) do
@@ -63,6 +68,7 @@ defmodule HWeb.ReviewLive do
     {:noreply,
      socket
      |> assign(tab: "history", commit: nil, file: nil, browser: nil, working_dirs: working_dirs)
+     |> sync_refresh_timer()
      |> load_history(a.history_page)}
   end
 
@@ -72,7 +78,8 @@ defmodule HWeb.ReviewLive do
     {:noreply,
      socket
      |> assign(tab: "files", commit: nil, file: nil, dirs: dirs, browser_error: nil)
-     |> refresh()}
+     |> refresh()
+     |> sync_refresh_timer()}
   end
 
   def handle_event(
@@ -92,14 +99,16 @@ defmodule HWeb.ReviewLive do
     case Backend.review_workspace(a.session_id, %{commit: ref}) do
       {:ok, %{commit: commit} = browser} ->
         {:noreply,
-         assign(socket,
+         socket
+         |> assign(
            commit: commit,
            tab: "changes",
            browser: browser,
            dirs: %{},
            browser_error: nil,
            session: %{a.session | archived: browser.archived}
-         )}
+         )
+         |> sync_refresh_timer()}
 
       {:error, reason} ->
         {:noreply, assign(socket, browser_error: error_message(reason))}
@@ -237,6 +246,24 @@ defmodule HWeb.ReviewLive do
   end
 
   defp refresh(socket), do: socket
+
+  defp sync_refresh_timer(%{assigns: a} = socket) do
+    should_poll? =
+      connected?(socket) and a.session.archived != true and is_nil(a.commit) and
+        a.tab in ["files", "changes"]
+
+    case {a.refresh_timer, should_poll?} do
+      {nil, true} ->
+        assign(socket, :refresh_timer, Process.send_after(self(), :review_refresh, @refresh_ms))
+
+      {timer, false} when not is_nil(timer) ->
+        Process.cancel_timer(timer)
+        assign(socket, :refresh_timer, nil)
+
+      _ ->
+        socket
+    end
+  end
 
   defp load_history(%{assigns: a} = socket, page) do
     case Backend.review_workspace(a.session_id, %{history: page}) do

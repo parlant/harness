@@ -391,6 +391,7 @@ defmodule H.SessionServerTest do
         )
 
       {:ok, _} = Daemon.create_session(%{"session_id" => "s-abort", "cwd" => cwd}, opts)
+      {:ok, _} = Daemon.subscribe_conversation("s-abort", "1", self(), nil, opts)
 
       assert {:ok, _} =
                Daemon.execute_command(
@@ -400,7 +401,8 @@ defmodule H.SessionServerTest do
                )
 
       assert_receive {:gate_entered, ^gate, _gpid}
-      Process.sleep(40)
+      assert_receive {:ephemeral_frame, eph_bin}, 1_000
+      assert eph_bin =~ "Partial "
 
       assert {:ok, %{status: "done"}} =
                Daemon.execute_command("s-abort", cmd("ab1", "abort", "1", %{}), opts)
@@ -415,6 +417,48 @@ defmodule H.SessionServerTest do
       aborted_entry = Enum.find(snap["entries"], &(&1["kind"] == "assistant"))
       assert aborted_entry["data"]["aborted"] == true
       assert [%{"type" => "text", "text" => "Partial "}] = aborted_entry["data"]["content"]
+    end
+
+    test "reconciles running task when worker exits :shutdown without sending :worker_done" do
+      gate = make_ref()
+      test_pid = self()
+
+      %{opts: opts, cwd: cwd} =
+        start_isolated_env(
+          [
+            {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "never"}]}},
+            {:reply, [], %{content: [%{type: "text", text: "Recovered after shutdown exit"}]}}
+          ],
+          retry_base_ms: 5
+        )
+
+      {:ok, _} = Daemon.create_session(%{"session_id" => "s-down-shutdown", "cwd" => cwd}, opts)
+      {:ok, _} = Daemon.subscribe_conversation("s-down-shutdown", "1", self(), nil, opts)
+
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 "s-down-shutdown",
+                 cmd("ds1", "submit", "1", %{"type" => "input", "content" => "Hello"}),
+                 opts
+               )
+
+      assert_receive {:gate_entered, ^gate, worker_pid}
+      mon = Process.monitor(worker_pid)
+      Process.exit(worker_pid, :shutdown)
+      assert_receive {:DOWN, ^mon, :process, ^worker_pid, :shutdown}
+
+      wait_until(fn ->
+        case Daemon.scan_entries("s-down-shutdown", "1", %{"order" => "asc"}, opts) do
+          {:ok, %{items: items}} ->
+            Enum.any?(items, fn e ->
+              e.kind == "assistant" and
+                inspect(e.data) =~ "Recovered after shutdown exit"
+            end)
+
+          _ ->
+            false
+        end
+      end)
     end
   end
 

@@ -62,7 +62,7 @@ defmodule H.Session.Server.Stream do
       state
     else
       next_eph =
-        %{next_eph | pending_ops: next_eph.pending_ops ++ new_ops}
+        %{next_eph | pending_ops: Enum.reverse(new_ops, next_eph.pending_ops)}
         |> arm_ephemeral_timers(cid, state.ephemeral_interval_ms, state.persist_within_ms)
 
       %{state | ephemeral: Map.put(state.ephemeral, cid, next_eph)}
@@ -84,7 +84,7 @@ defmodule H.Session.Server.Stream do
         eph
         | tool_outputs: Map.put(eph.tool_outputs, call_id, next_out),
           dirty: true,
-          pending_ops: eph.pending_ops ++ [["append_text", ["tools", call_id, "output"], chunk]]
+          pending_ops: [["append_text", ["tools", call_id, "output"], chunk] | eph.pending_ops]
       }
       |> arm_ephemeral_timers(cid, state.ephemeral_interval_ms, state.persist_within_ms)
 
@@ -107,7 +107,7 @@ defmodule H.Session.Server.Stream do
         eph
         | user_shell_output: next_out,
           dirty: true,
-          pending_ops: eph.pending_ops ++ [["append_text", ["user_shell", "output"], chunk]]
+          pending_ops: [["append_text", ["user_shell", "output"], chunk] | eph.pending_ops]
       }
       |> arm_ephemeral_timers(cid, state.ephemeral_interval_ms, state.persist_within_ms)
 
@@ -134,47 +134,59 @@ defmodule H.Session.Server.Stream do
   def arm_ephemeral_timers(eph, cid, emit_ms, flush_ms) do
     eph =
       if is_nil(eph.emit_timer) do
-        ref = Process.send_after(self(), {:emit_ephemeral, cid}, emit_ms)
-        %{eph | emit_timer: ref}
+        token = make_ref()
+        ref = Process.send_after(self(), {:emit_ephemeral, cid, token}, emit_ms)
+        %{eph | emit_timer: {ref, token}}
       else
         eph
       end
 
     if is_nil(eph.flush_timer) do
-      ref = Process.send_after(self(), {:flush_live, cid}, flush_ms)
-      %{eph | flush_timer: ref}
+      token = make_ref()
+      ref = Process.send_after(self(), {:flush_live, cid, token}, flush_ms)
+      %{eph | flush_timer: {ref, token}}
     else
       eph
     end
   end
 
-  def flush_ephemeral_broadcast(state, cid) do
+  def flush_ephemeral_broadcast(state, cid, token \\ :untagged) do
     case Map.get(state.ephemeral, cid) do
-      %{pending_ops: []} = eph ->
-        %{state | ephemeral: Map.put(state.ephemeral, cid, %{eph | emit_timer: nil})}
-
-      %{pending_ops: ops} = eph ->
-        base_seq = Map.get(state.conv_last_seq, cid, state.seq)
-
-        frame = %{
-          "version" => 1,
-          "session_id" => state.session_id,
-          "conversation_id" => to_string(cid),
-          "base_seq" => base_seq,
-          "doc_ops" => %{"live" => ops}
-        }
-
-        bin = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
-        dispatch_pubsub(Map.get(state, :pubsub), state.session_id, cid, {:ephemeral_frame, bin})
-
-        %{
+      %Ephemeral{} = eph ->
+        if ephemeral_timer_matches?(eph.emit_timer, token) do
+          cancel_ephemeral_timer_if_untagged(eph.emit_timer, token)
+          do_flush_ephemeral_broadcast(state, cid, eph)
+        else
           state
-          | ephemeral: Map.put(state.ephemeral, cid, %{eph | pending_ops: [], emit_timer: nil})
-        }
+        end
 
       nil ->
         state
     end
+  end
+
+  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: []} = eph) do
+    %{state | ephemeral: Map.put(state.ephemeral, cid, %{eph | emit_timer: nil})}
+  end
+
+  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: ops_rev} = eph) do
+    base_seq = Map.get(state.conv_last_seq, cid, state.seq)
+
+    frame = %{
+      "version" => 1,
+      "session_id" => state.session_id,
+      "conversation_id" => to_string(cid),
+      "base_seq" => base_seq,
+      "doc_ops" => %{"live" => Enum.reverse(ops_rev)}
+    }
+
+    bin = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
+    dispatch_pubsub(Map.get(state, :pubsub), state.session_id, cid, {:ephemeral_frame, bin})
+
+    %{
+      state
+      | ephemeral: Map.put(state.ephemeral, cid, %{eph | pending_ops: [], emit_timer: nil})
+    }
   end
 
   # Runtime-only view. Updates do not commit or advance the conversation cursor.
@@ -224,11 +236,26 @@ defmodule H.Session.Server.Stream do
         state
 
       {eph, rest} ->
-        if eph.emit_timer, do: Process.cancel_timer(eph.emit_timer)
-        if eph.flush_timer, do: Process.cancel_timer(eph.flush_timer)
+        cancel_ephemeral_timer(eph.emit_timer)
+        cancel_ephemeral_timer(eph.flush_timer)
         %{state | ephemeral: rest}
     end
   end
+
+  defp ephemeral_timer_matches?(_timer, :untagged), do: true
+  defp ephemeral_timer_matches?({_ref, token}, token), do: true
+  defp ephemeral_timer_matches?(_timer, _token), do: false
+
+  defp cancel_ephemeral_timer_if_untagged(timer, :untagged), do: cancel_ephemeral_timer(timer)
+  defp cancel_ephemeral_timer_if_untagged(_timer, _token), do: :ok
+
+  defp cancel_ephemeral_timer({ref, _token}) when is_reference(ref),
+    do: Process.cancel_timer(ref)
+
+  defp cancel_ephemeral_timer(ref) when is_reference(ref),
+    do: Process.cancel_timer(ref)
+
+  defp cancel_ephemeral_timer(_), do: :ok
 
   def merge_user_shell_ephemeral(live, nil), do: live
 
@@ -275,24 +302,37 @@ defmodule H.Session.Server.Stream do
     end)
   end
 
-  def stage_flush_live(cid, state) do
+  def stage_flush_live(cid, state, token \\ :untagged) do
     case Map.get(state.ephemeral, cid) do
-      %{dirty: true} = eph ->
-        next_live = merge_ephemeral_into_live(state.docs[cid]["live"], eph)
-        state = State.put_doc(state, cid, "live", next_live)
+      %Ephemeral{} = eph ->
+        if ephemeral_timer_matches?(eph.flush_timer, token) do
+          cancel_ephemeral_timer_if_untagged(eph.flush_timer, token)
 
-        next_eph = %{eph | dirty: false, flush_timer: nil}
-        state = %{state | ephemeral: Map.put(state.ephemeral, cid, next_eph)}
+          if eph.dirty do
+            next_live = merge_ephemeral_into_live(state.docs[cid]["live"], eph)
+            state = State.put_doc(state, cid, "live", next_live)
 
-        staged = %StagedBatch{
-          raw_item: {:flush_live, cid},
-          writes: [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}],
-          conv_events: %{
-            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
-          }
-        }
+            next_eph = %{eph | dirty: false, flush_timer: nil}
+            state = %{state | ephemeral: Map.put(state.ephemeral, cid, next_eph)}
 
-        {:batch, staged, state}
+            staged = %StagedBatch{
+              raw_item: {:flush_live, cid, token},
+              writes: [
+                {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
+              ],
+              conv_events: %{
+                cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+              }
+            }
+
+            {:batch, staged, state}
+          else
+            next_eph = %{eph | flush_timer: nil}
+            {:skip, %{state | ephemeral: Map.put(state.ephemeral, cid, next_eph)}}
+          end
+        else
+          {:skip, state}
+        end
 
       _ ->
         {:skip, state}
@@ -628,9 +668,13 @@ defmodule H.Session.Server.Stream do
   defp dispatch_pubsub(nil, _sid, _cid, _msg), do: :ok
 
   defp dispatch_pubsub(pubsub, sid, cid, msg) do
-    Registry.dispatch(pubsub, {:conversation, sid, cid}, fn entries ->
-      for {pid, _val} <- entries, do: send(pid, msg)
-    end)
+    if Process.whereis(pubsub) != nil do
+      Registry.dispatch(pubsub, {:conversation, sid, cid}, fn entries ->
+        for {pid, _val} <- entries, do: send(pid, msg)
+      end)
+    end
+
+    :ok
   end
 
   defp notify_observers(state, staged, batch_seq) do

@@ -445,27 +445,21 @@ defmodule H.Provider.ReqLLM do
     parent = self()
     watcher_ref = make_ref()
 
-    watcher =
-      spawn(fn ->
-        mon = Process.monitor(parent)
-        send(parent, {:watcher_armed, watcher_ref})
-
-        receive do
-          {:done, ^watcher_ref} ->
-            Process.demonitor(mon, [:flush])
-            :ok
-
-          {:DOWN, ^mon, :process, ^parent, _reason} ->
-            receive do
-              {:done, ^watcher_ref} -> :ok
-            after
-              0 -> safe_close_stream(stream_resp)
-            end
-        end
-      end)
+    {watcher, watcher_mon} =
+      :erlang.spawn_opt(
+        __MODULE__,
+        :stream_close_watcher,
+        [parent, watcher_ref, stream_resp],
+        [:monitor]
+      )
 
     receive do
-      {:watcher_armed, ^watcher_ref} -> :ok
+      {:watcher_armed, ^watcher_ref} ->
+        Process.demonitor(watcher_mon, [:flush])
+        :ok
+
+      {:DOWN, ^watcher_mon, :process, ^watcher, _reason} ->
+        :ok
     end
 
     try do
@@ -512,6 +506,25 @@ defmodule H.Provider.ReqLLM do
         fun when is_function(fun, 0) -> fun.()
         _ -> :ok
       end
+    end
+  end
+
+  @doc false
+  def stream_close_watcher(parent, watcher_ref, stream_resp) do
+    mon = Process.monitor(parent)
+    send(parent, {:watcher_armed, watcher_ref})
+
+    receive do
+      {:done, ^watcher_ref} ->
+        Process.demonitor(mon, [:flush])
+        :ok
+
+      {:DOWN, ^mon, :process, ^parent, _reason} ->
+        receive do
+          {:done, ^watcher_ref} -> :ok
+        after
+          0 -> safe_close_stream(stream_resp)
+        end
     end
   end
 

@@ -239,8 +239,7 @@ defmodule H.Daemon.Review do
     key = {id, cwd}
 
     with :ok <- ensure_text(text),
-         :ok <- ensure_lease_available(lease),
-         :ok <- WorkspaceLease.acquire(lease, key, holder, self()) do
+         :ok <- WorkspaceLease.safe_acquire(lease, key, holder, self()) do
       try do
         with {:ok, _} <- ExecutionEnv.bind_canonical_cwd(env, cwd, exact: true),
              {:ok, %{kind: :text, revision: ^rev}} <- read(workspace, path, :working),
@@ -253,7 +252,7 @@ defmodule H.Daemon.Review do
           {:error, _} = error -> error
         end
       after
-        WorkspaceLease.release(lease, key, holder)
+        WorkspaceLease.safe_release(lease, key, holder)
       end
     else
       {:error, {:workspace_busy, _}} -> {:error, :workspace_busy}
@@ -302,9 +301,6 @@ defmodule H.Daemon.Review do
     do: if(eof? or byte_size(text) > 0, do: :ok, else: {:error, :unsupported_binary})
 
   defp ensure_text(text), do: if(text?(text), do: :ok, else: {:error, :not_text})
-
-  defp ensure_lease_available(lease),
-    do: if(is_nil(GenServer.whereis(lease)), do: {:error, :workspace_unavailable}, else: :ok)
 
   defp valid_path?(path) when is_binary(path) and byte_size(path) in 1..4096 do
     String.valid?(path) and not String.contains?(path, [<<0>>, <<13>>, <<10>>]) and

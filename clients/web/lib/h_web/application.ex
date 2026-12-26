@@ -12,6 +12,7 @@ defmodule HWeb.Application do
 
     children = [
       {Phoenix.PubSub, name: HWeb.PubSub},
+      {Task.Supervisor, name: HWeb.TaskSupervisor},
       {Registry, keys: :unique, name: HWeb.Backend.HTTP.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: HWeb.Backend.HTTP.SSESupervisor},
       HWeb.Endpoint

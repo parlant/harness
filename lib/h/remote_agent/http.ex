@@ -125,22 +125,24 @@ defmodule H.RemoteAgent.HTTP do
       raise ArgumentError, "expected at least one of :port (TCP) or :socket_path (Unix socket)"
     end
 
-    {registry_children, via_agent} =
+    agent_ref =
       case Keyword.get(opts, :agent_name) do
         nil ->
-          registry_name = :"H.RemoteAgent.HTTP.Registry.#{System.unique_integer([:positive])}"
-
-          {[{Registry, keys: :unique, name: registry_name}],
-           {:via, Registry, {registry_name, :agent}}}
+          table = :ets.new(:h_remote_agent_http, [:set, :public, read_concurrency: true])
+          {:ets, table}
 
         name ->
-          {[], name}
+          name
       end
 
-    agent_opts = [env: env, id: agent_id, name: via_agent]
+    agent_opts =
+      case agent_ref do
+        {:ets, table} -> [env: env, id: agent_id, pid_table: table]
+        name -> [env: env, id: agent_id, name: name]
+      end
 
     router_opts = [
-      agent: via_agent,
+      agent: agent_ref,
       token_digest: token_digest
     ]
 
@@ -176,10 +178,9 @@ defmodule H.RemoteAgent.HTTP do
       end
 
     children =
-      registry_children ++
-        [
-          Supervisor.child_spec({RemoteAgent, agent_opts}, id: H.RemoteAgent)
-        ] ++ tcp_children ++ unix_children
+      [
+        Supervisor.child_spec({RemoteAgent, agent_opts}, id: H.RemoteAgent)
+      ] ++ tcp_children ++ unix_children
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
   end

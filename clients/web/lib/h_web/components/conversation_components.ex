@@ -818,17 +818,19 @@ defmodule HWeb.ConversationComponents do
   defp format_json(value) when is_binary(value), do: value
 
   defp format_json(value) do
-    JSON.encode!(value)
-  rescue
-    _ -> inspect(value)
+    case Jason.encode(value) do
+      {:ok, encoded} -> encoded
+      {:error, _} -> inspect(value)
+    end
   end
 
   defp format_json_pretty(value) when is_binary(value), do: value
 
   defp format_json_pretty(value) do
-    Jason.encode!(value, pretty: true)
-  rescue
-    _ -> format_json(value)
+    case Jason.encode(value, pretty: true) do
+      {:ok, encoded} -> encoded
+      {:error, _} -> format_json(value)
+    end
   end
 
   defp pending_approvals(%{"approvals" => approvals}) when is_map(approvals) do

@@ -129,8 +129,8 @@ defmodule H.Session.Server.State do
     {wait, waits} = Map.pop(state.workspace_waits, cid)
     key = held_key || (wait && wait.key)
 
-    if key && state.workspace_lease && GenServer.whereis(state.workspace_lease) do
-      WorkspaceLease.release(state.workspace_lease, key, {state.session_id, cid})
+    if key do
+      WorkspaceLease.safe_release(state.workspace_lease, key, {state.session_id, cid})
     end
 
     %{state | held_leases: held, workspace_waits: waits}
@@ -143,15 +143,9 @@ defmodule H.Session.Server.State do
         state.held_leases
       )
 
-    if state.workspace_lease && GenServer.whereis(state.workspace_lease) do
-      Enum.each(keys, fn {cid, key} ->
-        try do
-          WorkspaceLease.release(state.workspace_lease, key, {state.session_id, cid})
-        catch
-          :exit, _ -> :ok
-        end
-      end)
-    end
+    Enum.each(keys, fn {cid, key} ->
+      WorkspaceLease.safe_release(state.workspace_lease, key, {state.session_id, cid})
+    end)
   end
 
   # Catalog runtime reporting
@@ -251,15 +245,9 @@ defmodule H.Session.Server.State do
   end
 
   defp report_catalog(state, runtime) do
-    if not is_nil(state.catalog) and GenServer.whereis(state.catalog) != nil do
-      try do
-        fields = Map.put(runtime, :updated_at, System.system_time(:millisecond))
-
-        Catalog.report_runtime(state.catalog, state.session_id, fields)
-      catch
-        :exit, _ -> :ok
-      end
-    end
+    fields = Map.put(runtime, :updated_at, System.system_time(:millisecond))
+    _ = Catalog.safe_report_runtime(state.catalog, state.session_id, fields)
+    :ok
   end
 
   @doc "Projects active work onto the submissions it actually belongs to, for live waiters."
@@ -296,14 +284,19 @@ defmodule H.Session.Server.State do
   end
 
   defp publish_submission_runtime(previous, state) do
-    if state.pubsub && Process.whereis(state.pubsub) do
-      Registry.dispatch(state.pubsub, {:submission_runtime, state.session_id}, fn entries ->
-        runtime = submission_runtime(state)
+    pubsub = state.pubsub
+    topic = {:submission_runtime, state.session_id}
 
-        if previous == nil or runtime != submission_runtime(previous) do
-          for {pid, _} <- entries, do: send(pid, {:submission_runtime, state.session_id, runtime})
-        end
-      end)
+    if pubsub && Process.whereis(pubsub) && Registry.lookup(pubsub, topic) != [] do
+      runtime = submission_runtime(state)
+
+      if previous == nil or runtime != submission_runtime(previous) do
+        msg = {:submission_runtime, state.session_id, runtime}
+
+        Registry.dispatch(pubsub, topic, fn entries ->
+          for {pid, _} <- entries, do: send(pid, msg)
+        end)
+      end
     end
   end
 

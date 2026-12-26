@@ -133,10 +133,7 @@ defmodule Extensions.Analytics.Live do
   @impl HWeb.Extension.Page
   def handle_event("refresh_index", _params, socket) do
     server = store_server(socket.assigns.daemon_opts)
-
-    if resolve_store_running?(server) do
-      _ = Store.sync_now(server)
-    end
+    _ = Store.sync_now(server)
 
     query_opts = query_opts_for(socket.assigns.daemon_opts)
 
@@ -1317,11 +1314,6 @@ defmodule Extensions.Analytics.Live do
   end
 
   defp store_server(daemon_opts), do: Keyword.get(daemon_opts, :analytics_store, Store)
-
-  defp resolve_store_running?(pid) when is_pid(pid), do: Process.alive?(pid)
-  defp resolve_store_running?(name) when is_atom(name), do: Process.whereis(name) != nil
-  defp resolve_store_running?({:via, _, _} = via), do: GenServer.whereis(via) != nil
-  defp resolve_store_running?(_), do: false
 
   defp build_charts(:overview, res, _detail) do
     %{

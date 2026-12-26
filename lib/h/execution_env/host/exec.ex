@@ -119,7 +119,7 @@ defmodule H.ExecutionEnv.Host.Exec do
          output_opts
        ) do
     caller = self()
-    reaper_pid = spawn(fn -> reaper_loop(caller, nil) end)
+    reaper_pid = spawn(__MODULE__, :reaper_loop, [caller, nil])
 
     port_opts = [
       :binary,
@@ -221,7 +221,8 @@ defmodule H.ExecutionEnv.Host.Exec do
     :error, :badarg -> :ok
   end
 
-  defp reaper_loop(caller, os_pid) do
+  @doc false
+  def reaper_loop(caller, os_pid) do
     ref = Process.monitor(caller)
     reaper_wait(ref, os_pid)
   end

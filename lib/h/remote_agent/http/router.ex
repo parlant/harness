@@ -10,8 +10,10 @@ defmodule H.RemoteAgent.HTTP.Router do
   plug(:dispatch)
 
   get "/v1/descriptor" do
-    agent = agent(conn)
-    send_json(conn, 200, RemoteAgent.descriptor(agent))
+    case safe_descriptor(agent(conn)) do
+      {:ok, desc} -> send_json(conn, 200, desc)
+      {:error, reason} -> send_agent_error(conn, reason)
+    end
   end
 
   post "/v1/fs/bind_cwd" do
@@ -176,13 +178,13 @@ defmodule H.RemoteAgent.HTTP.Router do
   end
 
   get "/v1/exec/fences" do
-    fences =
-      conn
-      |> agent()
-      |> RemoteAgent.active_fences()
-      |> Enum.map(&encode_fence/1)
+    case safe_active_fences(agent(conn)) do
+      {:ok, fences} ->
+        send_json(conn, 200, %{"fences" => Enum.map(fences, &encode_fence/1)})
 
-    send_json(conn, 200, %{"fences" => fences})
+      {:error, reason} ->
+        send_agent_error(conn, reason)
+    end
   end
 
   post "/v1/exec/renew" do
@@ -229,7 +231,7 @@ defmodule H.RemoteAgent.HTTP.Router do
   # --- Streaming execution ---
 
   defp stream_exec(conn, agent, command, exec_opts) do
-    case GenServer.call(agent, {:start_exec, self(), command, exec_opts}) do
+    case RemoteAgent.start_exec(agent, self(), command, exec_opts) do
       {:ok, agent_pid, op_ref, fence} ->
         agent_mon = Process.monitor(agent_pid)
         {sock_monitor, ti_socket} = arm_socket_disconnect(conn)
@@ -402,7 +404,38 @@ defmodule H.RemoteAgent.HTTP.Router do
   end
 
   defp remote_opts(conn), do: conn.assigns[:remote_opts] || []
-  defp agent(conn), do: Keyword.fetch!(remote_opts(conn), :agent)
+
+  defp agent(conn) do
+    case Keyword.fetch!(remote_opts(conn), :agent) do
+      {:ets, table} ->
+        case :ets.lookup(table, :agent) do
+          [{:agent, pid}] when is_pid(pid) -> pid
+          _ -> nil
+        end
+
+      other ->
+        other
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp safe_descriptor(nil), do: {:error, {:agent_down, :noproc}}
+
+  defp safe_descriptor(agent) do
+    {:ok, RemoteAgent.descriptor(agent)}
+  catch
+    :exit, reason -> {:error, {:agent_down, reason}}
+  end
+
+  defp safe_active_fences(nil), do: {:error, {:agent_down, :noproc}}
+
+  defp safe_active_fences(agent) do
+    {:ok, RemoteAgent.active_fences(agent)}
+  catch
+    :exit, reason -> {:error, {:agent_down, reason}}
+  end
+
   defp body(conn), do: if(is_map(conn.body_params), do: conn.body_params, else: %{})
 
   defp require_string(params, key) do

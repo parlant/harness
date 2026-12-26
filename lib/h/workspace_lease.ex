@@ -13,10 +13,14 @@ defmodule H.WorkspaceLease do
   # holds {session_id, :file_review, ref} and cannot be stopped as a conversation.
   @type holder_key :: term()
 
+  defguardp is_absolute_cwd(cwd)
+            when is_binary(cwd) and byte_size(cwd) > 0 and binary_part(cwd, 0, 1) == "/"
+
   defguardp is_valid_workspace_key(key)
-            when is_binary(key) or
+            when is_absolute_cwd(key) or
                    (is_tuple(key) and tuple_size(key) == 2 and is_binary(elem(key, 0)) and
-                      elem(key, 0) != "" and is_binary(elem(key, 1)))
+                      elem(key, 0) != "" and is_binary(elem(key, 1)) and
+                      (elem(key, 0) != "host" or is_absolute_cwd(elem(key, 1))))
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
@@ -35,6 +39,19 @@ defmodule H.WorkspaceLease do
     )
   end
 
+  @doc "Acquires a workspace lease, returning `{:error, :workspace_unavailable}` when `server` is unavailable."
+  @spec safe_acquire(server() | nil, workspace_key(), holder_key(), pid()) ::
+          :ok | {:error, {:workspace_busy, holder_key()} | :workspace_unavailable}
+  def safe_acquire(nil, _workspace_key, _holder_key, _holder_pid),
+    do: {:error, :workspace_unavailable}
+
+  def safe_acquire(server, workspace_key, holder_key, holder_pid)
+      when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) do
+    acquire(server, workspace_key, holder_key, holder_pid)
+  catch
+    :exit, _ -> {:error, :workspace_unavailable}
+  end
+
   @doc "Acquires immediately or queues a monitored waiter for a reserved, signalled handoff."
   @spec acquire_or_wait(server(), workspace_key(), holder_key(), pid(), reference()) ::
           :ok | {:waiting, holder_key(), String.t()}
@@ -46,12 +63,44 @@ defmodule H.WorkspaceLease do
     )
   end
 
+  @doc "Calls `acquire_or_wait/5` when `server` is running, or returns `:unmanaged` when absent."
+  @spec acquire_or_wait_or_unmanaged(
+          server() | nil,
+          workspace_key(),
+          holder_key(),
+          pid(),
+          reference()
+        ) ::
+          :ok | :unmanaged | {:waiting, holder_key(), String.t()}
+  def acquire_or_wait_or_unmanaged(nil, _workspace_key, _holder_key, _holder_pid, _token),
+    do: :unmanaged
+
+  def acquire_or_wait_or_unmanaged(server, workspace_key, holder_key, holder_pid, token)
+      when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) and is_reference(token) do
+    acquire_or_wait(server, workspace_key, holder_key, holder_pid, token)
+  catch
+    :exit, {:noproc, _} -> :unmanaged
+    :exit, {:normal, _} -> :unmanaged
+    :exit, {:shutdown, _} -> :unmanaged
+    :exit, {{:shutdown, _}, _} -> :unmanaged
+  end
+
   @doc "Requests cancellation by the current owner; never forcibly clears a live lease."
   def stop_holder(server, workspace_key, holder_key, token, lease_id) do
     GenServer.call(
       server,
       {:stop_holder, normalize_workspace_key(workspace_key), holder_key, token, lease_id}
     )
+  end
+
+  @doc false
+  def safe_stop_holder(nil, _workspace_key, _holder_key, _token, _lease_id),
+    do: {:error, :stale_wait}
+
+  def safe_stop_holder(server, workspace_key, holder_key, token, lease_id) do
+    stop_holder(server, workspace_key, holder_key, token, lease_id)
+  catch
+    :exit, _ -> {:error, :stale_wait}
   end
 
   def current?(server, workspace_key, holder_key, lease_id) do
@@ -61,10 +110,30 @@ defmodule H.WorkspaceLease do
     )
   end
 
+  @doc false
+  def safe_current?(nil, _workspace_key, _holder_key, _lease_id), do: false
+
+  def safe_current?(server, workspace_key, holder_key, lease_id) do
+    current?(server, workspace_key, holder_key, lease_id) == true
+  catch
+    :exit, _ -> false
+  end
+
   @spec release(server(), workspace_key(), holder_key()) :: :ok
   def release(server \\ __MODULE__, workspace_key, holder_key)
       when is_valid_workspace_key(workspace_key) do
     GenServer.call(server, {:release, normalize_workspace_key(workspace_key), holder_key})
+  end
+
+  @doc "Releases a workspace lease if `server` is running; no-ops cleanly if already stopped."
+  @spec safe_release(server() | nil, workspace_key(), holder_key()) :: :ok
+  def safe_release(nil, _workspace_key, _holder_key), do: :ok
+
+  def safe_release(server, workspace_key, holder_key)
+      when is_valid_workspace_key(workspace_key) do
+    release(server, workspace_key, holder_key)
+  catch
+    :exit, _ -> :ok
   end
 
   @impl true
@@ -116,7 +185,7 @@ defmodule H.WorkspaceLease do
 
         state = %{
           state
-          | waiters: Map.update(state.waiters, cwd, [waiter], &(&1 ++ [waiter])),
+          | waiters: Map.update(state.waiters, cwd, [waiter], &append_waiter(&1, waiter)),
             monitors: Map.put(state.monitors, ref, {:waiter, cwd})
         }
 
@@ -244,6 +313,8 @@ defmodule H.WorkspaceLease do
         end
     end
   end
+
+  defp append_waiter(waiters, waiter), do: Enum.reverse([waiter | Enum.reverse(waiters)])
 
   defp normalize_workspace_key(cwd) when is_binary(cwd), do: {"host", Path.expand(cwd)}
   defp normalize_workspace_key({"host", cwd}) when is_binary(cwd), do: {"host", Path.expand(cwd)}

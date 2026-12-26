@@ -1945,7 +1945,7 @@ defmodule H.CompactionIntegrationTest do
       )
 
       refute Process.alive?(worker_pid)
-      Process.sleep(30)
+      _ = :sys.get_state(server_pid)
 
       {:ok, %{items: items}} = Daemon.scan_entries("s-abort", "1", %{"order" => "asc"}, opts)
       assert Enum.map(items, & &1.kind) == ["user", "assistant", "user", "assistant"]
@@ -2352,8 +2352,9 @@ defmodule H.CompactionIntegrationTest do
 
       assert retry_receipt.status == "done"
 
-      # Wait a beat and confirm no second marker was committed
-      Process.sleep(30)
+      # Synchronize with the coordinator mailbox and confirm no second marker was committed
+      [{vm_cmp_server, _}] = Registry.lookup(opts2[:registry], {:session, "vm-cmp"})
+      _ = :sys.get_state(vm_cmp_server)
 
       {:ok, %{items: stable_items}} =
         Daemon.scan_entries("vm-cmp", "1", %{"order" => "asc"}, opts2)

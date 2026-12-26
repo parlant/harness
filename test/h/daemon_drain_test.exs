@@ -779,7 +779,7 @@ defmodule H.DaemonDrainTest do
       )
 
       opts = Daemon.instance_options()
-      assert :ok = GenServer.call(H.Daemon.Boot, {:admit, opts[:maintenance_table]})
+      assert {:ok, _token} = H.Daemon.Boot.admit(opts[:maintenance_table])
 
       assert {:ok, %{state: "draining", shutdown_timeout_ms: 200}} =
                Maintenance.drain_and_stop(opts)
@@ -800,10 +800,10 @@ defmodule H.DaemonDrainTest do
       )
 
       opts = Daemon.instance_options()
-      assert :ok = GenServer.call(H.Daemon.Boot, {:admit, opts[:maintenance_table]})
+      assert {:ok, token} = H.Daemon.Boot.admit(opts[:maintenance_table])
       assert {:ok, %{state: "draining"}} = Maintenance.drain_and_stop(opts)
 
-      GenServer.cast(H.Daemon.Boot, {:release, self()})
+      H.Daemon.Boot.release(token)
       assert_receive :shutdown_drained, 1_000
       refute_receive :drain_timeout, 550
     end

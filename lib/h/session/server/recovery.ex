@@ -5,6 +5,8 @@ defmodule H.Session.Server.Recovery do
   `H.Session.Server`.
   """
 
+  require Logger
+
   alias H.{Document, Storage, Submission, Task}
   alias H.Session.{Signals, UserShell}
 
@@ -530,11 +532,19 @@ defmodule H.Session.Server.Recovery do
 
     meta_write = {:put_session_meta, Map.put(state.session_meta, :clean_close, true)}
 
-    try do
-      Storage.commit(state.store, [[meta_write | reset_writes]])
-    catch
-      _, _ -> :ok
+    case Storage.commit(state.store, [[meta_write | reset_writes]]) do
+      {:ok, _, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Session #{state.session_id} clean-close checkpoint failed: #{inspect(reason)}"
+        )
+
+        :ok
     end
+  catch
+    :exit, _ -> :ok
   end
 
   # Internal recovery helpers

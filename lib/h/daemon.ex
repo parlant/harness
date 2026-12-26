@@ -38,10 +38,7 @@ defmodule H.Daemon do
   @doc "Returns the running instance's validated daemon options, or `nil` when not booted."
   @spec instance_options() :: keyword() | nil
   def instance_options do
-    GenServer.call(H.Daemon.Boot, :options, :infinity)
-  catch
-    :exit, {:noproc, _} ->
-      if Process.whereis(H.Daemon.Instance), do: exit(:daemon_not_ready), else: nil
+    H.Daemon.Boot.options()
   end
 
   @doc "Lists startup-loaded extensions for the running daemon."
@@ -871,7 +868,7 @@ defmodule H.Daemon do
           case live_server do
             {:ok, pid, _marker} ->
               try do
-                not GenServer.call(pid, :idle)
+                not Server.idle?(pid)
               catch
                 :exit, _ -> false
               end
@@ -1298,6 +1295,51 @@ defmodule H.Daemon do
     end
   end
 
+  @doc "Unsubscribes the calling process from `:catalog` events on `H.PubSub`."
+  @spec unsubscribe_sessions(keyword()) :: :ok
+  def unsubscribe_sessions(opts \\ []) when is_list(opts) do
+    pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
+
+    if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
+      Registry.unregister(pubsub, :catalog)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "Unsubscribes the calling process from `{:conversation, session_id, cid}` events on `H.PubSub`."
+  @spec unsubscribe_conversation(String.t(), term(), keyword()) :: :ok
+  def unsubscribe_conversation(session_id, conversation_id, opts \\ [])
+      when is_binary(session_id) and is_list(opts) do
+    pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
+
+    with {:ok, cid} <- Validation.parse_cid(conversation_id) do
+      if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
+        Registry.unregister(pubsub, {:conversation, session_id, cid})
+      end
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "Broadcasts a `{:wait_signal, topic}` wake event to coordinators parked on `topic`."
+  @spec broadcast_wait_signal(String.t(), atom() | nil) :: :ok
+  def broadcast_wait_signal(topic, pubsub \\ @default_pubsub) when is_binary(topic) do
+    if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
+      Registry.dispatch(pubsub, {:wait_signal, topic}, fn entries ->
+        for {pid, _} <- entries, do: send(pid, {:wait_signal, topic})
+      end)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   @doc """
   Subscribes `subscriber_pid` (must equal `self()`) to `H.PubSub` for
   `{:conversation, session_id, cid}` and atomically returns either a `snapshot`
@@ -1694,13 +1736,8 @@ defmodule H.Daemon do
   defp ensure_session_started(entry, opts, initial_agent) do
     catalog = Keyword.get(opts, :catalog, @default_catalog)
 
-    if Map.get(entry, :archived) == true and not is_nil(catalog) and
-         GenServer.whereis(catalog) != nil do
-      try do
-        Catalog.set_archived(catalog, entry.session_id, false, needs_attention: true)
-      catch
-        :exit, _ -> :ok
-      end
+    if Map.get(entry, :archived) == true do
+      _ = Catalog.safe_set_archived(catalog, entry.session_id, false, needs_attention: true)
     end
 
     ensure_session_started_preserving_archive(%{entry | archived: false}, opts, initial_agent)
@@ -1726,12 +1763,12 @@ defmodule H.Daemon do
       :not_running ->
         # Wait for the old wrapper to finish its exit notification, or for a
         # coordinator that is starting under an already-registered wrapper.
-        wrapper = GenServer.whereis({:via, Registry, {registry, {:session_supervisor, sid}}})
+        case Supervisor.lookup_wrapper(registry, sid) do
+          wrapper when is_pid(wrapper) ->
+            await_runtime(entry, opts, initial_agent, deadline, wrapper)
 
-        if is_pid(wrapper) and Process.alive?(wrapper) do
-          await_runtime(entry, opts, initial_agent, deadline)
-        else
-          start_runtime(entry, opts, initial_agent, deadline)
+          nil ->
+            start_runtime(entry, opts, initial_agent, deadline)
         end
     end
   end
@@ -1743,18 +1780,18 @@ defmodule H.Daemon do
     with :ok <- ensure_runtime_open(opts),
          {:ok, sup_opts} <- build_session_sup_opts(entry, opts, initial_agent) do
       case DynamicSupervisor.start_child(runtime_sup, {Supervisor, sup_opts}) do
-        {:ok, _sup_pid} ->
+        {:ok, sup_pid} ->
           case lookup_live_server(registry, entry.session_id) do
             {:ok, _pid, _marker} = live ->
               broadcast_loaded(opts, entry.session_id)
               live
 
             :not_running ->
-              await_runtime(entry, opts, initial_agent, deadline)
+              await_runtime(entry, opts, initial_agent, deadline, sup_pid)
           end
 
-        {:error, {:already_started, _}} ->
-          await_runtime(entry, opts, initial_agent, deadline)
+        {:error, {:already_started, sup_pid}} ->
+          await_runtime(entry, opts, initial_agent, deadline, sup_pid)
 
         {:error, reason} ->
           {:error, reason}
@@ -1762,9 +1799,11 @@ defmodule H.Daemon do
     end
   end
 
-  defp await_runtime(entry, opts, initial_agent, deadline) do
-    if System.monotonic_time(:millisecond) < deadline do
-      Process.sleep(5)
+  defp await_runtime(entry, opts, initial_agent, deadline, wrapper_pid) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0 do
+      wait_for_wrapper_change(wrapper_pid, opts[:registry], entry.session_id, min(remaining, 25))
       table = Keyword.get(opts, :catalog_table, @default_catalog_table)
 
       with {:ok, current} <- Catalog.get_session(entry.session_id, table),
@@ -1777,12 +1816,34 @@ defmodule H.Daemon do
     end
   end
 
-  defp broadcast_loaded(opts, sid) do
-    if catalog = Keyword.get(opts, :catalog, @default_catalog) do
-      Catalog.broadcast_live_state(catalog, sid)
+  defp wait_for_wrapper_change(wrapper_pid, registry, sid, wait_ms) when is_pid(wrapper_pid) do
+    ref = Process.monitor(wrapper_pid)
+
+    case lookup_live_server(registry, sid) do
+      {:ok, _pid, _marker} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      :not_running ->
+        receive do
+          {:DOWN, ^ref, :process, ^wrapper_pid, _reason} -> :ok
+        after
+          wait_ms ->
+            Process.demonitor(ref, [:flush])
+            :ok
+        end
     end
-  catch
-    :exit, _ -> :ok
+  end
+
+  defp wait_for_wrapper_change(_wrapper_pid, _registry, _sid, wait_ms) do
+    receive do
+    after
+      min(wait_ms, 5) -> :ok
+    end
+  end
+
+  defp broadcast_loaded(opts, sid) do
+    Catalog.safe_broadcast_live_state(Keyword.get(opts, :catalog, @default_catalog), sid)
   end
 
   defp lookup_live_server(registry, session_id) do

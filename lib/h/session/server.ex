@@ -124,6 +124,53 @@ defmodule H.Session.Server do
     GenServer.stop(server, reason)
   end
 
+  @doc "Returns `true` when the session coordinator owns no active or queued work."
+  @spec idle?(GenServer.server(), timeout()) :: boolean()
+  def idle?(server, timeout \\ 5_000) do
+    GenServer.call(server, :idle, timeout) == true
+  end
+
+  @doc "Returns `true` when all in-flight worker attempts have settled."
+  @spec drained?(GenServer.server(), timeout()) :: boolean()
+  def drained?(server, timeout \\ 5_000) do
+    GenServer.call(server, :drained, timeout) == true
+  catch
+    :exit, {:noproc, _} -> true
+    :exit, {:normal, _} -> true
+    :exit, {:shutdown, _} -> true
+    :exit, {{:shutdown, _}, _} -> true
+    :exit, _ -> false
+  end
+
+  @doc "Returns the number of in-flight worker attempts currently supervised by `server`."
+  @spec active_worker_count(GenServer.server(), timeout()) :: non_neg_integer()
+  def active_worker_count(server, timeout \\ 2_000) do
+    case GenServer.call(server, :active_worker_count, timeout) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> 0
+    end
+  catch
+    :exit, _ -> 0
+  end
+
+  @doc "Returns the longest remaining deadline (ms) across active workers on `server`."
+  @spec max_worker_remaining_ms(GenServer.server(), timeout()) :: non_neg_integer()
+  def max_worker_remaining_ms(server, timeout \\ 2_000) do
+    case GenServer.call(server, :max_worker_remaining_ms, timeout) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> 0
+    end
+  catch
+    :exit, _ -> 0
+  end
+
+  @doc "Notifies a live coordinator to cancel retry wake and idle eviction timers during drain."
+  @spec enter_drain(pid()) :: :ok
+  def enter_drain(pid) when is_pid(pid) do
+    send(pid, :enter_drain)
+    :ok
+  end
+
   # GenServer callbacks
 
   @impl true
@@ -340,7 +387,7 @@ defmodule H.Session.Server do
 
   @impl true
   def handle_info({:worker_done, inc, tid, attempt_id, result}, state) do
-    if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
+    if valid_worker_message?(state, inc, tid, attempt_id) do
       process_with_drain({:worker_done, tid, attempt_id, result}, state)
     else
       {:noreply, state}
@@ -348,7 +395,7 @@ defmodule H.Session.Server do
   end
 
   def handle_info({:gen_chunk, inc, tid, attempt_id, cid, event}, state) do
-    if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
+    if valid_worker_stream_message?(state, inc, tid, attempt_id, cid) do
       {:noreply, Stream.handle_gen_chunk(state, cid, tid, event)}
     else
       {:noreply, state}
@@ -356,7 +403,7 @@ defmodule H.Session.Server do
   end
 
   def handle_info({:tool_output, inc, tid, attempt_id, cid, call_id, chunk}, state) do
-    if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
+    if valid_worker_stream_message?(state, inc, tid, attempt_id, cid) do
       {:noreply, Stream.handle_tool_output(state, cid, tid, call_id, chunk)}
     else
       {:noreply, state}
@@ -364,23 +411,35 @@ defmodule H.Session.Server do
   end
 
   def handle_info({:user_shell_output, inc, tid, attempt_id, cid, chunk}, state) do
-    if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
+    if valid_worker_stream_message?(state, inc, tid, attempt_id, cid) do
       {:noreply, UserShell.handle_output(state, cid, tid, chunk)}
     else
       {:noreply, state}
     end
   end
 
+  def handle_info({:emit_ephemeral, cid, token}, state) do
+    {:noreply, state |> Stream.flush_ephemeral_broadcast(cid, token) |> update_idle_timer()}
+  end
+
   def handle_info({:emit_ephemeral, cid}, state) do
-    {:noreply, state |> Stream.flush_ephemeral_broadcast(cid) |> update_idle_timer()}
+    {:noreply, state |> Stream.flush_ephemeral_broadcast(cid, :untagged) |> update_idle_timer()}
+  end
+
+  def handle_info({:flush_live, cid, token}, state) do
+    process_with_drain({:flush_live, cid, token}, state)
   end
 
   def handle_info({:flush_live, cid}, state) do
-    process_with_drain({:flush_live, cid}, state)
+    process_with_drain({:flush_live, cid, :untagged}, state)
+  end
+
+  def handle_info({:wake_task, tid, token}, state) do
+    process_with_drain({:wake_task, tid, token}, state)
   end
 
   def handle_info({:wake_task, tid}, state) do
-    process_with_drain({:wake_task, tid}, state)
+    process_with_drain({:wake_task, tid, :untagged}, state)
   end
 
   def handle_info({:wait_signal, topic}, state) when is_binary(topic) do
@@ -424,16 +483,16 @@ defmodule H.Session.Server do
         {:noreply, state}
 
       {attempt_id, worker} ->
-        if reason in [:normal, :shutdown] do
-          {:noreply, update_idle_timer(%{state | workers: Map.delete(state.workers, attempt_id)})}
-        else
-          process_with_drain({:worker_crashed, worker.task_id, attempt_id, reason}, state)
-        end
+        # Every normal completion demonitors with [:flush] when staging :worker_done.
+        # Reaching :DOWN with `worker` still in `state.workers` means the worker
+        # exited without delivering :worker_done, so it must reconcile as an
+        # interrupted attempt even if its exit reason was :normal or :shutdown.
+        process_with_drain({:worker_crashed, worker.task_id, attempt_id, reason}, state)
     end
   end
 
   def handle_info(:enter_drain, state) do
-    Enum.each(state.wake_timers, fn {_tid, ref} -> Process.cancel_timer(ref) end)
+    Enum.each(state.wake_timers, fn {_tid, timer_entry} -> cancel_timer_entry(timer_entry) end)
     {:noreply, cancel_idle_timer(%{state | wake_timers: %{}})}
   end
 
@@ -594,11 +653,17 @@ defmodule H.Session.Server do
       {:worker_done, inc, tid, attempt_id, result} ->
         drain_mailbox(remaining - 1, [{:worker_done_fenced, inc, tid, attempt_id, result} | acc])
 
+      {:flush_live, cid, token} ->
+        drain_mailbox(remaining - 1, [{:flush_live, cid, token} | acc])
+
       {:flush_live, cid} ->
-        drain_mailbox(remaining - 1, [{:flush_live, cid} | acc])
+        drain_mailbox(remaining - 1, [{:flush_live, cid, :untagged} | acc])
+
+      {:wake_task, tid, token} ->
+        drain_mailbox(remaining - 1, [{:wake_task, tid, token} | acc])
 
       {:wake_task, tid} ->
-        drain_mailbox(remaining - 1, [{:wake_task, tid} | acc])
+        drain_mailbox(remaining - 1, [{:wake_task, tid, :untagged} | acc])
 
       {:wait_signal, topic} when is_binary(topic) ->
         drain_mailbox(remaining - 1, [{:wait_signal, topic} | acc])
@@ -711,7 +776,7 @@ defmodule H.Session.Server do
 
       {:immediate, reply_from, reply_val, effects, next_state} ->
         replies = if reply_from, do: [{reply_from, reply_val} | replies_rev], else: replies_rev
-        stage_items(rest, next_state, staged_rev, replies, effects_rev ++ effects)
+        stage_items(rest, next_state, staged_rev, replies, Enum.reverse(effects, effects_rev))
 
       {:batch, staged, next_state} ->
         stage_items(rest, next_state, [staged | staged_rev], replies_rev, effects_rev)
@@ -725,7 +790,7 @@ defmodule H.Session.Server do
   end
 
   defp stage_single_item({:worker_done_fenced, inc, tid, attempt_id, result}, state, staged_rev) do
-    if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
+    if valid_worker_message?(state, inc, tid, attempt_id) do
       stage_single_item({:worker_done, tid, attempt_id, result}, state, staged_rev)
     else
       {:skip, state}
@@ -808,21 +873,27 @@ defmodule H.Session.Server do
     Recovery.stage_worker_crashed(tid, attempt_id, reason, state)
   end
 
-  defp stage_single_item({:flush_live, cid}, state, _staged_rev) do
-    Stream.stage_flush_live(cid, state)
+  defp stage_single_item({:flush_live, cid, token}, state, _staged_rev) do
+    Stream.stage_flush_live(cid, state, token)
   end
 
-  defp stage_single_item({:wake_task, tid}, state, _staged_rev) do
-    if State.draining?(state) do
-      {:skip, state}
-    else
-      case Map.get(state.tasks, tid) do
-        %{kind: "tool_call", status: "waiting", wake: %{"on" => "signal"}} = task ->
-          Signals.stage_timeout(task, state)
+  defp stage_single_item({:wake_task, tid, token}, state, _staged_rev) do
+    case consume_wake_timer(tid, token, state) do
+      {:stale, state} ->
+        {:skip, state}
 
-        _ ->
-          Generation.stage_wake(tid, state)
-      end
+      {:ok, state} ->
+        if State.draining?(state) do
+          {:skip, state}
+        else
+          case Map.get(state.tasks, tid) do
+            %{kind: "tool_call", status: "waiting", wake: %{"on" => "signal"}} = task ->
+              Signals.stage_timeout(task, state)
+
+            _ ->
+              Generation.stage_wake(tid, state)
+          end
+        end
     end
   end
 
@@ -884,8 +955,9 @@ defmodule H.Session.Server do
       cancel_wake_timer(tid, state)
     else
       state = cancel_wake_timer(tid, state)
-      ref = Process.send_after(self(), {:wake_task, tid}, delay_ms)
-      %{state | wake_timers: Map.put(state.wake_timers, tid, ref)}
+      token = make_ref()
+      ref = Process.send_after(self(), {:wake_task, tid, token}, delay_ms)
+      %{state | wake_timers: Map.put(state.wake_timers, tid, {ref, token})}
     end
   end
 
@@ -957,10 +1029,38 @@ defmodule H.Session.Server do
       {nil, _timers} ->
         state
 
-      {ref, timers} ->
-        Process.cancel_timer(ref)
+      {timer_entry, timers} ->
+        cancel_timer_entry(timer_entry)
         %{state | wake_timers: timers}
     end
+  end
+
+  defp consume_wake_timer(tid, :untagged, state) do
+    {:ok, cancel_wake_timer(tid, state)}
+  end
+
+  defp consume_wake_timer(tid, token, state) do
+    case Map.get(state.wake_timers, tid) do
+      {_ref, ^token} ->
+        {:ok, %{state | wake_timers: Map.delete(state.wake_timers, tid)}}
+
+      _ ->
+        {:stale, state}
+    end
+  end
+
+  defp cancel_timer_entry({ref, _token}) when is_reference(ref), do: Process.cancel_timer(ref)
+  defp cancel_timer_entry(ref) when is_reference(ref), do: Process.cancel_timer(ref)
+  defp cancel_timer_entry(_), do: :ok
+
+  defp valid_worker_message?(state, inc, tid, attempt_id) do
+    inc == state.incarnation and
+      match?(%{^attempt_id => %{task_id: ^tid}}, state.workers)
+  end
+
+  defp valid_worker_stream_message?(state, inc, tid, attempt_id, cid) do
+    inc == state.incarnation and
+      match?(%{^attempt_id => %{task_id: ^tid, conv_id: ^cid}}, state.workers)
   end
 
   defp has_wait_task?(state, topic) do

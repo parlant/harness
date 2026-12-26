@@ -27,7 +27,7 @@ defmodule H.Session.Server.Ephemeral do
           user_shell_output: nil | String.t(),
           dirty: boolean(),
           pending_ops: [H.Document.op()],
-          emit_timer: nil | reference(),
-          flush_timer: nil | reference()
+          emit_timer: nil | {reference(), reference()},
+          flush_timer: nil | {reference(), reference()}
         }
 end

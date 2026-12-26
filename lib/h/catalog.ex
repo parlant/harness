@@ -218,9 +218,7 @@ defmodule H.Catalog do
   """
   @spec list_sessions(atom()) :: [map()]
   def list_sessions(table \\ @default_table) do
-    table
-    |> :ets.tab2list()
-    |> Enum.map(fn {_id, entry} -> entry end)
+    :ets.foldl(fn {_id, entry}, acc -> [entry | acc] end, [], table)
     |> Enum.sort_by(&{&1.updated_at || 0, &1.session_id}, :desc)
   end
 
@@ -241,19 +239,21 @@ defmodule H.Catalog do
     target_env = normalize_env_id(env_id)
     target_cwd = normalize_query_cwd(target_env, cwd)
 
-    table
-    |> :ets.tab2list()
-    |> Enum.reduce([], fn {_id, entry}, acc ->
-      entry_env = normalize_env_id(Map.get(entry, :env_id))
-      entry_cwd = normalize_query_cwd(target_env, entry.cwd)
+    :ets.foldl(
+      fn {_id, entry}, acc ->
+        entry_env = normalize_env_id(Map.get(entry, :env_id))
+        entry_cwd = normalize_query_cwd(target_env, entry.cwd)
 
-      if entry_env == target_env and cwd_matches?(entry_cwd, target_cwd, subtree?) and
-           (include_subsessions? or root_session?(entry)) do
-        [entry | acc]
-      else
-        acc
-      end
-    end)
+        if entry_env == target_env and cwd_matches?(entry_cwd, target_cwd, subtree?) and
+             (include_subsessions? or root_session?(entry)) do
+          [entry | acc]
+        else
+          acc
+        end
+      end,
+      [],
+      table
+    )
     |> Enum.sort_by(&{&1.updated_at || 0, &1.session_id}, :desc)
   end
 
@@ -347,7 +347,7 @@ defmodule H.Catalog do
 
   @doc false
   def publish_archive(server, attrs, staged_path) do
-    GenServer.call(server, {:publish_archive, attrs, staged_path}, :infinity)
+    GenServer.call(server, {:publish_archive, attrs, staged_path}, 60_000)
   end
 
   @doc "Creates an identity without overwriting a concurrently created session."
@@ -368,8 +368,18 @@ defmodule H.Catalog do
   end
 
   @doc false
+  def safe_report_runtime(nil, _session_id, _runtime_fields), do: {:error, :catalog_unavailable}
+
+  def safe_report_runtime(server, session_id, runtime_fields)
+      when is_binary(session_id) and is_map(runtime_fields) do
+    report_runtime(server, session_id, runtime_fields)
+  catch
+    :exit, _ -> {:error, :catalog_unavailable}
+  end
+
+  @doc false
   def backfill_branches(server, summaries) when is_map(summaries) do
-    GenServer.call(server, {:backfill_branches, summaries}, :infinity)
+    GenServer.call(server, {:backfill_branches, summaries}, 60_000)
   end
 
   @doc """
@@ -379,6 +389,15 @@ defmodule H.Catalog do
           {:ok, map()} | {:error, :not_found}
   def quarantine(server \\ __MODULE__, session_id, reason) when is_binary(session_id) do
     GenServer.call(server, {:quarantine, session_id, reason})
+  end
+
+  @doc false
+  def safe_quarantine(nil, _session_id, _reason), do: {:error, :catalog_unavailable}
+
+  def safe_quarantine(server, session_id, reason) when is_binary(session_id) do
+    quarantine(server, session_id, reason)
+  catch
+    :exit, _ -> {:error, :catalog_unavailable}
   end
 
   @doc """
@@ -402,6 +421,17 @@ defmodule H.Catalog do
     GenServer.call(server, {:set_archived, session_id, archived?, opts})
   end
 
+  @doc false
+  def safe_set_archived(server, session_id, archived?, opts \\ [])
+  def safe_set_archived(nil, _session_id, _archived?, _opts), do: {:error, :catalog_unavailable}
+
+  def safe_set_archived(server, session_id, archived?, opts)
+      when is_binary(session_id) and is_boolean(archived?) and is_list(opts) do
+    set_archived(server, session_id, archived?, opts)
+  catch
+    :exit, _ -> {:error, :catalog_unavailable}
+  end
+
   @doc """
   Broadcasts a fresh `:catalog` upsert for `session_id` reflecting live computed
   fields (`loaded`, `cwd_exists`) without rewriting `sessions.json`.
@@ -409,6 +439,15 @@ defmodule H.Catalog do
   @spec broadcast_live_state(GenServer.server(), String.t()) :: :ok
   def broadcast_live_state(server \\ __MODULE__, session_id) when is_binary(session_id) do
     GenServer.call(server, {:broadcast_live_state, session_id})
+  end
+
+  @doc false
+  def safe_broadcast_live_state(nil, _session_id), do: :ok
+
+  def safe_broadcast_live_state(server, session_id) when is_binary(session_id) do
+    broadcast_live_state(server, session_id)
+  catch
+    :exit, _ -> :ok
   end
 
   @doc """
@@ -627,10 +666,9 @@ defmodule H.Catalog do
         {:reply, {:error, :not_found}, state}
 
       {:ok, existing} ->
-        now = System.system_time(:millisecond)
         normalized_reason = normalize_reason(reason)
 
-        updated = %{
+        candidate = %{
           existing
           | status: "quarantined",
             active: false,
@@ -639,17 +677,21 @@ defmodule H.Catalog do
             activity_label: sanitize_activity_label(normalized_reason),
             needs_attention: true,
             archived: false,
-            quarantine_reason: normalized_reason,
-            updated_at: now
+            quarantine_reason: normalized_reason
         }
 
-        entries = Map.put(state.entries, session_id, updated)
-        persist_entries!(state.file_path, entries)
-        :ets.insert(state.table, {session_id, updated})
-        next_seq = state.seq + 1
-        broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
+        if entry_changed?(existing, candidate) do
+          updated = %{candidate | updated_at: System.system_time(:millisecond)}
+          entries = Map.put(state.entries, session_id, updated)
+          persist_entries!(state.file_path, entries)
+          :ets.insert(state.table, {session_id, updated})
+          next_seq = state.seq + 1
+          broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
 
-        {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+          {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+        else
+          {:reply, {:ok, existing}, state}
+        end
     end
   end
 
@@ -659,20 +701,24 @@ defmodule H.Catalog do
          :ok <- ensure_non_empty_triage(updates),
          {:ok, existing} <- fetch_entry(state.entries, session_id),
          :ok <- ensure_triage_allowed(existing, updates) do
-      updated =
+      candidate =
         existing
         |> Map.merge(updates)
         |> set_branch_triage(updates[:needs_attention])
         |> maybe_unarchive_for_attention(updates[:needs_attention])
-        |> Map.put(:updated_at, System.system_time(:millisecond))
 
-      entries = Map.put(state.entries, session_id, updated)
-      persist_entries!(state.file_path, entries)
-      :ets.insert(state.table, {session_id, updated})
-      next_seq = state.seq + 1
-      broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
+      if entry_changed?(existing, candidate) do
+        updated = Map.put(candidate, :updated_at, System.system_time(:millisecond))
+        entries = Map.put(state.entries, session_id, updated)
+        persist_entries!(state.file_path, entries)
+        :ets.insert(state.table, {session_id, updated})
+        next_seq = state.seq + 1
+        broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
 
-      {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+        {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+      else
+        {:reply, {:ok, existing}, state}
+      end
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -691,9 +737,7 @@ defmodule H.Catalog do
         end
 
       {:ok, existing} ->
-        now = System.system_time(:millisecond)
-
-        updated =
+        candidate =
           if archived? do
             existing = set_branch_triage(existing, false)
 
@@ -711,8 +755,7 @@ defmodule H.Catalog do
                 active: false,
                 attention: next_attention,
                 activity_kind: next_kind,
-                activity_label: next_label,
-                updated_at: now
+                activity_label: next_label
             }
             |> enforce_status_attention()
           else
@@ -725,18 +768,22 @@ defmodule H.Catalog do
             %{
               existing
               | archived: false,
-                needs_attention: next_needs_attention,
-                updated_at: now
+                needs_attention: next_needs_attention
             }
           end
 
-        entries = Map.put(state.entries, session_id, updated)
-        persist_entries!(state.file_path, entries)
-        :ets.insert(state.table, {session_id, updated})
-        next_seq = state.seq + 1
-        broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
+        if entry_changed?(existing, candidate) do
+          updated = %{candidate | updated_at: System.system_time(:millisecond)}
+          entries = Map.put(state.entries, session_id, updated)
+          persist_entries!(state.file_path, entries)
+          :ets.insert(state.table, {session_id, updated})
+          next_seq = state.seq + 1
+          broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
 
-        {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+          {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+        else
+          {:reply, {:ok, existing}, state}
+        end
     end
   end
 
@@ -1049,6 +1096,10 @@ defmodule H.Catalog do
     end
   end
 
+  defp entry_changed?(existing, candidate) do
+    Map.delete(existing, :updated_at) != Map.delete(candidate, :updated_at)
+  end
+
   defp loaded_session_ids(registry) when is_atom(registry) and not is_nil(registry) do
     if Process.whereis(registry) != nil do
       try do
@@ -1061,8 +1112,10 @@ defmodule H.Catalog do
           _, acc ->
             acc
         end)
+      rescue
+        ArgumentError -> MapSet.new()
       catch
-        _, _ -> MapSet.new()
+        :exit, _ -> MapSet.new()
       end
     else
       MapSet.new()
@@ -1079,8 +1132,10 @@ defmodule H.Catalog do
           [{pid, _}] -> is_pid(pid) and Process.alive?(pid)
           _ -> false
         end
+      rescue
+        ArgumentError -> false
       catch
-        _, _ -> false
+        :exit, _ -> false
       end
     else
       false
@@ -1115,8 +1170,16 @@ defmodule H.Catalog do
   defp normalize_queued_count(val) when is_integer(val) and val >= 0, do: val
   defp normalize_queued_count(_), do: 0
 
+  defp has_catalog_subscribers?(pubsub) when is_atom(pubsub) and not is_nil(pubsub) do
+    Process.whereis(pubsub) != nil and Registry.lookup(pubsub, :catalog) != []
+  rescue
+    ArgumentError -> false
+  end
+
+  defp has_catalog_subscribers?(_pubsub), do: false
+
   defp broadcast_upsert(pubsub, registry, seq, entry) do
-    if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
+    if has_catalog_subscribers?(pubsub) do
       payload =
         %{
           "version" => 1,
@@ -1136,7 +1199,7 @@ defmodule H.Catalog do
   end
 
   defp broadcast_removed(pubsub, seq, session_id) do
-    if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
+    if has_catalog_subscribers?(pubsub) do
       payload =
         %{
           "version" => 1,
@@ -1391,16 +1454,18 @@ defmodule H.Catalog do
   end
 
   defp build_dir_stats(table, target_env, wanted_paths, include_subsessions?) do
-    table
-    |> :ets.tab2list()
-    |> Enum.reduce(%{}, fn {_id, entry}, acc ->
-      if normalize_env_id(Map.get(entry, :env_id)) == target_env and
-           (include_subsessions? or root_session?(entry)) do
-        accumulate_session_stats(acc, entry, target_env, wanted_paths)
-      else
-        acc
-      end
-    end)
+    :ets.foldl(
+      fn {_id, entry}, acc ->
+        if normalize_env_id(Map.get(entry, :env_id)) == target_env and
+             (include_subsessions? or root_session?(entry)) do
+          accumulate_session_stats(acc, entry, target_env, wanted_paths)
+        else
+          acc
+        end
+      end,
+      %{},
+      table
+    )
   end
 
   defp accumulate_session_stats(acc, entry, target_env, wanted_paths) do

@@ -174,13 +174,16 @@ defmodule H.BranchUpgradeTest do
     Daemon.instance_options()
   end
 
-  defp await_backfill(attempts \\ 300)
-  defp await_backfill(0), do: flunk("daemon boot did not finish branch backfill")
+  defp await_backfill do
+    case :sys.get_state(H.Daemon.Boot).recovery_pid do
+      pid when is_pid(pid) ->
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 3_000
+        _ = :sys.get_state(H.Daemon.Boot)
+        :ok
 
-  defp await_backfill(attempts) do
-    if :sys.get_state(H.Daemon.Boot).recovery_ref do
-      Process.sleep(10)
-      await_backfill(attempts - 1)
+      nil ->
+        :ok
     end
   end
 

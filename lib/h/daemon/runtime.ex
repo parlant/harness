@@ -26,11 +26,13 @@ defmodule H.Daemon.Runtime do
     opts = Keyword.put(opts, :maintenance_table, table)
     extensions_sup = Keyword.get(opts, :extensions_sup, H.Extensions.Supervisor)
     observers_server = Keyword.get(opts, :observers_server, H.Extensions.Observers)
+    daemon_task_sup = Keyword.get(opts, :daemon_task_sup, H.Daemon.TaskSupervisor)
 
     opts =
       opts
       |> Keyword.put(:extensions_sup, extensions_sup)
       |> Keyword.put(:observers_server, observers_server)
+      |> Keyword.put(:daemon_task_sup, daemon_task_sup)
 
     {opts, model_services} =
       if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
@@ -40,6 +42,7 @@ defmodule H.Daemon.Runtime do
           {H.Provider.ModelDiscovery,
            data_dir: opts[:data_dir],
            auto: Keyword.get(opts, :discover_models, false),
+           task_sup: daemon_task_sup,
            provider_config: H.Daemon.provider_config(opts)}
 
         {opts, [child]}
@@ -84,10 +87,20 @@ defmodule H.Daemon.Runtime do
       if account_children == [] do
         []
       else
+        injected_account_children =
+          Enum.map(account_children, fn
+            {H.Accounts, acc_opts} ->
+              {H.Accounts, Keyword.put_new(acc_opts, :task_sup, daemon_task_sup)}
+
+            other ->
+              other
+          end)
+
         [
           %{
             id: :account_services,
-            start: {Supervisor, :start_link, [account_children, [strategy: :one_for_one]]},
+            start:
+              {Supervisor, :start_link, [injected_account_children, [strategy: :one_for_one]]},
             type: :supervisor
           }
         ]
@@ -112,13 +125,14 @@ defmodule H.Daemon.Runtime do
     }
 
     Supervisor.init(
-      account_services ++
+      [{Task.Supervisor, name: daemon_task_sup}] ++
+        account_services ++
         [
           extension_supervisor,
           {Registry, keys: :unique, name: opts[:registry]},
           Supervisor.child_spec({Registry, keys: :duplicate, name: opts[:pubsub]}, id: :pubsub),
           {H.WorkspaceLease, name: opts[:workspace_lease]},
-          {H.Daemon.WorkspaceScan, []},
+          {H.Daemon.WorkspaceScan, [task_sup: daemon_task_sup]},
           {DynamicSupervisor, strategy: :one_for_one, name: opts[:runtime_sup]},
           {H.Daemon.Boot, %{opts: opts, ext_state: ext_state}}
         ] ++

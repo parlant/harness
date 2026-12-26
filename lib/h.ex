@@ -105,16 +105,11 @@ defmodule H do
     end
   end
 
-  defp start_instance(opts) do
-    case Supervisor.start_child(H.Supervisor, {H.Daemon.Instance, opts}) do
-      {:error, {{:shutdown, {:failed_to_start_child, _, reason}}, _}} -> {:error, reason}
-      result -> result
-    end
-  end
+  defp start_instance(opts), do: H.Application.start_instance(opts)
 
   defp ensure_standalone_application do
     cond do
-      Process.whereis(H.Supervisor) ->
+      H.Application.supervisor_running?() ->
         :ok
 
       H.Application.children() != [] ->

@@ -68,20 +68,22 @@ defmodule Extensions.MultiCodex do
 
   @impl H.Extension.StatusProjection
   def project(scope) when is_map(scope) do
-    if Process.whereis(__MODULE__) do
-      try do
-        GenServer.call(__MODULE__, {:project_status, scope}, 250)
-      catch
-        :exit, _ -> :omit
-      end
-    else
-      :omit
-    end
+    GenServer.call(__MODULE__, {:project_status, scope}, 250)
+  catch
+    :exit, _ -> :omit
   end
 
   def project(_), do: :omit
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts) do
+    gen_opts =
+      case Keyword.get(opts, :name, __MODULE__) do
+        nil -> []
+        name -> [name: name]
+      end
+
+    GenServer.start_link(__MODULE__, opts, gen_opts)
+  end
 
   @impl GenServer
   def init(opts) do
@@ -109,6 +111,7 @@ defmodule Extensions.MultiCodex do
        probe_errors: %{},
        next: [],
        job: nil,
+       tick_timer: nil,
        blocked: %{},
        discard_probe?: false
      }}
@@ -253,7 +256,9 @@ defmodule Extensions.MultiCodex do
 
   @impl GenServer
   def handle_info(:tick, %{job: nil, next: []} = state),
-    do: {:noreply, probe_next(%{state | next: state.sources, discard_probe?: false})}
+    do:
+      {:noreply,
+       probe_next(%{state | tick_timer: nil, next: state.sources, discard_probe?: false})}
 
   def handle_info({:observed, ref, observation}, %{job: %{ref: ref} = job} = state) do
     Process.demonitor(job.monitor, [:flush])
@@ -314,13 +319,23 @@ defmodule Extensions.MultiCodex do
   def handle_info(_, state), do: {:noreply, state}
 
   @impl GenServer
-  def terminate(_, %{job: %{pid: pid}}), do: Process.exit(pid, :kill)
-  def terminate(_, _), do: :ok
+  def terminate(_, state) do
+    if state.tick_timer, do: Process.cancel_timer(state.tick_timer)
+
+    if job = state.job do
+      Process.cancel_timer(job.timer)
+      Process.demonitor(job.monitor, [:flush])
+      Process.exit(job.pid, :kill)
+    end
+
+    :ok
+  end
 
   defp probe_next(%{next: []} = state) do
     if any_eligible?(state), do: broadcast_available(state)
-    Process.send_after(self(), :tick, state.poll_ms)
-    state
+    if state.tick_timer, do: Process.cancel_timer(state.tick_timer)
+    timer = Process.send_after(self(), :tick, state.poll_ms)
+    %{state | tick_timer: timer}
   end
 
   defp probe_next(%{next: [source | rest]} = state) do
@@ -331,16 +346,10 @@ defmodule Extensions.MultiCodex do
 
     {pid, monitor} =
       :erlang.spawn_opt(
-        fn ->
-          Process.flag(:sensitive, true)
-
-          result =
-            with {:ok, credential} <- H.Accounts.resolve_codex(accounts, source),
-                 do: fetch.(credential)
-
-          send(parent, {:observed, ref, result})
-        end,
-        [:link, :monitor]
+        __MODULE__,
+        :run_probe,
+        [parent, ref, accounts, source, fetch],
+        [:monitor]
       )
 
     timer = Process.send_after(self(), {:probe_timeout, ref}, @probe_timeout_ms)
@@ -350,6 +359,17 @@ defmodule Extensions.MultiCodex do
       | job: %{monitor: monitor, pid: pid, timer: timer, source: source, ref: ref},
         next: rest
     }
+  end
+
+  @doc false
+  def run_probe(parent, ref, accounts, source, fetch) do
+    Process.flag(:sensitive, true)
+
+    result =
+      with {:ok, credential} <- H.Accounts.resolve_codex(accounts, source),
+           do: fetch.(credential)
+
+    send(parent, {:observed, ref, result})
   end
 
   defp rank({:quota, used}, _credits), do: {0, used}
@@ -377,13 +397,7 @@ defmodule Extensions.MultiCodex do
   end
 
   defp broadcast_available(%{pubsub: pubsub}) when not is_nil(pubsub) do
-    if Process.whereis(pubsub) do
-      topic = "account_policy:openai_codex"
-
-      Registry.dispatch(pubsub, {:wait_signal, topic}, fn entries ->
-        for {pid, _} <- entries, do: send(pid, {:wait_signal, topic})
-      end)
-    end
+    H.Daemon.broadcast_wait_signal("account_policy:openai_codex", pubsub)
   end
 
   defp broadcast_available(_state), do: :ok
@@ -539,13 +553,7 @@ defmodule Extensions.MultiCodex do
 
   defp persisted_allow_credits(accounts) do
     if Code.ensure_loaded?(H.Accounts) and function_exported?(H.Accounts, :codex_allow_credits, 1) do
-      try do
-        H.Accounts.codex_allow_credits(accounts)
-      rescue
-        _ -> nil
-      catch
-        _, _ -> nil
-      end
+      H.Accounts.codex_allow_credits(accounts)
     else
       nil
     end

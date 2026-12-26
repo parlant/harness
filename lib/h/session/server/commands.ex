@@ -834,21 +834,18 @@ defmodule H.Session.Server.Commands do
       {[], %ConversationEvents{}, [], false, state}
     else
       {abort_writes, state, kill_effects} =
-        Enum.reduce(active_gens, {[], state, []}, fn gen_task, {acc_w, acc_s, acc_eff} ->
-          {w, st, eff} = Generation.abort_generation_run(gen_task, cid, reason, acc_s, now)
-          {acc_w ++ w, st, acc_eff ++ eff}
+        collect_task_aborts(active_gens, state, fn gen_task, acc_s ->
+          Generation.abort_generation_run(gen_task, cid, reason, acc_s, now)
         end)
 
       {shell_writes, state, shell_kills} =
-        Enum.reduce(active_shells, {[], state, []}, fn shell_task, {acc_w, acc_s, acc_eff} ->
-          {w, st, eff} = UserShell.stage_abort(shell_task, cid, reason, acc_s, now)
-          {acc_w ++ w, st, acc_eff ++ eff}
+        collect_task_aborts(active_shells, state, fn shell_task, acc_s ->
+          UserShell.stage_abort(shell_task, cid, reason, acc_s, now)
         end)
 
       {comp_writes, state, comp_kills} =
-        Enum.reduce(active_compactions, {[], state, []}, fn comp_task, {acc_w, acc_s, acc_eff} ->
-          {w, st, eff} = Generation.abort_compaction_run(comp_task, cid, reason, acc_s, now)
-          {acc_w ++ w, st, acc_eff ++ eff}
+        collect_task_aborts(active_compactions, state, fn comp_task, acc_s ->
+          Generation.abort_compaction_run(comp_task, cid, reason, acc_s, now)
         end)
 
       all_abort_writes = abort_writes ++ shell_writes ++ comp_writes
@@ -875,9 +872,19 @@ defmodule H.Session.Server.Commands do
     end
   end
 
+  defp collect_task_aborts(tasks, state, fun) do
+    {writes_rev, next_state, effects_rev} =
+      Enum.reduce(tasks, {[], state, []}, fn task, {acc_w, acc_s, acc_eff} ->
+        {w, st, eff} = fun.(task, acc_s)
+        {Enum.reverse(w, acc_w), st, Enum.reverse(eff, acc_eff)}
+      end)
+
+    {Enum.reverse(writes_rev), next_state, Enum.reverse(effects_rev)}
+  end
+
   def stage_stop_workspace_holder(cwd, {sid, cid} = holder, lease_id, state) do
     if sid == state.session_id and state.held_leases[cid] == cwd and
-         H.WorkspaceLease.current?(state.workspace_lease, cwd, holder, lease_id) do
+         H.WorkspaceLease.safe_current?(state.workspace_lease, cwd, holder, lease_id) do
       {writes, ev, effects, _aborted?, state} =
         abort_conversation_tasks(
           cid,

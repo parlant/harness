@@ -44,7 +44,7 @@ defmodule H.Daemon.WorkspaceScan do
   defp admit(server, query, opts) do
     GenServer.call(server, {:scan, query, opts})
   catch
-    :exit, {:noproc, _} -> {:error, :workspace_unavailable}
+    :exit, _ -> {:error, :workspace_unavailable}
   end
 
   @impl true
@@ -53,7 +53,7 @@ defmodule H.Daemon.WorkspaceScan do
     # guarantee against concurrent blocked calls from elsewhere in the VM.
     max = Keyword.get(opts, :max_workers, @max_workers)
     limit = min(max, max(:erlang.system_info(:dirty_io_schedulers) - 1, 0))
-    {:ok, %{limit: limit, workers: MapSet.new()}}
+    {:ok, %{limit: limit, task_sup: opts[:task_sup], workers: MapSet.new()}}
   end
 
   @impl true
@@ -63,9 +63,22 @@ defmodule H.Daemon.WorkspaceScan do
     else
       pool = self()
       ref = make_ref()
-      {pid, mon} = spawn_monitor(fn -> run(pool, owner, ref, query, opts) end)
+      {pid, mon} = start_scan_worker(state.task_sup, [pool, owner, ref, query, opts])
       {:reply, {:ok, pid, ref}, %{state | workers: MapSet.put(state.workers, mon)}}
     end
+  end
+
+  defp start_scan_worker(task_sup, args) when not is_nil(task_sup) do
+    case Task.Supervisor.start_child(task_sup, __MODULE__, :run_scan_worker, args) do
+      {:ok, pid} -> {pid, Process.monitor(pid)}
+      _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
+    end
+  catch
+    :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
+  end
+
+  defp start_scan_worker(_task_sup, args) do
+    :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
   end
 
   @impl true
@@ -107,6 +120,9 @@ defmodule H.Daemon.WorkspaceScan do
         end
     end
   end
+
+  @doc false
+  def run_scan_worker(pool, owner, ref, query, opts), do: run(pool, owner, ref, query, opts)
 
   defp run(pool, owner, ref, query, opts) do
     owner_mon = Process.monitor(owner)

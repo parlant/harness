@@ -105,11 +105,26 @@ defmodule H.ExecutionEnv.Host.FileSystem do
     try do
       receive_output(port, <<>>, deadline)
     after
-      if Port.info(port), do: Port.close(port)
+      safe_close_port(port)
+      flush_port_messages(port)
     end
   rescue
     ArgumentError -> {:error, :eio}
     ErlangError -> {:error, :eio}
+  end
+
+  defp safe_close_port(port) do
+    if Port.info(port) != nil, do: Port.close(port)
+  catch
+    :error, :badarg -> :ok
+  end
+
+  defp flush_port_messages(port) do
+    receive do
+      {^port, _} -> flush_port_messages(port)
+    after
+      0 -> :ok
+    end
   end
 
   defp receive_output(port, output, deadline) do

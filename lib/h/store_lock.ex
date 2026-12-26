@@ -124,10 +124,11 @@ defmodule H.StoreLock do
   # Drain incoming lock probes so macOS/BSD accept queues never fill and
   # return false :econnrefused to future contenders while the owner is alive.
   defp spawn_acceptor(listen_socket) do
-    spawn_link(fn -> accept_loop(listen_socket) end)
+    :proc_lib.spawn_link(__MODULE__, :accept_loop, [listen_socket])
   end
 
-  defp accept_loop(listen_socket) do
+  @doc false
+  def accept_loop(listen_socket) do
     case :gen_tcp.accept(listen_socket) do
       {:ok, conn} ->
         :gen_tcp.close(conn)
@@ -196,9 +197,19 @@ defmodule H.StoreLock do
   end
 
   defp current_uid do
-    case :os.cmd(~c"id -u") |> List.to_string() |> String.trim() do
-      "" -> System.get_env("UID") || "0"
-      uid -> uid
+    case :persistent_term.get({__MODULE__, :current_uid}, nil) do
+      uid when is_binary(uid) ->
+        uid
+
+      nil ->
+        uid =
+          case :os.cmd(~c"id -u") |> List.to_string() |> String.trim() do
+            "" -> System.get_env("UID") || "0"
+            resolved -> resolved
+          end
+
+        :persistent_term.put({__MODULE__, :current_uid}, uid)
+        uid
     end
   end
 end

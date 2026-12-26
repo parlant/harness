@@ -184,7 +184,7 @@ defmodule H.RemoteAgent do
     abort_ref = Keyword.get(opts, :abort_ref)
     on_output = Keyword.get(opts, :on_output)
 
-    case call_agent(agent, {:start_exec, self(), command, opts}) do
+    case start_exec(agent, self(), command, opts) do
       {:ok, agent_pid, op_ref, fence} ->
         agent_mon = Process.monitor(agent_pid)
 
@@ -197,6 +197,14 @@ defmodule H.RemoteAgent do
       {:error, _reason} = err ->
         err
     end
+  end
+
+  @doc false
+  def start_exec(nil, _caller_pid, _command, _opts), do: {:error, {:agent_down, :noproc}}
+
+  def start_exec(agent, caller_pid, command, opts)
+      when is_pid(caller_pid) and is_list(opts) do
+    call_agent(agent, {:start_exec, caller_pid, command, opts})
   end
 
   @doc "Renews the lease TTL (in milliseconds) for an active fenced execution."
@@ -237,6 +245,8 @@ defmodule H.RemoteAgent do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
+
     env =
       case Keyword.fetch(opts, :env) do
         {:ok, {mod, _env_state} = e} when is_atom(mod) ->
@@ -256,12 +266,19 @@ defmodule H.RemoteAgent do
         other -> raise ArgumentError, "expected non-empty string :id, got: #{inspect(other)}"
       end
 
+    if pid_table = Keyword.get(opts, :pid_table) do
+      :ets.insert(pid_table, {:agent, self()})
+    end
+
+    {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
     base_cwd = ExecutionEnv.cwd(env)
 
     state = %{
       id: id,
       env: env,
       cwd: base_cwd,
+      task_sup: task_sup,
+      owned_task_sup?: owned_task_sup?,
       active_ops: %{},
       worker_to_fence: %{},
       caller_monitors: %{},
@@ -287,86 +304,26 @@ defmodule H.RemoteAgent do
     {:reply, Map.keys(state.active_ops), state}
   end
 
-  def handle_call({:resolve_path, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, _op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.resolve_path(target_env, path)
-      end
+  def handle_call(fs_op, from, state)
+      when elem(fs_op, 0) in [
+             :resolve_path,
+             :canonical_path,
+             :bind_cwd,
+             :read_file_lines,
+             :read_file_bytes,
+             :read_file_range,
+             :write_file,
+             :list_dir,
+             :list_files
+           ] do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_fs_worker, [
+        from,
+        state.env,
+        fs_op
+      ])
 
-    {:reply, reply, state}
-  end
-
-  def handle_call({:canonical_path, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, _op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.canonical_path(target_env, path)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:bind_cwd, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, _op_opts} <- scoped_env(state.env, opts),
-           {:ok, bound_env} <- ExecutionEnv.bind_cwd(target_env, path) do
-        {:ok, ExecutionEnv.cwd(bound_env)}
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:read_file_lines, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.read_file_lines(target_env, path, op_opts)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:read_file_bytes, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.read_file_bytes(target_env, path, op_opts)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:read_file_range, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.read_file_range(target_env, path, op_opts)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:write_file, path, content, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, _op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.write_file(target_env, path, content)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:list_dir, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.list_dir(target_env, path, op_opts)
-      end
-
-    {:reply, reply, state}
-  end
-
-  def handle_call({:list_files, path, opts}, _from, state) do
-    reply =
-      with {:ok, target_env, op_opts} <- scoped_env(state.env, opts) do
-        ExecutionEnv.list_files(target_env, path, op_opts)
-      end
-
-    {:reply, reply, state}
+    {:noreply, state}
   end
 
   def handle_call({:start_exec, caller_pid, command, opts}, _from, state) do
@@ -394,10 +351,14 @@ defmodule H.RemoteAgent do
         end)
 
       {:ok, worker_pid} =
-        Task.start(fn ->
-          result = ExecutionEnv.exec(target_env, command, host_opts)
-          send(agent_pid, {:remote_worker_done, op_ref, fence, result})
-        end)
+        Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_exec_worker, [
+          agent_pid,
+          op_ref,
+          fence,
+          target_env,
+          command,
+          host_opts
+        ])
 
       worker_mon = Process.monitor(worker_pid)
       caller_mon = Process.monitor(caller_pid)
@@ -534,7 +495,96 @@ defmodule H.RemoteAgent do
       wait_worker_down(op.worker_pid, op.worker_mon, deadline)
     end)
 
+    if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
+      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+    end
+
     :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
+  def run_exec_worker(agent_pid, op_ref, fence, target_env, command, host_opts) do
+    result = ExecutionEnv.exec(target_env, command, host_opts)
+    send(agent_pid, {:remote_worker_done, op_ref, fence, result})
+  end
+
+  @doc false
+  def run_fs_worker(from, base_env, fs_op) do
+    reply = execute_fs_op(base_env, fs_op)
+    GenServer.reply(from, reply)
+  end
+
+  defp execute_fs_op(base_env, {:resolve_path, path, opts}) do
+    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.resolve_path(target_env, path)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:canonical_path, path, opts}) do
+    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.canonical_path(target_env, path)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:bind_cwd, path, opts}) do
+    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts),
+         {:ok, bound_env} <- ExecutionEnv.bind_cwd(target_env, path) do
+      {:ok, ExecutionEnv.cwd(bound_env)}
+    end
+  end
+
+  defp execute_fs_op(base_env, {:read_file_lines, path, opts}) do
+    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.read_file_lines(target_env, path, op_opts)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:read_file_bytes, path, opts}) do
+    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.read_file_bytes(target_env, path, op_opts)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:read_file_range, path, opts}) do
+    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.read_file_range(target_env, path, op_opts)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:write_file, path, content, opts}) do
+    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.write_file(target_env, path, content)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:list_dir, path, opts}) do
+    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.list_dir(target_env, path, op_opts)
+    end
+  end
+
+  defp execute_fs_op(base_env, {:list_files, path, opts}) do
+    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
+      ExecutionEnv.list_files(target_env, path, op_opts)
+    end
+  end
+
+  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
+
+  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
+    if Process.whereis(task_sup) != nil do
+      {task_sup, false}
+    else
+      {:ok, pid} = Task.Supervisor.start_link()
+      {pid, true}
+    end
+  end
+
+  defp resolve_task_supervisor(_other) do
+    {:ok, pid} = Task.Supervisor.start_link()
+    {pid, true}
   end
 
   # --- Client wait loop ---
@@ -650,6 +700,35 @@ defmodule H.RemoteAgent do
           {:error, :stale_fence}
 
         true ->
+          prev_inc = Map.get(state.session_incarnations, session_id)
+
+          {seen_fences, task_attempts} =
+            if is_integer(incarnation) and is_integer(prev_inc) and incarnation > prev_inc do
+              pruned_seen =
+                state.seen_fences
+                |> Enum.reject(fn
+                  {^session_id, inc, _tid, _aid} when is_integer(inc) and inc < incarnation ->
+                    true
+
+                  _ ->
+                    false
+                end)
+                |> MapSet.new()
+
+              pruned_attempts =
+                Map.reject(state.task_attempts, fn
+                  {{^session_id, inc, _tid}, _aid} when is_integer(inc) and inc < incarnation ->
+                    true
+
+                  _ ->
+                    false
+                end)
+
+              {pruned_seen, pruned_attempts}
+            else
+              {state.seen_fences, state.task_attempts}
+            end
+
           session_incarnations =
             if is_integer(incarnation) do
               Map.update(
@@ -665,18 +744,18 @@ defmodule H.RemoteAgent do
           task_attempts =
             if is_integer(attempt_id) do
               Map.update(
-                state.task_attempts,
+                task_attempts,
                 {session_id, incarnation, task_id},
                 attempt_id,
                 &max(&1, attempt_id)
               )
             else
-              state.task_attempts
+              task_attempts
             end
 
           next_state = %{
             state
-            | seen_fences: MapSet.put(state.seen_fences, fence),
+            | seen_fences: MapSet.put(seen_fences, fence),
               session_incarnations: session_incarnations,
               task_attempts: task_attempts
           }

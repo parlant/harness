@@ -70,7 +70,7 @@ defmodule H.Daemon.CLI do
                      discover_models: true
                    ]
                ) do
-          ref = Process.monitor(H.Daemon.Instance)
+          ref = H.Application.monitor_instance()
           await_shutdown(ref, false)
         else
           {:error, reason} ->
@@ -122,13 +122,7 @@ defmodule H.Daemon.CLI do
 
   defp stop_cleanly do
     Application.stop(:harness_web)
-
-    case Supervisor.terminate_child(H.Supervisor, H.Daemon.Instance) do
-      :ok -> :ok
-      {:error, :not_found} -> :ok
-      {:error, :not_running} -> :ok
-    end
-
+    H.Application.stop_instance()
     System.stop(0)
   end
 

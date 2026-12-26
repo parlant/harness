@@ -44,12 +44,8 @@ defmodule Extensions.EditorHost.Broker do
   def issue_grant(workspace_cwd, opts \\ []) when is_binary(workspace_cwd) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
     ttl_ms = Keyword.get(opts, :grant_ttl_ms)
-
-    if alive_server?(server) do
-      GenServer.call(server, {:issue_grant, workspace_cwd, ttl_ms}, 2_000)
-    else
-      {:error, :broker_unavailable}
-    end
+    cwd_result = canonicalize_existing_dir(workspace_cwd)
+    call_broker(server, {:issue_grant, cwd_result, ttl_ms}, 2_000)
   end
 
   @doc """
@@ -64,12 +60,8 @@ defmodule Extensions.EditorHost.Broker do
   def claim_grant(grant_token, host_ref, metadata, opts \\ [])
       when is_binary(grant_token) and is_map(metadata) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
-
-    if alive_server?(server) do
-      GenServer.call(server, {:claim_grant, grant_token, host_ref, metadata}, 2_000)
-    else
-      {:error, :broker_unavailable}
-    end
+    host_cwd_result = canonicalize_existing_dir(metadata_cwd(metadata))
+    call_broker(server, {:claim_grant, grant_token, host_ref, metadata, host_cwd_result}, 2_000)
   end
 
   @doc """
@@ -82,16 +74,7 @@ defmodule Extensions.EditorHost.Broker do
       when is_binary(invocation_id) and is_integer(host_generation) and is_map(response) and
              is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
-
-    if alive_server?(server) do
-      GenServer.call(
-        server,
-        {:complete_invocation, invocation_id, host_generation, response},
-        2_000
-      )
-    else
-      {:error, :broker_unavailable}
-    end
+    call_broker(server, {:complete_invocation, invocation_id, host_generation, response}, 2_000)
   end
 
   @doc """
@@ -102,12 +85,8 @@ defmodule Extensions.EditorHost.Broker do
       when is_binary(workspace_cwd) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
     generation = Keyword.get(opts, :host_generation)
-
-    if alive_server?(server) do
-      GenServer.call(server, {:disconnect_host, workspace_cwd, generation}, 2_000)
-    else
-      {:error, :broker_unavailable}
-    end
+    cwd_result = canonicalize_existing_dir(workspace_cwd)
+    call_broker(server, {:disconnect_host, cwd_result, generation}, 2_000)
   end
 
   @doc """
@@ -116,12 +95,7 @@ defmodule Extensions.EditorHost.Broker do
   @spec endpoint_info(keyword()) :: {:ok, map()} | {:error, term()}
   def endpoint_info(opts \\ []) when is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
-
-    if alive_server?(server) do
-      GenServer.call(server, :endpoint_info, 1_000)
-    else
-      {:error, :broker_unavailable}
-    end
+    call_broker(server, :endpoint_info, 1_000)
   end
 
   @doc """
@@ -134,23 +108,18 @@ defmodule Extensions.EditorHost.Broker do
   def invoke_buffer_summary(workspace_cwd, args, opts \\ [])
       when is_binary(workspace_cwd) and is_map(args) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
+    call_timeout_ms = Keyword.get(opts, :timeout_ms)
+    cwd_result = canonicalize_existing_dir(workspace_cwd)
 
-    if not alive_server?(server) do
-      {:error, error_payload("tool_unavailable", "Live editor host broker is not running.")}
-    else
-      call_timeout_ms = Keyword.get(opts, :timeout_ms)
+    case call_broker(server, {:begin_invocation, cwd_result, args, call_timeout_ms}, 2_000) do
+      {:error, :broker_unavailable} ->
+        {:error, error_payload("tool_unavailable", "Live editor host broker is not running.")}
 
-      case GenServer.call(
-             server,
-             {:begin_invocation, workspace_cwd, args, call_timeout_ms},
-             2_000
-           ) do
-        {:ok, invocation_id, wait_timeout_ms} ->
-          wait_for_invocation(server, invocation_id, wait_timeout_ms)
+      {:ok, invocation_id, wait_timeout_ms} ->
+        wait_for_invocation(server, invocation_id, wait_timeout_ms)
 
-        {:error, reason, message} ->
-          {:error, error_payload(reason, message)}
-      end
+      {:error, reason, message} ->
+        {:error, error_payload(reason, message)}
     end
   end
 
@@ -161,14 +130,9 @@ defmodule Extensions.EditorHost.Broker do
   def project_status(scope, opts \\ []) when is_map(scope) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
 
-    if alive_server?(server) do
-      try do
-        GenServer.call(server, {:project_status, scope}, 250)
-      catch
-        :exit, _ -> :omit
-      end
-    else
-      :omit
+    case call_broker(server, {:project_status, scope}, 250) do
+      {:error, :broker_unavailable} -> :omit
+      result -> result
     end
   end
 
@@ -217,11 +181,11 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   @impl true
-  def handle_call({:issue_grant, raw_cwd, custom_ttl}, _from, state) do
+  def handle_call({:issue_grant, cwd_result, custom_ttl}, _from, state) do
     now = monotonic_ms()
     state = prune_expired_grants(state, now)
 
-    with {:ok, cwd} <- canonicalize_existing_dir(raw_cwd),
+    with {:ok, cwd} <- cwd_result,
          {:ok, ttl_ms} <- resolve_grant_ttl(custom_ttl, state.grant_ttl_ms) do
       token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
       digest = sha256(token)
@@ -255,11 +219,11 @@ defmodule Extensions.EditorHost.Broker do
     end
   end
 
-  def handle_call({:claim_grant, grant_token, host_ref, metadata}, _from, state) do
+  def handle_call({:claim_grant, grant_token, host_ref, metadata, host_cwd_result}, _from, state) do
     now = monotonic_ms()
 
     with {:ok, grant_id, grant} <- verify_grant_token(state.grants, grant_token, now),
-         {:ok, host_cwd} <- canonicalize_existing_dir(metadata_cwd(metadata)),
+         {:ok, host_cwd} <- host_cwd_result,
          :ok <- ensure_matching_cwd(grant.cwd, host_cwd),
          :ok <- ensure_valid_capabilities(metadata_capabilities(metadata)),
          {:ok, host_pid, dispatch_fn} <- normalize_host_ref(host_ref) do
@@ -305,8 +269,8 @@ defmodule Extensions.EditorHost.Broker do
     end
   end
 
-  def handle_call({:begin_invocation, raw_cwd, args, custom_timeout_ms}, _from, state) do
-    with {:ok, cwd} <- canonicalize_existing_dir(raw_cwd),
+  def handle_call({:begin_invocation, cwd_result, args, custom_timeout_ms}, _from, state) do
+    with {:ok, cwd} <- cwd_result,
          {:ok, host} <- fetch_eligible_host(state.hosts, cwd),
          :ok <- ensure_capacity(host, state.max_concurrency) do
       timeout_ms = resolve_invocation_timeout(custom_timeout_ms, state.invocation_timeout_ms)
@@ -415,8 +379,8 @@ defmodule Extensions.EditorHost.Broker do
     end
   end
 
-  def handle_call({:disconnect_host, raw_cwd, generation}, _from, state) do
-    case canonicalize_existing_dir(raw_cwd) do
+  def handle_call({:disconnect_host, cwd_result, generation}, _from, state) do
+    case cwd_result do
       {:ok, cwd} ->
         case Map.get(state.hosts, cwd) do
           nil ->
@@ -505,6 +469,10 @@ defmodule Extensions.EditorHost.Broker do
             {:noreply, state}
         end
     end
+  end
+
+  def handle_info({:EXIT, pid, reason}, %{endpoint_pid: pid} = state) when is_pid(pid) do
+    {:stop, {:endpoint_exit, reason}, %{state | endpoint_pid: nil}}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -933,9 +901,13 @@ defmodule Extensions.EditorHost.Broker do
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
-  defp alive_server?(pid) when is_pid(pid), do: Process.alive?(pid)
-  defp alive_server?(name) when is_atom(name), do: is_pid(Process.whereis(name))
-  defp alive_server?(_), do: false
+  defp call_broker(nil, _msg, _timeout), do: {:error, :broker_unavailable}
+
+  defp call_broker(server, msg, timeout) do
+    GenServer.call(server, msg, timeout)
+  catch
+    :exit, _ -> {:error, :broker_unavailable}
+  end
 
   defp error_payload(diagnostic, message) do
     %{

@@ -201,18 +201,24 @@ defmodule H.Session.Server.Tools do
           on_output: fn chunk, _total -> output_preview.(chunk) end
         }
 
-        {:ok, worker_pid} =
-          Elixir.Task.Supervisor.start_child(state.task_sup, fn ->
-            if abort_ref, do: Process.flag(:trap_exit, true)
-            t0 = System.monotonic_time(:millisecond)
-            res = tool_mod.execute(validated_args, tool_ctx)
-            dur = max(0, System.monotonic_time(:millisecond) - t0)
+        worker_spec = %{
+          server_pid: server_pid,
+          inc: inc,
+          tool_task_id: tool_task_id,
+          attempt_id: attempt_id,
+          abort_ref: abort_ref,
+          tool_mod: tool_mod,
+          validated_args: validated_args,
+          tool_ctx: tool_ctx
+        }
 
-            send(
-              server_pid,
-              {:worker_done, inc, tool_task_id, attempt_id, {:tool_result, dur, res}}
-            )
-          end)
+        {:ok, worker_pid} =
+          Elixir.Task.Supervisor.start_child(
+            state.task_sup,
+            __MODULE__,
+            :run_tool_worker,
+            [worker_spec]
+          )
 
         ref = Process.monitor(worker_pid)
         tool_timeout_ms = resolve_tool_timeout_ms(tool_mod, validated_args)
@@ -232,9 +238,27 @@ defmodule H.Session.Server.Tools do
     end
   end
 
+  @doc false
+  def run_tool_worker(%{
+        server_pid: server_pid,
+        inc: inc,
+        tool_task_id: tool_task_id,
+        attempt_id: attempt_id,
+        abort_ref: abort_ref,
+        tool_mod: tool_mod,
+        validated_args: validated_args,
+        tool_ctx: tool_ctx
+      }) do
+    if abort_ref, do: Process.flag(:trap_exit, true)
+    t0 = System.monotonic_time(:millisecond)
+    res = tool_mod.execute(validated_args, tool_ctx)
+    dur = max(0, System.monotonic_time(:millisecond) - t0)
+    send(server_pid, {:worker_done, inc, tool_task_id, attempt_id, {:tool_result, dur, res}})
+  end
+
   def stage_done(tid, attempt_id, {:tool_result, duration_ms, tool_res}, state) do
     {worker, workers} = Map.pop(state.workers, attempt_id)
-    Process.demonitor(worker.monitor_ref, [:flush])
+    if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
     state = %{state | workers: workers}
 
     case Map.get(state.tasks, tid) do

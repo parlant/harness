@@ -154,59 +154,34 @@ defmodule H.Session.Server.Generation do
                     "live" => [["replace", next_live]]
                   })
 
-                server_pid = self()
-                inc = state.incarnation
-                agent = state.docs[cid]["agent"]
-                provider_mod = state.provider_mod
-                session_id = state.session_id
-                harness_id = Map.get(state, :harness_id) || "coding"
-                daemon_opts = state.daemon_opts || []
+                harness_opts =
+                  (state.daemon_opts || [])
+                  |> Keyword.take([:harnesses, :prepare_context_timeout_ms])
+                  |> Keyword.put(:task_sup, state.task_sup)
+
+                worker_spec = %{
+                  server_pid: self(),
+                  inc: state.incarnation,
+                  comp_task_id: comp_task_id,
+                  attempt_id: attempt_id,
+                  cid: cid,
+                  session_id: state.session_id,
+                  agent: state.docs[cid]["agent"],
+                  provider_mod: state.provider_mod,
+                  config: config,
+                  prep: prep,
+                  instructions: instructions,
+                  harness_id: Map.get(state, :harness_id) || "coding",
+                  harness_opts: harness_opts
+                }
 
                 {:ok, worker_pid} =
-                  Elixir.Task.Supervisor.start_child(state.task_sup, fn ->
-                    res =
-                      with {:ok, harness_mod} <- resolve_harness_mod(harness_id, daemon_opts),
-                           req =
-                             Compaction.build_request(prep, agent,
-                               instructions: instructions,
-                               model: Map.get(agent, "model")
-                             ),
-                           projection = %{
-                             session_id: session_id,
-                             conversation_id: cid,
-                             purpose: :compaction,
-                             agent: agent,
-                             request: req
-                           },
-                           {:ok, prepared_req} <-
-                             H.Harness.apply_prepare_context(
-                               harness_mod,
-                               projection,
-                               req,
-                               daemon_opts
-                             ) do
-                        Compaction.summarize(prep, agent, provider_mod, config,
-                          instructions: instructions,
-                          request: prepared_req
-                        )
-                      else
-                        {:error, %{code: "context_preparation_failed"} = err} ->
-                          {:error, err}
-
-                        {:error, :unknown_harness} ->
-                          {:error,
-                           %{
-                             code: "context_preparation_failed",
-                             message: "Context preparation failed (:unknown_harness).",
-                             retryable: false
-                           }}
-                      end
-
-                    send(
-                      server_pid,
-                      {:worker_done, inc, comp_task_id, attempt_id, {:compaction_result, res}}
-                    )
-                  end)
+                  Elixir.Task.Supervisor.start_child(
+                    state.task_sup,
+                    __MODULE__,
+                    :run_compaction_worker,
+                    [worker_spec]
+                  )
 
                 ref = Process.monitor(worker_pid)
 
@@ -442,7 +417,7 @@ defmodule H.Session.Server.Generation do
 
   def compaction_failure(live, task, code, message) do
     (live || %{})
-    |> Map.delete("compaction")
+    |> Map.drop(["compaction", "run", "generation"])
     |> Map.put("compaction_failure", %{
       "reason" => code,
       "code" => code,
@@ -767,55 +742,33 @@ defmodule H.Session.Server.Generation do
       {:ok, %{seqs: [batch_seq]}, committed_store} ->
         state = %{state | store: committed_store, seq: batch_seq}
 
-        server_pid = self()
-        inc = state.incarnation
-        provider_mod = state.provider_mod
-        session_id = state.session_id
-        agent = state.docs[cid]["agent"]
-        harness_id = Map.get(state, :harness_id) || "coding"
-        daemon_opts = state.daemon_opts || []
+        harness_opts =
+          (state.daemon_opts || [])
+          |> Keyword.take([:harnesses, :prepare_context_timeout_ms])
+          |> Keyword.put(:task_sup, state.task_sup)
+
+        worker_spec = %{
+          server_pid: self(),
+          inc: state.incarnation,
+          gen_task_id: gen_task_id,
+          attempt_id: attempt_id,
+          cid: cid,
+          session_id: state.session_id,
+          agent: state.docs[cid]["agent"],
+          provider_mod: state.provider_mod,
+          config: config,
+          request: request,
+          harness_id: Map.get(state, :harness_id) || "coding",
+          harness_opts: harness_opts
+        }
 
         {:ok, worker_pid} =
-          Elixir.Task.Supervisor.start_child(state.task_sup, fn ->
-            emit = fn ev ->
-              send(server_pid, {:gen_chunk, inc, gen_task_id, attempt_id, cid, ev})
-            end
-
-            res =
-              with {:ok, harness_mod} <- resolve_harness_mod(harness_id, daemon_opts),
-                   projection = %{
-                     session_id: session_id,
-                     conversation_id: cid,
-                     purpose: :generation,
-                     agent: agent,
-                     request: request
-                   },
-                   {:ok, prepared_request} <-
-                     H.Harness.apply_prepare_context(
-                       harness_mod,
-                       projection,
-                       request,
-                       daemon_opts
-                     ) do
-                provider_mod.stream_turn(config, prepared_request, emit)
-              else
-                {:error, %{code: "context_preparation_failed"} = err} ->
-                  {:error, err}
-
-                {:error, :unknown_harness} ->
-                  {:error,
-                   %{
-                     code: "context_preparation_failed",
-                     message: "Context preparation failed (:unknown_harness).",
-                     retryable: false
-                   }}
-              end
-
-            send(
-              server_pid,
-              {:worker_done, inc, gen_task_id, attempt_id, {:generation_result, res}}
-            )
-          end)
+          Elixir.Task.Supervisor.start_child(
+            state.task_sup,
+            __MODULE__,
+            :run_generation_worker,
+            [worker_spec]
+          )
 
         ref = Process.monitor(worker_pid)
 
@@ -1519,8 +1472,138 @@ defmodule H.Session.Server.Generation do
     }
   end
 
+  @doc false
+  def run_compaction_worker(%{
+        server_pid: server_pid,
+        inc: inc,
+        comp_task_id: comp_task_id,
+        attempt_id: attempt_id,
+        cid: cid,
+        session_id: session_id,
+        agent: agent,
+        provider_mod: provider_mod,
+        config: config,
+        prep: prep,
+        instructions: instructions,
+        harness_id: harness_id,
+        harness_opts: harness_opts
+      }) do
+    res =
+      with {:ok, harness_mod} <- resolve_harness_mod(harness_id, harness_opts),
+           req =
+             Compaction.build_request(prep, agent,
+               instructions: instructions,
+               model: Map.get(agent, "model")
+             ),
+           projection = %{
+             session_id: session_id,
+             conversation_id: cid,
+             purpose: :compaction,
+             agent: agent,
+             request: req
+           },
+           {:ok, prepared_req} <-
+             H.Harness.apply_prepare_context(harness_mod, projection, req, harness_opts) do
+        Compaction.summarize(prep, agent, provider_mod, config,
+          instructions: instructions,
+          request: prepared_req
+        )
+      else
+        {:error, %{code: "context_preparation_failed"} = err} ->
+          {:error, err}
+
+        {:error, :unknown_harness} ->
+          {:error,
+           %{
+             code: "context_preparation_failed",
+             message: "Context preparation failed (:unknown_harness).",
+             retryable: false
+           }}
+      end
+
+    send(server_pid, {:worker_done, inc, comp_task_id, attempt_id, {:compaction_result, res}})
+  end
+
+  @doc false
+  def run_generation_worker(%{
+        server_pid: server_pid,
+        inc: inc,
+        gen_task_id: gen_task_id,
+        attempt_id: attempt_id,
+        cid: cid,
+        session_id: session_id,
+        agent: agent,
+        provider_mod: provider_mod,
+        config: config,
+        request: request,
+        harness_id: harness_id,
+        harness_opts: harness_opts
+      }) do
+    emit = fn ev ->
+      send(server_pid, {:gen_chunk, inc, gen_task_id, attempt_id, cid, ev})
+    end
+
+    res =
+      with {:ok, harness_mod} <- resolve_harness_mod(harness_id, harness_opts),
+           projection = %{
+             session_id: session_id,
+             conversation_id: cid,
+             purpose: :generation,
+             agent: agent,
+             request: request
+           },
+           {:ok, prepared_request} <-
+             H.Harness.apply_prepare_context(
+               harness_mod,
+               projection,
+               request,
+               harness_opts
+             ) do
+        case provider_mod.stream_turn(config, prepared_request, emit) do
+          {:ok, resp} when is_map(resp) ->
+            scope = %{
+              session_id: session_id,
+              conversation_id: cid,
+              model: get_in(agent, ["model"]),
+              finish_reason: to_string(Map.get(resp, :finish_reason) || "stop")
+            }
+
+            annotation = H.Harness.safe_project_response(harness_mod, resp, scope)
+            {:ok, Map.put(resp, :precomputed_harness_annotation, annotation)}
+
+          other ->
+            other
+        end
+      else
+        {:error, %{code: "context_preparation_failed"} = err} ->
+          {:error, err}
+
+        {:error, :unknown_harness} ->
+          {:error,
+           %{
+             code: "context_preparation_failed",
+             message: "Context preparation failed (:unknown_harness).",
+             retryable: false
+           }}
+      end
+
+    send(server_pid, {:worker_done, inc, gen_task_id, attempt_id, {:generation_result, res}})
+  end
+
   defp resolve_harness_mod(harness_id, daemon_opts) do
     H.Harness.resolve(harness_id, daemon_opts)
+  end
+
+  defp maybe_put_harness_annotation(
+         entry_data,
+         %{precomputed_harness_annotation: precomputed},
+         _cid,
+         _state
+       ) do
+    case precomputed do
+      {:ok, annotation} -> Map.put(entry_data, "harness_annotation", annotation)
+      :ignore -> entry_data
+    end
   end
 
   defp maybe_put_harness_annotation(entry_data, resp, cid, state) do

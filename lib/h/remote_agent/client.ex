@@ -492,9 +492,7 @@ defmodule H.RemoteAgent.Client do
         # Send abort asynchronously so we keep draining the stream in the calling
         # process, avoiding mailbox deadlock if the server flushes trailing chunks
         # before sending the terminal frame and replying to POST /v1/exec/abort.
-        Task.start(fn ->
-          _ = abort(client, fence)
-        end)
+        Task.start(__MODULE__, :abort, [client, fence])
 
         stream_exec_loop(client, resp, async, fence, nil, on_output, buffer, nil)
 
@@ -675,11 +673,13 @@ defmodule H.RemoteAgent.Client do
   defp spawn_heartbeat_loop(client, fence, lease_ms, heartbeat_ms) do
     interval = max(10, min(heartbeat_ms, max(10, div(lease_ms, 2))))
     parent = self()
+    spawn(__MODULE__, :heartbeat_loop, [parent, client, fence, lease_ms, interval])
+  end
 
-    spawn(fn ->
-      parent_mon = Process.monitor(parent)
-      heartbeat_tick(client, fence, lease_ms, interval, parent_mon)
-    end)
+  @doc false
+  def heartbeat_loop(parent, client, fence, lease_ms, interval) do
+    parent_mon = Process.monitor(parent)
+    heartbeat_tick(client, fence, lease_ms, interval, parent_mon)
   end
 
   defp heartbeat_tick(client, fence, lease_ms, interval, parent_mon) do

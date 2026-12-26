@@ -9,18 +9,36 @@ defmodule HWeb.InspectorLive do
   @impl true
   def mount(_params, _session, socket) do
     if Application.get_env(:harness_web, :inspector_workspace) do
-      {:ok, assign(socket, session_id: Inspector.session_id(), seq: nil, recent: [])}
+      {:ok,
+       assign(socket,
+         session_id: Inspector.session_id(),
+         seq: nil,
+         recent: [],
+         subscribed?: false
+       )}
     else
       {:ok, redirect(socket, to: ~p"/")}
     end
   end
 
   @impl true
+  def terminate(_reason, socket) do
+    if socket.assigns[:subscribed?] do
+      Backend.unsubscribe_conversation(socket.assigns.session_id, 1)
+    end
+
+    :ok
+  end
+
+  @impl true
   def handle_event("watch", _params, socket), do: {:noreply, watch(socket)}
 
   def handle_event("unwatch", _params, socket) do
-    Backend.unsubscribe_conversation(socket.assigns.session_id, 1)
-    {:noreply, assign(socket, seq: nil, recent: [])}
+    if socket.assigns[:subscribed?] do
+      Backend.unsubscribe_conversation(socket.assigns.session_id, 1)
+    end
+
+    {:noreply, assign(socket, seq: nil, recent: [], subscribed?: false)}
   end
 
   def handle_event("feedback", params, socket) do
@@ -66,10 +84,12 @@ defmodule HWeb.InspectorLive do
   defp watch(socket) do
     case Backend.subscribe_conversation(socket.assigns.session_id, 1, self(), nil) do
       {:ok, {:snapshot, seq, json}} ->
-        append_activity(assign(socket, :recent, []), JSON.decode!(json)["entries"], seq)
+        socket
+        |> assign(recent: [], subscribed?: true)
+        |> append_activity(JSON.decode!(json)["entries"], seq)
 
       {:error, _} ->
-        assign(socket, seq: nil, recent: [])
+        assign(socket, seq: nil, recent: [], subscribed?: false)
     end
   end
 

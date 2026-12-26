@@ -235,42 +235,29 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  def handle_info({:emit_ephemeral, cid, token}, state) do
+    {:noreply, H.Session.Server.Stream.flush_ephemeral_broadcast(state, cid, token)}
+  end
+
   def handle_info({:emit_ephemeral, cid}, state) do
+    {:noreply, H.Session.Server.Stream.flush_ephemeral_broadcast(state, cid, :untagged)}
+  end
+
+  def handle_info({:flush_live, cid, token}, state) do
     case Map.get(state.ephemeral, cid) do
-      %{pending_ops: []} = eph ->
-        {:noreply, %{state | ephemeral: Map.put(state.ephemeral, cid, %{eph | emit_timer: nil})}}
-
-      %{pending_ops: ops} = eph ->
-        if pubsub = state.pubsub do
-          frame = %{
-            "version" => 1,
-            "session_id" => state.session_id,
-            "conversation_id" => to_string(cid),
-            "base_seq" => Map.get(state.conv_last_seq, cid, state.seq),
-            "doc_ops" => %{"live" => ops}
-          }
-
-          bin = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
-
-          Registry.dispatch(pubsub, {:conversation, state.session_id, cid}, fn entries ->
-            for {pid, _} <- entries, do: send(pid, {:ephemeral_frame, bin})
-          end)
-        end
-
-        {:noreply,
-         %{
-           state
-           | ephemeral: Map.put(state.ephemeral, cid, %{eph | pending_ops: [], emit_timer: nil})
-         }}
-
-      nil ->
-        {:noreply, state}
+      %{flush_timer: {_, ^token}} -> handle_info({:flush_live, cid}, state)
+      _ -> {:noreply, state}
     end
   end
 
   def handle_info({:flush_live, cid}, state) do
     case Map.get(state.ephemeral, cid) do
       %{dirty: true} = eph ->
+        case eph.flush_timer do
+          {ref, _} when is_reference(ref) -> Process.cancel_timer(ref)
+          _ -> :ok
+        end
+
         next_live = UserShell.merge_ephemeral(state.docs[cid]["live"], eph)
         conv_docs = Map.put(state.docs[cid], "live", next_live)
         next_eph = %{eph | dirty: false, flush_timer: nil}
@@ -319,13 +306,9 @@ defmodule H.Test.UserShellHarness do
         {:noreply, state}
 
       {attempt_id, worker} ->
-        if reason in [:normal, :shutdown] do
-          {:noreply, %{state | workers: Map.delete(state.workers, attempt_id)}}
-        else
-          case UserShell.stage_crashed(worker.task_id, attempt_id, reason, state) do
-            {:skip, next_state} -> {:noreply, next_state}
-            {:batch, staged, next_state} -> commit_staged(staged, next_state)
-          end
+        case UserShell.stage_crashed(worker.task_id, attempt_id, reason, state) do
+          {:skip, next_state} -> {:noreply, next_state}
+          {:batch, staged, next_state} -> commit_staged(staged, next_state)
         end
     end
   end

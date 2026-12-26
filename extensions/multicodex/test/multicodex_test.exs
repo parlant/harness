@@ -391,7 +391,7 @@ defmodule Extensions.MultiCodexTest do
     if fun.() or tries == 0 do
       assert fun.()
     else
-      Process.sleep(10)
+      await_multicodex_step()
       wait_until(fun, tries - 1)
     end
   end
@@ -402,8 +402,23 @@ defmodule Extensions.MultiCodexTest do
     if order == expected or tries == 0 do
       assert order == expected
     else
-      Process.sleep(10)
+      await_multicodex_step()
       assert_order(candidates, expected, tries - 1)
+    end
+  end
+
+  defp await_multicodex_step do
+    case :sys.get_state(MultiCodex) do
+      %{job: %{pid: pid}} when is_pid(pid) ->
+        mon = Process.monitor(pid)
+        assert_receive {:DOWN, ^mon, :process, ^pid, _}, 1_000
+        _ = :sys.get_state(MultiCodex)
+
+      _ ->
+        receive do
+        after
+          5 -> :ok
+        end
     end
   end
 

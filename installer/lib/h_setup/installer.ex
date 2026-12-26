@@ -556,9 +556,10 @@ defmodule HSetup.Installer do
     if File.regular?(manifest) do
       case File.read(manifest) do
         {:ok, bin} ->
-          case :json.decode(bin) do
-            %{} -> :ok
-            _ -> {:error, "BUILD_MANIFEST.json is not a JSON object"}
+          case JSON.decode(bin) do
+            {:ok, %{}} -> :ok
+            {:ok, _} -> {:error, "BUILD_MANIFEST.json is not a JSON object"}
+            {:error, _} -> {:error, "BUILD_MANIFEST.json is not valid JSON"}
           end
 
         {:error, reason} ->
@@ -567,8 +568,6 @@ defmodule HSetup.Installer do
     else
       :ok
     end
-  rescue
-    _ -> {:error, "BUILD_MANIFEST.json is not valid JSON"}
   end
 
   defp executable_file?(path) do
@@ -670,24 +669,25 @@ defmodule HSetup.Installer do
       launcher = Path.join(current_link, "bin/h-daemon")
 
       args =
-        case System.cmd(hi, ["daemon", "check-service", "--data-dir", data_dir],
-               env: [{"H_DATA_DIR", data_dir}],
-               stderr_to_stdout: true
+        case run_cmd_bounded(
+               hi,
+               ["daemon", "check-service", "--data-dir", data_dir],
+               [{"H_DATA_DIR", data_dir}]
              ) do
-          {_, 0} -> ["daemon", "restart-service"]
+          {:ok, _, 0} -> ["daemon", "restart-service"]
           _ -> ["daemon", "install-service", "--launcher", launcher]
         end
 
-      case System.cmd(hi, args,
-             env: [{"H_DATA_DIR", data_dir}],
-             stderr_to_stdout: true
-           ) do
-        {out, 0} ->
+      case run_cmd_bounded(hi, args, [{"H_DATA_DIR", data_dir}]) do
+        {:ok, out, 0} ->
           if String.trim(out) != "", do: log.(String.trim(out))
           :ok
 
-        {out, code} ->
+        {:ok, out, code} ->
           {:error, "hi #{Enum.join(args, " ")} exited #{code}: #{String.trim(out)}"}
+
+        {:error, :timeout} ->
+          {:error, "hi #{Enum.join(args, " ")} timed out"}
       end
     end
   end
@@ -746,13 +746,62 @@ defmodule HSetup.Installer do
         {:error, "systemctl is required for --service on Linux"}
 
       exe ->
-        case System.cmd(exe, args, stderr_to_stdout: true) do
-          {_out, 0} ->
+        case run_cmd_bounded(exe, args, []) do
+          {:ok, _out, 0} ->
             :ok
 
-          {out, code} ->
+          {:ok, out, code} ->
             {:error, "systemctl #{Enum.join(args, " ")} exited #{code}: #{String.trim(out)}"}
+
+          {:error, :timeout} ->
+            {:error, "systemctl #{Enum.join(args, " ")} timed out"}
         end
+    end
+  end
+
+  defp run_cmd_bounded(exe, args, env, timeout_ms \\ 60_000) do
+    env_opts =
+      Enum.map(env, fn {k, v} ->
+        {String.to_charlist(k), String.to_charlist(v)}
+      end)
+
+    port =
+      Port.open({:spawn_executable, exe}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        :stderr_to_stdout,
+        args: args,
+        env: env_opts
+      ])
+
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    try do
+      collect_cmd_port(port, [], deadline)
+    after
+      if Port.info(port) != nil do
+        try do
+          Port.close(port)
+        catch
+          :error, :badarg -> :ok
+        end
+      end
+    end
+  end
+
+  defp collect_cmd_port(port, acc, deadline) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {^port, {:data, chunk}} ->
+        collect_cmd_port(port, [chunk | acc], deadline)
+
+      {^port, {:exit_status, status}} ->
+        {:ok, IO.iodata_to_binary(Enum.reverse(acc)), status}
+    after
+      remaining ->
+        {:error, :timeout}
     end
   end
 

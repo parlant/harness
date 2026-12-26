@@ -146,13 +146,10 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
           last_seq: nil,
           ring: [],
           subagent_wait_frame: nil,
-          waiting_initial: nil
+          waiting_initials: []
         }
 
-        case open_stream(state) do
-          {:ok, next_state} -> {:ok, next_state}
-          {:error, reason} -> {:stop, reason}
-        end
+        {:ok, state, {:continue, :open_stream}}
 
       {:error, {:already_registered, pid}} ->
         {:stop, {:already_started, pid}}
@@ -160,7 +157,22 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   @impl true
+  def handle_continue(:open_stream, state) do
+    case open_stream(state) do
+      {:ok, next_state} ->
+        {:noreply, next_state}
+
+      {:error, reason} ->
+        Registry.unregister(state.cfg.sse_registry, state.reg_key)
+        state = fail_waiting_initials(state, reason)
+        {:stop, :normal, state}
+    end
+  end
+
+  @impl true
   def terminate(_reason, state) do
+    _ = fail_waiting_initials(state, :daemon_unavailable)
+
     if state.resp do
       Req.cancel_async_response(state.resp)
     end
@@ -177,8 +189,23 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
         send_current_subagent_waits(state, subscriber_pid, payload, last_event_id)
         {:reply, {:ok, payload}, state}
 
+      {:async_fresh, parsed_last, fallback} ->
+        start_fresh_initial_worker(
+          self(),
+          from,
+          subscriber_pid,
+          last_event_id,
+          state.cfg,
+          state.topic,
+          parsed_last,
+          fallback
+        )
+
+        {:noreply, state}
+
       :wait ->
-        {:noreply, %{state | waiting_initial: {from, subscriber_pid, last_event_id}}}
+        waiters = [{from, subscriber_pid, last_event_id} | state.waiting_initials]
+        {:noreply, %{state | waiting_initials: waiters}}
     end
   end
 
@@ -210,12 +237,25 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
+  def handle_info(
+        {:fresh_initial_done, from, subscriber_pid, last_event_id, payload},
+        state
+      ) do
+    if Map.has_key?(state.subscribers, subscriber_pid) do
+      send_current_subagent_waits(state, subscriber_pid, payload, last_event_id)
+    end
+
+    GenServer.reply(from, {:ok, payload})
+    {:noreply, state}
+  end
+
   def handle_info({ref, _} = msg, %{ref: ref, resp: resp} = state) when not is_nil(resp) do
     case Req.parse_message(resp, msg) do
       {:ok, parts} ->
         handle_stream_parts(parts, state)
 
       {:error, _reason} ->
+        state = fail_waiting_initials(state, :daemon_unavailable)
         {:stop, :normal, state}
     end
   end
@@ -233,7 +273,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
     case Req.get(req_opts) do
       {:ok, %Req.Response{status: 200, body: %Req.Response.Async{ref: ref}} = resp} ->
-        receive_initial(%{state | resp: resp, ref: ref})
+        {:ok, %{state | resp: resp, ref: ref}}
 
       {:ok, %Req.Response{status: 404, body: %Req.Response.Async{}} = resp} ->
         Req.cancel_async_response(resp)
@@ -262,46 +302,13 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
-  defp receive_initial(%{ref: ref, resp: resp, cfg: cfg} = state) do
-    deadline = System.monotonic_time(:millisecond) + cfg.subscribe_timeout_ms
-    do_receive_initial(state, ref, resp, deadline)
-  end
-
-  defp do_receive_initial(state, ref, resp, deadline) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
-
-    receive do
-      {^ref, _} = msg ->
-        case Req.parse_message(resp, msg) do
-          {:ok, parts} ->
-            case handle_stream_parts(parts, state) do
-              {:noreply, next_state} ->
-                if is_binary(next_state.snapshot) do
-                  {:ok, next_state}
-                else
-                  do_receive_initial(next_state, ref, resp, deadline)
-                end
-
-              {:stop, _reason, _next_state} ->
-                {:error, :daemon_unavailable}
-            end
-
-          {:error, _reason} ->
-            {:error, :daemon_unavailable}
-        end
-    after
-      remaining ->
-        {:error, :daemon_unavailable}
-    end
-  end
-
   defp handle_stream_parts(parts, state) do
     Enum.reduce_while(parts, {:noreply, state}, fn
       {:data, chunk}, {:noreply, acc} ->
         {:cont, {:noreply, consume_chunk(acc, chunk)}}
 
       :done, {:noreply, acc} ->
-        {:halt, {:stop, :normal, acc}}
+        {:halt, {:stop, :normal, fail_waiting_initials(acc, :daemon_unavailable)}}
 
       _other, {:noreply, acc} ->
         {:cont, {:noreply, acc}}
@@ -350,7 +357,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
       %{event: "commit", id: id_str, data: bin} when is_binary(bin) and bin != "" ->
         seq = parse_int(id_str) || (state.last_seq || 0) + 1
-        ring = Enum.take(state.ring ++ [{seq, bin}], -64)
+        ring = [{seq, bin} | Enum.take(state.ring, 63)]
         broadcast(state, {:commit_frame, seq, bin})
         %{state | last_seq: seq, ring: ring, subagent_wait_frame: nil}
 
@@ -378,18 +385,49 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
-  defp maybe_reply_waiting_initial(%{waiting_initial: nil} = state), do: state
+  defp fail_waiting_initials(%{waiting_initials: []} = state, _reason), do: state
 
-  defp maybe_reply_waiting_initial(%{waiting_initial: {from, pid, last_event_id}} = state) do
-    case initial_payload(state, last_event_id) do
-      {:ready, payload} ->
-        send_current_subagent_waits(state, pid, payload, last_event_id)
-        GenServer.reply(from, {:ok, payload})
-        %{state | waiting_initial: nil}
+  defp fail_waiting_initials(%{waiting_initials: waiters} = state, reason) do
+    Enum.each(Enum.reverse(waiters), fn {from, _pid, _last_event_id} ->
+      GenServer.reply(from, {:error, reason})
+    end)
 
-      :wait ->
-        state
-    end
+    %{state | waiting_initials: []}
+  end
+
+  defp maybe_reply_waiting_initial(%{waiting_initials: []} = state), do: state
+
+  defp maybe_reply_waiting_initial(%{waiting_initials: waiters} = state) do
+    still_waiting =
+      waiters
+      |> Enum.reverse()
+      |> Enum.reduce([], fn {from, pid, last_event_id} = waiter, acc ->
+        case initial_payload(state, last_event_id) do
+          {:ready, payload} ->
+            send_current_subagent_waits(state, pid, payload, last_event_id)
+            GenServer.reply(from, {:ok, payload})
+            acc
+
+          {:async_fresh, parsed_last, fallback} ->
+            start_fresh_initial_worker(
+              self(),
+              from,
+              pid,
+              last_event_id,
+              state.cfg,
+              state.topic,
+              parsed_last,
+              fallback
+            )
+
+            acc
+
+          :wait ->
+            [waiter | acc]
+        end
+      end)
+
+    %{state | waiting_initials: still_waiting}
   end
 
   defp send_current_subagent_waits(%{subagent_wait_frame: {seq, bin}}, pid, initial, cursor) do
@@ -417,24 +455,25 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
          _last_event_id
        ) do
     if state.last_seq && state.last_seq > seq do
-      case fetch_fresh_initial(state.cfg, :catalog, nil) do
-        {:ok, payload} -> {:ready, payload}
-        :error -> {:ready, {:snapshot, seq, bin}}
-      end
+      {:async_fresh, nil, {:snapshot, seq, bin}}
     else
       {:ready, {:snapshot, seq, bin}}
     end
   end
 
   defp initial_payload(
-         %{snapshot: bin, snapshot_seq: snap_seq, last_seq: last_seq, ring: ring} = state,
+         %{snapshot: bin, snapshot_seq: snap_seq, last_seq: last_seq, ring: ring},
          last_event_id
        ) do
     parsed_last = parse_int(last_event_id)
 
     cond do
       is_integer(parsed_last) and parsed_last >= snap_seq and parsed_last <= last_seq ->
-        missed = Enum.filter(ring, fn {seq, _bin} -> seq > parsed_last end)
+        missed =
+          ring
+          |> Enum.reverse()
+          |> Enum.filter(fn {seq, _bin} -> seq > parsed_last end)
+
         {:ready, {:replay, missed}}
 
       ring == [] ->
@@ -442,13 +481,64 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
       true ->
         # A second subscriber joined after commits arrived on this bridge.
-        # Fetch an up-to-date snapshot/replay directly from the daemon SSE endpoint
-        # without disrupting existing subscribers on this bridge.
-        case fetch_fresh_initial(state.cfg, state.topic, parsed_last) do
-          {:ok, payload} -> {:ready, payload}
-          :error -> {:ready, {:snapshot, snap_seq, bin}}
-        end
+        # Fetch an up-to-date snapshot/replay in a supervised worker so live SSE
+        # fan-out on this bridge never stalls.
+        {:async_fresh, parsed_last, {:snapshot, snap_seq, bin}}
     end
+  end
+
+  defp start_fresh_initial_worker(
+         bridge_pid,
+         from,
+         subscriber_pid,
+         last_event_id,
+         cfg,
+         topic,
+         parsed_last,
+         fallback
+       ) do
+    args = [bridge_pid, from, subscriber_pid, last_event_id, cfg, topic, parsed_last, fallback]
+
+    try do
+      if Process.whereis(HWeb.TaskSupervisor) != nil do
+        case Task.Supervisor.start_child(
+               HWeb.TaskSupervisor,
+               __MODULE__,
+               :run_fresh_initial,
+               args
+             ) do
+          {:ok, _pid} -> :ok
+          _ -> :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
+        end
+      else
+        :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
+      end
+    catch
+      :exit, _ ->
+        :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
+    end
+
+    :ok
+  end
+
+  @doc false
+  def run_fresh_initial(
+        bridge_pid,
+        from,
+        subscriber_pid,
+        last_event_id,
+        cfg,
+        topic,
+        parsed_last,
+        fallback
+      ) do
+    payload =
+      case fetch_fresh_initial(cfg, topic, parsed_last) do
+        {:ok, fresh} -> fresh
+        :error -> fallback
+      end
+
+    send(bridge_pid, {:fresh_initial_done, from, subscriber_pid, last_event_id, payload})
   end
 
   defp fetch_fresh_initial(cfg, topic, last_event_id) do
@@ -483,12 +573,10 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
       {^ref, _} = msg ->
         case Req.parse_message(resp, msg) do
           {:ok, parts} ->
-            next_buf =
-              Enum.reduce(parts, buffer, fn
-                {:data, chunk}, acc -> acc <> chunk
-                _, acc -> acc
-              end)
+            chunks =
+              for {:data, chunk} <- parts, is_binary(chunk) and chunk != "", do: chunk
 
+            next_buf = IO.iodata_to_binary([buffer | chunks])
             {frames, rest} = split_frames(next_buf, [])
 
             case extract_initial_from_frames(frames) do

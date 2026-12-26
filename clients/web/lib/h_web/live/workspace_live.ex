@@ -468,17 +468,7 @@ defmodule HWeb.WorkspaceLive do
     query = %{"env_id" => env_id} |> maybe_put("path", non_empty(path))
     parent = self()
     ref = make_ref()
-
-    {pid, mon} =
-      spawn_monitor(fn ->
-        result =
-          Backend.stream_workspace(query, fn frame ->
-            send(parent, {ref, :frame, frame})
-            :ok
-          end)
-
-        send(parent, {ref, :done, result})
-      end)
+    {pid, mon} = start_initial_browse_worker(query, parent, ref)
 
     deadline = System.monotonic_time(:millisecond) + @initial_browse_budget_ms
 
@@ -502,6 +492,39 @@ defmodule HWeb.WorkspaceLive do
       Process.demonitor(mon, [:flush])
       flush_initial_frames(ref)
     end
+  end
+
+  defp start_initial_browse_worker(query, parent, ref) do
+    args = [query, parent, ref]
+
+    try do
+      if Process.whereis(HWeb.TaskSupervisor) != nil do
+        case Task.Supervisor.start_child(
+               HWeb.TaskSupervisor,
+               __MODULE__,
+               :run_initial_browse,
+               args
+             ) do
+          {:ok, pid} -> {pid, Process.monitor(pid)}
+          _ -> :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
+        end
+      else
+        :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
+      end
+    catch
+      :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
+    end
+  end
+
+  @doc false
+  def run_initial_browse(query, parent, ref) do
+    result =
+      Backend.stream_workspace(query, fn frame ->
+        send(parent, {ref, :frame, frame})
+        :ok
+      end)
+
+    send(parent, {ref, :done, result})
   end
 
   defp collect_initial_frames(ref, mon, acc, deadline) do
@@ -562,34 +585,38 @@ defmodule HWeb.WorkspaceLive do
     Process.put({__MODULE__, :pending_frames}, [])
     Process.put({__MODULE__, :last_flush_ms}, System.monotonic_time(:millisecond))
 
-    result =
-      Backend.stream_workspace(query, fn frame ->
-        pending = [frame | Process.get({__MODULE__, :pending_frames}, [])]
-        now = System.monotonic_time(:millisecond)
-        last = Process.get({__MODULE__, :last_flush_ms}, now)
+    try do
+      result =
+        Backend.stream_workspace(query, fn frame ->
+          pending = [frame | Process.get({__MODULE__, :pending_frames}, [])]
+          now = System.monotonic_time(:millisecond)
+          last = Process.get({__MODULE__, :last_flush_ms}, now)
 
-        terminal? = frame.type in ["done", "error", "waiting"]
+          terminal? = frame.type in ["done", "error", "waiting"]
 
-        if terminal? or now - last >= @frame_coalesce_ms do
-          Process.put({__MODULE__, :pending_frames}, [])
-          Process.put({__MODULE__, :last_flush_ms}, now)
-          deliver_frames(view, ref, Enum.reverse(pending))
-        else
-          Process.put({__MODULE__, :pending_frames}, pending)
+          if terminal? or now - last >= @frame_coalesce_ms do
+            Process.put({__MODULE__, :pending_frames}, [])
+            Process.put({__MODULE__, :last_flush_ms}, now)
+            deliver_frames(view, ref, Enum.reverse(pending))
+          else
+            Process.put({__MODULE__, :pending_frames}, pending)
+            :ok
+          end
+        end)
+
+      case Process.get({__MODULE__, :pending_frames}) do
+        [_ | _] = remaining ->
+          _ = deliver_frames(view, ref, Enum.reverse(remaining))
+
+        _ ->
           :ok
-        end
-      end)
+      end
 
-    case Process.delete({__MODULE__, :pending_frames}) do
-      [_ | _] = remaining ->
-        _ = deliver_frames(view, ref, Enum.reverse(remaining))
-
-      _ ->
-        :ok
+      result
+    after
+      Process.delete({__MODULE__, :pending_frames})
+      Process.delete({__MODULE__, :last_flush_ms})
     end
-
-    Process.delete({__MODULE__, :last_flush_ms})
-    result
   end
 
   defp deliver_frames(view, ref, frames) do

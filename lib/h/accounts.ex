@@ -86,7 +86,49 @@ defmodule H.Accounts do
   def api_keys(server), do: call(server, :api_keys)
 
   @doc "Returns the validated, credential-free startup catalog and whether changes are pending."
-  def provider_catalog(server), do: call(server, :provider_catalog)
+  def provider_catalog(server) do
+    with {:ok, dir, running_providers} <- call(server, :provider_catalog_meta),
+         {:ok, document, saved} <- Compatible.read(dir) do
+      {:ok,
+       %{
+         providers: document["providers"],
+         revision: Compatible.revision(document),
+         pending?: saved != running_providers
+       }}
+    end
+  end
+
+  @doc false
+  def idle?(nil, _timeout), do: true
+
+  def idle?(server, timeout) do
+    GenServer.call(server, :idle, timeout) == true
+  catch
+    :exit, {:noproc, _} -> true
+    :exit, _ -> false
+  end
+
+  @doc false
+  def drained?(nil, _timeout), do: true
+
+  def drained?(server, timeout) do
+    GenServer.call(server, :drained, timeout) == true
+  catch
+    :exit, {:noproc, _} -> true
+    :exit, _ -> false
+  end
+
+  @doc false
+  def active_refresh_count(nil, _timeout), do: 0
+
+  def active_refresh_count(server, timeout) do
+    case GenServer.call(server, :active_refresh_count, timeout) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> 0
+    end
+  catch
+    :exit, _ -> 0
+  end
 
   @doc "Stages one named provider for the next daemon boot without rebinding existing URLs."
   def stage_provider(server, params) do
@@ -252,10 +294,14 @@ defmodule H.Accounts do
         :ets.insert(table, [{:configured, sources != []}, {:key_providers, Map.keys(keys)}])
       end
 
+      {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
+
       {:ok,
        %{
          dir: dir,
          table: table,
+         task_sup: task_sup,
+         owned_task_sup?: owned_task_sup?,
          sources: sources,
          active: Keyword.get(opts, :active, List.first(sources)),
          allow_credits: Keyword.get(opts, :allow_credits),
@@ -312,18 +358,8 @@ defmodule H.Accounts do
 
   def handle_call(:configured, _from, state), do: {:reply, state.sources != [], state}
 
-  def handle_call(:provider_catalog, _from, state) do
-    result =
-      with {:ok, document, saved} <- Compatible.read(state.dir) do
-        {:ok,
-         %{
-           providers: document["providers"],
-           revision: Compatible.revision(document),
-           pending?: saved != state.compatible_providers
-         }}
-      end
-
-    {:reply, result, state}
+  def handle_call(:provider_catalog_meta, _from, state) do
+    {:reply, {:ok, state.dir, state.compatible_providers}, state}
   end
 
   def handle_call({:stage_provider, {id, _, _, _} = edit}, _from, state) do
@@ -601,9 +637,10 @@ defmodule H.Accounts do
         case Vault.write(state.vault, source, blocked) do
           :ok ->
             job =
-              launch({:refresh, source}, fn ->
-                Codex.refresh(state.http, credential["refresh_token"])
-              end)
+              launch(state.task_sup, {:refresh, source}, Codex, :refresh, [
+                state.http,
+                credential["refresh_token"]
+              ])
 
             timer =
               Process.send_after(self(), {:refresh_timeout, source, job.fence}, @refresh_timeout)
@@ -639,7 +676,7 @@ defmodule H.Accounts do
               timer: nil,
               code: nil,
               phase: :request,
-              job: launch({:login, ref}, fn -> Codex.request_code(state.http) end)
+              job: launch(state.task_sup, {:login, ref}, Codex, :request_code, [state.http])
             }
 
             {:reply, {:ok, view(login)}, %{state | login: login}}
@@ -697,8 +734,10 @@ defmodule H.Accounts do
   end
 
   @impl true
-  def handle_info({:done, {:login, ref}, fence, result}, %{login: login} = state)
-      when login.ref == ref and login.job.fence == fence do
+  def handle_info(
+        {:done, {:login, ref}, fence, result},
+        %{login: %{ref: ref, job: %{fence: fence}} = login} = state
+      ) do
     Process.demonitor(login.job.monitor, [:flush])
     state = put_in(state.login.job, nil)
 
@@ -739,7 +778,7 @@ defmodule H.Accounts do
     if monotonic_ms() >= state.login.deadline do
       {:noreply, elem(finish_login(state, "expired"), 1)}
     else
-      job = launch({:login, ref}, fn -> Codex.poll(state.http, code) end)
+      job = launch(state.task_sup, {:login, ref}, Codex, :poll, [state.http, code])
       {:noreply, %{state | login: %{state.login | job: job, timer: nil}}}
     end
   end
@@ -770,7 +809,7 @@ defmodule H.Accounts do
       |> schedule_poll()
 
   defp advance_login(%{login: %{phase: :poll} = login} = state, {:ok, grant}) do
-    job = launch({:login, login.ref}, fn -> Codex.exchange(state.http, grant) end)
+    job = launch(state.task_sup, {:login, login.ref}, Codex, :exchange, [state.http, grant])
     %{state | login: %{login | job: job, phase: :exchange, code: nil}}
   end
 
@@ -877,29 +916,69 @@ defmodule H.Accounts do
     end
   end
 
-  defp launch(key, fun) do
+  @doc false
+  def run_worker(owner, key, fence, mod, fun, args) do
+    Process.flag(:sensitive, true)
+    send(owner, {:done, key, fence, apply(mod, fun, args)})
+  end
+
+  defp launch(task_sup, key, mod, fun, args) do
     owner = self()
     fence = make_ref()
 
-    {pid, monitor} =
-      :erlang.spawn_opt(
-        fn ->
-          Process.flag(:sensitive, true)
-          send(owner, {:done, key, fence, fun.()})
-        end,
-        [:link, :monitor]
-      )
+    {:ok, pid} =
+      Task.Supervisor.start_child(task_sup, __MODULE__, :run_worker, [
+        owner,
+        key,
+        fence,
+        mod,
+        fun,
+        args
+      ])
 
+    monitor = Process.monitor(pid)
     %{pid: pid, monitor: monitor, fence: fence}
+  end
+
+  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
+
+  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
+    if Process.whereis(task_sup) != nil do
+      {task_sup, false}
+    else
+      {:ok, pid} = Task.Supervisor.start_link()
+      {pid, true}
+    end
+  end
+
+  defp resolve_task_supervisor(_other) do
+    {:ok, pid} = Task.Supervisor.start_link()
+    {pid, true}
   end
 
   @impl true
   def terminate(_, state) do
+    if state.login do
+      Process.cancel_timer(state.login.expiry)
+      if state.login.timer, do: Process.cancel_timer(state.login.timer)
+    end
+
+    for refresh <- Map.values(state.refreshes) do
+      if refresh[:timer], do: Process.cancel_timer(refresh.timer)
+    end
+
     for job <- [state.login && state.login.job | Map.values(state.refreshes)], job != nil do
+      Process.demonitor(job.monitor, [:flush])
       Process.exit(job.pid, :kill)
     end
 
+    if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
+      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+    end
+
     :ok
+  catch
+    :exit, _ -> :ok
   end
 
   defp fetch_policy_status(%{module: mod, sources: policy_sources})

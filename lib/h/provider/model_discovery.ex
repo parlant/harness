@@ -58,9 +58,13 @@ defmodule H.Provider.ModelDiscovery do
     name = Keyword.get(opts, :name, __MODULE__)
     table = :ets.new(name, [:set, :named_table, :protected, read_concurrency: true])
 
+    {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
+
     state = %{
       dir: dir,
       table: table,
+      task_sup: task_sup,
+      owned_task_sup?: owned_task_sup?,
       config: @config_default,
       invalid_config?: false,
       cached: read_cache(dir),
@@ -68,6 +72,7 @@ defmodule H.Provider.ModelDiscovery do
       worker: nil,
       refresh_timer: nil,
       refresh_token: nil,
+      check_timer: nil,
       provider_config: Keyword.get(opts, :provider_config, %{}),
       auto?: Keyword.get(opts, :auto, false),
       fetch: Keyword.get(opts, :fetch, &ModelListings.fetch/2),
@@ -75,8 +80,7 @@ defmodule H.Provider.ModelDiscovery do
       check_ms: Keyword.get(opts, :config_interval_ms, @config_check_ms)
     }
 
-    state = state |> reload_config() |> publish()
-    Process.send_after(self(), :check_config, state.check_ms)
+    state = state |> reload_config() |> publish() |> schedule_check()
     {:ok, schedule_refresh(state, 0)}
   end
 
@@ -91,20 +95,11 @@ defmodule H.Provider.ModelDiscovery do
       config = state.provider_config
 
       worker =
-        Task.async(fn ->
-          for provider <- providers, into: %{} do
-            result =
-              try do
-                with {:ok, rows} <- fetch.(provider, config), do: normalize_rows(rows, provider)
-              rescue
-                _ -> :error
-              catch
-                _, _ -> :error
-              end
-
-            {provider, result}
-          end
-        end)
+        Task.Supervisor.async_nolink(state.task_sup, __MODULE__, :fetch_providers, [
+          providers,
+          fetch,
+          config
+        ])
 
       {:noreply, %{state | worker: worker}}
     end
@@ -136,9 +131,12 @@ defmodule H.Provider.ModelDiscovery do
      |> schedule_refresh()}
   end
 
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{worker: %{ref: ref}} = state) do
+    {:noreply, %{state | worker: nil} |> schedule_refresh()}
+  end
+
   def handle_info(:check_config, state) do
-    next = reload_config(state)
-    Process.send_after(self(), :check_config, next.check_ms)
+    next = state |> reload_config() |> schedule_check()
 
     if next.config != state.config do
       # An enable or provider-policy change need not wait for the next full TTL.
@@ -158,6 +156,63 @@ defmodule H.Provider.ModelDiscovery do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    if state.refresh_timer, do: Process.cancel_timer(state.refresh_timer)
+    if state.check_timer, do: Process.cancel_timer(state.check_timer)
+
+    if state.worker do
+      Process.demonitor(state.worker.ref, [:flush])
+      _ = Task.shutdown(state.worker, :brutal_kill)
+    end
+
+    if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
+      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
+  def fetch_providers(providers, fetch, config) do
+    for provider <- providers, into: %{} do
+      result =
+        try do
+          with {:ok, rows} <- fetch.(provider, config), do: normalize_rows(rows, provider)
+        rescue
+          _ -> :error
+        catch
+          _, _ -> :error
+        end
+
+      {provider, result}
+    end
+  end
+
+  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
+
+  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
+    if Process.whereis(task_sup) != nil do
+      {task_sup, false}
+    else
+      {:ok, pid} = Task.Supervisor.start_link()
+      {pid, true}
+    end
+  end
+
+  defp resolve_task_supervisor(_other) do
+    {:ok, pid} = Task.Supervisor.start_link()
+    {pid, true}
+  end
+
+  defp schedule_check(state) do
+    if state.check_timer, do: Process.cancel_timer(state.check_timer)
+    timer = Process.send_after(self(), :check_config, state.check_ms)
+    %{state | check_timer: timer}
+  end
 
   defp schedule_refresh(state, delay \\ nil) do
     if state.refresh_timer, do: Process.cancel_timer(state.refresh_timer)
