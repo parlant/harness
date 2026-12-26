@@ -1,5 +1,5 @@
 # Native publication and Hex publication are independent.
-# Embedding examples stay at verified hiness 0.9.0 until the owner publishes 0.10.0.
+# Native 0.10.0 was published December 25; hiness 0.10.0 on Hex followed December 26.
 current_version: "0.10.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
@@ -20,6 +20,10 @@ news:
     links:
       - label: Download H v0.10.0
         url: "https://gitlab.com/parlant-co/harness/-/releases/v0.10.0"
+      - label: View hiness 0.10.0 on Hex
+        url: "https://hex.pm/packages/hiness/0.10.0"
+      - label: Read the 0.10.0 API on HexDocs
+        url: "https://hiness.hexdocs.pm/0.10.0/overview.html"
   - id: v0-9-0-history-replay
     date: "2026-12-25"
     tag: "Release v0.9.0"

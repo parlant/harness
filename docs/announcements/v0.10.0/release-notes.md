@@ -1,6 +1,6 @@
-# H v0.10.0 — release candidate
+# H v0.10.0
 
-Base: v0.9.0. This source candidate is **not yet tagged, published, or available as a verified download**. Public release records and download links remain unchanged pending artifact verification.
+Changes since v0.9.0. Native downloads were published on December 25, 2026 on [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.10.0) and [GitHub](https://github.com/parlant/harness/releases/tag/v0.10.0). The owner published [hiness 0.10.0 on Hex](https://hex.pm/packages/hiness/0.10.0), including [HexDocs](https://hiness.hexdocs.pm/0.10.0/overview.html), on December 26, 2026.
 
 ## Web workbench
 

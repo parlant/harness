@@ -22,7 +22,7 @@ Use Elixir 1.20, Erlang/OTP 29, and Rust/Cargo 1.91+ with a native linker to bui
 ```elixir
 def deps do
   [
-    {:harness, "~> 0.6.0", hex: :hiness}
+    {:harness, "~> 0.10.0", hex: :hiness}
   ]
 end
 ```

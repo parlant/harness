@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for the staged H v0.10.0 website promotion.
+"""Offline checks for the published H v0.10.0 website release.
 
 Build both sites with make verify-prod first. Only local source and rendered
 HTML are inspected; download availability remains a separate release gate.
@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "websites"
 VERSION = "0.10.0"
-HEX_VERSION = "0.9.0"
+HEX_VERSION = VERSION
 
 
 class Page(HTMLParser):
@@ -47,7 +47,7 @@ class SiteReleaseTest(unittest.TestCase):
             rendered.append(section)
             self.assertLess(html.index('id="v0-10-0"'), html.index('id="v0-9-0"'))
             self.assertLess(html.index('id="v0-9-0"'), html.index('id="v0-8-0"'))
-            for version in (VERSION, HEX_VERSION):
+            for version in (VERSION, "0.9.0"):
                 self.assertIn(f"Release v{version}", html)
             self.assertIn("2026-12-25", html)
             self.assertIn("previously created forks are not migrated", html)
@@ -74,15 +74,20 @@ class SiteReleaseTest(unittest.TestCase):
         self.assertIn(f"hdiutil attach H-v{VERSION}-darwin-arm64.dmg", bundle.content)
         self.assertIn(f"/releases/v{VERSION}/downloads/SHA256SUMS.sig", bundle.content)
 
-    def test_hex_examples_remain_on_published_version(self):
-        for source in (ROOT / "README.md", SITES / "hiness.dev/manual/architecture.md"):
+    def test_hex_examples_match_published_release(self):
+        for source in (
+            ROOT / "README.md",
+            ROOT / "docs/hexdocs.md",
+            SITES / "hiness.dev/manual/architecture.md",
+        ):
             self.assertIn(f'{{:harness, "~> {HEX_VERSION}", hex: :hiness}}', source.read_text())
         page = Page(SITES / "hiness.dev/_site/docs/architecture/index.html")
         self.assertRegex(page.content, rf'\{{\s*:harness\s*,\s*"~> {re.escape(HEX_VERSION)}"\s*,\s*hex:\s*:hiness\s*\}}')
         for site in ("hiness.dev", "hiness.app"):
             page = Page(SITES / site / "_site/releases/index.html")
-            self.assertNotIn(f"https://hex.pm/packages/hiness/{VERSION}", page.links)
+            self.assertIn(f"https://hiness.hexdocs.pm/{HEX_VERSION}/overview.html", page.links)
             self.assertIn(f"https://hex.pm/packages/hiness/{HEX_VERSION}", page.links)
+            self.assertIn("https://hex.pm/packages/hiness/0.9.0", page.links)
 
     def test_no_versioned_artifacts_under_latest(self):
         pattern = re.compile(r'https://[^\s"<>]+(?:latest/downloads?|permalink/latest/downloads)/[^\s"<>]*v\d+\.\d+\.\d+')

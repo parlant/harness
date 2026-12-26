@@ -1,6 +1,10 @@
-# H v0.10.0 candidate handoff
+# H v0.10.0 release handoff
 
-**Status: source preparation only. This work does not tag, push, sign, publish, or promote either public site.**
+**Status: published.** Native artifacts were published on December 25, 2026; the owner published hiness 0.10.0 and HexDocs on December 26. Release tag `v0.10.0` points to `60f9841057a7b2d5779248c3377268ea3b780db3`. Both sites advertise 0.10.0. See the [verification record](../../../websites/shared/docs/v0.10.0-promotion-preparation.md) for publication and testing evidence.
+
+## Preparation record
+
+The sections below preserve the pre-tag preparation evidence and gates as recorded at that time. They are historical, not outstanding publication tasks.
 
 - Base: `v0.9.0` (`1c9cb56c7f5f29e8e4891a4b2c98f938127882c4`).
 - Reviewed source: all ten non-merge commits and the full diff through main `75ff6a2` (102 files), not just the latest commit. Preparation changes only aligned versions and this announcement package.
