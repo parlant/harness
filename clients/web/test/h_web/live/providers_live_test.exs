@@ -10,7 +10,9 @@ defmodule HWeb.ProvidersLiveTest do
   test "owner can stage and remove a custom provider from Settings without changing the running registry or key profiles",
        ctx do
     accounts = start_accounts(ctx, %{})
-    assert {:error, {:redirect, %{to: "/login"}}} = live(ctx.conn, "/settings/providers/new")
+
+    assert {:error, {:redirect, %{to: "/login?next=%2Fsettings%2Fproviders%2Fnew"}}} =
+             live(ctx.conn, "/settings/providers/new")
 
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     page = get(conn, "/settings/providers/new")

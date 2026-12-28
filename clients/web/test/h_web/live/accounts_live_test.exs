@@ -310,7 +310,9 @@ defmodule HWeb.AccountsLiveTest do
   end
 
   test "owner adds an alias and starts and cancels sign-in without a session", ctx do
-    assert {:error, {:redirect, %{to: "/login"}}} = live(ctx.conn, "/settings/accounts")
+    assert {:error, {:redirect, %{to: "/login?next=%2Fsettings%2Faccounts"}}} =
+             live(ctx.conn, "/settings/accounts")
+
     owner = self()
 
     http = fn opts ->

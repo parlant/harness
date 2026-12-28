@@ -18,7 +18,9 @@ defmodule HWeb.ReviewFileControllerTest do
       {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
       url = "/sessions/#{session.session_id}/review/file?preview=media&path="
 
-      assert redirected_to(get(conn, url <> "screenshot.png")) == "/login"
+      assert redirected_to(get(conn, url <> "screenshot.png")) ==
+               HWeb.Auth.login_path(url <> "screenshot.png")
+
       conn = log_in_owner(conn, token)
 
       image = get(conn, url <> "screenshot.png")
@@ -42,7 +44,9 @@ defmodule HWeb.ReviewFileControllerTest do
       File.write!(Path.join(cwd, "test.svg"), ~s(<svg xmlns="http://www.w3.org/2000/svg"/>))
       {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
       url = "/sessions/#{session.session_id}/review/file?path=index.html"
-      assert redirected_to(get(conn, url <> "&preview=1")) == "/login"
+
+      assert redirected_to(get(conn, url <> "&preview=1")) ==
+               HWeb.Auth.login_path(url <> "&preview=1")
 
       conn = log_in_owner(conn, token)
       text = get(conn, url)

@@ -12,10 +12,94 @@ defmodule HWeb.AuthAndSecurityTest do
             "/sessions/demo/conversations/1"
           ] do
         resp_conn = get(conn, path)
-        assert redirected_to(resp_conn) == "/login"
+        destination = HWeb.Auth.login_path(path)
+        assert redirected_to(resp_conn) == destination
 
-        assert {:error, {:redirect, %{to: "/login"}}} = live(conn, path)
+        assert {:error, {:redirect, %{to: ^destination}}} = live(conn, path)
       end
+    end
+
+    test "returns to the requested page and query after a failed sign-in attempt", %{
+      conn: conn,
+      owner_token: owner_token
+    } do
+      path = "/sessions/demo/conversations/7?file=lib%2Fexample.ex&line=12"
+      blocked = get(conn, path)
+      login = get(recycle(blocked), redirected_to(blocked))
+      assert login_next(login, 200) == path
+
+      rejected = post(recycle(login), "/login", %{"token" => "wrong", "next" => path})
+      assert login_next(rejected, 401) == path
+      missing = post(recycle(rejected), "/login", %{"next" => path})
+      assert login_next(missing, 400) == path
+      accepted = post(recycle(missing), "/login", %{"token" => owner_token, "next" => path})
+      assert redirected_to(accepted) == path
+      assert redirected_to(get(recycle(accepted), HWeb.Auth.login_path(path))) == path
+    end
+
+    test "expired sign-in links retain their destination for manual sign-in", %{conn: conn} do
+      path = "/inbox?workspace=%2Ftmp%2Fproject"
+      response = get(conn, "/login/link", %{"code" => "expired", "next" => path})
+      assert login_next(response, 401) == path
+    end
+
+    test "sessions lost on daemon restart retain the current tab URL on connected mount", %{
+      conn: conn,
+      owner_token: owner_token,
+      auth_table: table,
+      auth_server: server,
+      data_dir: data_dir
+    } do
+      path = "/inbox?workspace=%2Ftmp%2Fproject#recent"
+      conn = conn |> log_in_owner(owner_token) |> get("/inbox")
+      stop_supervised!(H.Auth)
+      start_supervised!({H.Auth, data_dir: data_dir, name: server, table: table})
+      destination = HWeb.Auth.login_path(path)
+
+      assert {:error, {:redirect, %{to: ^destination}}} =
+               conn |> put_connect_params(%{"return_to" => path}) |> live()
+    end
+
+    test "disconnected mount rejection retains the server request path and query" do
+      path = "/sessions/demo/conversations/7?file=lib%2Fexample.ex"
+
+      socket = %Phoenix.LiveView.Socket{
+        private: %{connect_params: %{}, connect_info: build_conn(:get, path)}
+      }
+
+      assert {:halt, socket} = HWeb.Auth.on_mount(:require_owner, %{}, %{}, socket)
+      assert socket.redirected == {:redirect, %{to: HWeb.Auth.login_path(path), status: 302}}
+    end
+
+    test "invalid destinations cannot redirect off-site or back into authentication", %{
+      conn: conn,
+      owner_token: owner_token
+    } do
+      for target <- [
+            "https://evil.example",
+            "//evil.example",
+            "/\\evil.example",
+            "/\t/evil.example",
+            "/\r/evil.example",
+            "/\n/evil.example",
+            "/%09example",
+            "/login",
+            "/login?next=/inbox",
+            "/login/link?code=secret",
+            "/logout",
+            %{"nested" => "/inbox"}
+          ] do
+        assert HWeb.Auth.return_to(target) == "/"
+        login = get(conn, "/login", %{"next" => target})
+        assert login_next(login, 200) == "/"
+        response = post(recycle(login), "/login", %{"token" => owner_token, "next" => target})
+        assert redirected_to(response) == "/"
+      end
+    end
+
+    test "unauthenticated POST does not save or replay the command URL", %{conn: conn} do
+      response = post(conn, "/settings/accounts/keys", %{})
+      assert redirected_to(response) == "/login"
     end
 
     test "fails closed when H.Auth ETS table is missing" do
@@ -105,7 +189,12 @@ defmodule HWeb.AuthAndSecurityTest do
       server = Keyword.get(daemon_opts, :auth_server, H.Auth)
       table = Keyword.get(daemon_opts, :auth_table, :h_auth)
 
-      for bad_next <- ["https://evil.example", "//evil.example/path", "/\\evil.example"] do
+      for bad_next <- [
+            "https://evil.example",
+            "//evil.example/path",
+            "/\\evil.example",
+            "/%09example"
+          ] do
         assert {:ok, code} = H.Auth.create_sign_in_code(owner_token, server, table)
 
         resp_conn =
@@ -157,5 +246,14 @@ defmodule HWeb.AuthAndSecurityTest do
 
       assert allowed.halted == false
     end
+  end
+
+  defp login_next(conn, status) do
+    conn
+    |> html_response(status)
+    |> LazyHTML.from_document()
+    |> LazyHTML.query("input[name=next]")
+    |> LazyHTML.attribute("value")
+    |> then(fn [value] -> value end)
   end
 end

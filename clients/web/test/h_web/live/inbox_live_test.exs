@@ -7,8 +7,8 @@ defmodule HWeb.InboxLiveTest do
   describe "authentication" do
     test "redirects unauthenticated GET and LiveView mount on /inbox to /login", %{conn: conn} do
       resp_conn = get(conn, "/inbox")
-      assert redirected_to(resp_conn) == "/login"
-      assert {:error, {:redirect, %{to: "/login"}}} = live(conn, "/inbox")
+      assert redirected_to(resp_conn) == "/login?next=%2Finbox"
+      assert {:error, {:redirect, %{to: "/login?next=%2Finbox"}}} = live(conn, "/inbox")
     end
   end
 

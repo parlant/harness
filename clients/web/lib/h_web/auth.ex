@@ -20,7 +20,9 @@ defmodule HWeb.Auth do
       assign(conn, :authenticated_owner?, true)
     else
       conn
-      |> redirect(to: "/login")
+      |> redirect(
+        to: login_path(if(conn.method == "GET", do: Phoenix.Controller.current_path(conn)))
+      )
       |> halt()
     end
   end
@@ -32,9 +34,44 @@ defmodule HWeb.Auth do
     if verify_session_token(token) do
       {:cont, Phoenix.Component.assign(socket, :authenticated_owner?, true)}
     else
-      {:halt, Phoenix.LiveView.redirect(socket, to: "/login")}
+      target =
+        if Phoenix.LiveView.connected?(socket) do
+          params = Phoenix.LiveView.get_connect_params(socket) || %{}
+          params["return_to"]
+        else
+          case Phoenix.LiveView.get_connect_info(socket, :uri) do
+            %URI{} = uri -> URI.to_string(%URI{path: uri.path, query: uri.query})
+            _ -> nil
+          end
+        end
+
+      {:halt, Phoenix.LiveView.redirect(socket, to: login_path(target))}
     end
   end
+
+  @doc "Builds the sign-in URL with a validated, tab-local return destination."
+  def login_path(target) do
+    case return_to(target) do
+      "/" -> "/login"
+      path -> "/login?" <> URI.encode_query(%{"next" => path})
+    end
+  end
+
+  @doc "Accepts local absolute paths only; unsafe destinations fall back to the workspace."
+  def return_to("/" <> rest = target) do
+    # Browsers strip control characters and treat backslashes as URL separators.
+    # Reject them rather than allowing a local path to become a network URL.
+    if not String.starts_with?(rest, "/") and
+         not String.contains?(target, ["\\", "/%09"]) and
+         not Regex.match?(~r/[\x00-\x20\x7f]/, target) and
+         URI.parse(target).path not in ["/login", "/login/link", "/logout"] do
+      target
+    else
+      "/"
+    end
+  end
+
+  def return_to(_), do: "/"
 
   @doc "Verifies a browser session token against `H.Auth`'s ETS table or the HTTP backend."
   @spec verify_session_token(term()) :: boolean()

@@ -151,8 +151,9 @@ defmodule HWeb.ExtensionLiveTest do
   } do
     for path <- ["/ext/demo", "/ext/demo/drill/down", "/ext/unknown"] do
       resp_conn = get(conn, path)
-      assert redirected_to(resp_conn) == "/login"
-      assert {:error, {:redirect, %{to: "/login"}}} = live(conn, path)
+      destination = HWeb.Auth.login_path(path)
+      assert redirected_to(resp_conn) == destination
+      assert {:error, {:redirect, %{to: ^destination}}} = live(conn, path)
     end
   end
 

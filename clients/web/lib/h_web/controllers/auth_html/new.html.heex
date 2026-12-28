@@ -15,6 +15,7 @@
     </div>
 
     <form action={~p"/login"} method="post" class="auth-login-form">
+      <input type="hidden" name="next" value={@next} />
       <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
       <label for="owner-token-input" class="field-label">Owner Token</label>
       <input

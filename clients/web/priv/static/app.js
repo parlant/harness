@@ -350,7 +350,11 @@ import {installCopyButtons} from "./clipboard.js";
         "/live",
         window.Phoenix.Socket,
         {
-          params: { _csrf_token: csrfToken },
+          // Re-evaluate on every mount/reconnect, including after live patches.
+          params: () => ({
+            _csrf_token: csrfToken,
+            return_to: window.location.pathname + window.location.search + window.location.hash
+          }),
           hooks
         }
       );
