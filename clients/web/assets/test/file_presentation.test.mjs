@@ -230,3 +230,153 @@ test("preview restores outer scroll only after media load and uses separate sour
   fields.media.firstElementChild.listeners.load(); flush();
   assert.equal(fields.media.scrollTop, 0);
 });
+
+const chunk = (offset, next_offset = offset + 65536) => ({kind: "text_page", offset, next_offset, text: "chunk\ncontent"});
+function responses(files, urls = []) {
+  globalThis.fetch = async url => {
+    urls.push(new URL(url));
+    assert.ok(files.length, "unexpected fetch");
+    return {json: async () => files.shift()};
+  };
+}
+function showChunk(hook, flush, offset) {
+  hook.current = chunk(offset); hook.display(hook.current); flush();
+}
+
+test("chunk metadata is bounded numeric-only and restores the requested byte page before its Monaco view", async t => {
+  const {hook, fields, flush} = pane(t);
+  const {api, created} = monaco(); hook.api = api;
+  FilePresentation.write(hook.presentationKey, {view: "working", modes: {working: {
+    offset: 131072, pageHistory: [0, 65536, 131072], editor: codeState(73), scroll: {top: 1500}, text: "not stored"
+  }}});
+  hook.loadPresentation();
+  const urls = []; responses([{code: "too_large"}, chunk(131072)], urls);
+  await hook.switchView("working", true);
+  assert.deepEqual(urls.map(url => url.searchParams.get("offset")), [null, "131072"]);
+  assert.equal(hook.current.offset, 131072);
+  assert.deepEqual(hook.pageHistory, [0, 65536, 131072]);
+  assert.equal(fields.monaco.style.visibility, "hidden");
+  hook.savePresentation();
+  assert.equal(FilePresentation.read(hook.presentationKey).modes.working.editor.viewState.firstPosition.lineNumber, 73);
+  flush();
+  assert.equal(created.at(-1).restored.viewState.firstPosition.lineNumber, 73);
+  assert.equal(Boolean(hook.buttons["page-prev"].disabled), false);
+  FilePresentation.write("bounded-pages", {modes: {working: {offset: 999, pageHistory: ["text", -1, 0.5, ...Array.from({length: 1000}, (_, i) => i)]}}});
+  const metadata = FilePresentation.read("bounded-pages").modes.working;
+  assert.equal(metadata.pageHistory.length, 256);
+  assert.ok(metadata.pageHistory.every(n => Number.isSafeInteger(n) && n >= 0 && n <= metadata.offset));
+});
+
+test("page transitions never pair the outgoing viewport with the incoming offset, including pagehide during fetch/layout", async t => {
+  const {hook, fields, flush} = pane(t);
+  showChunk(hook, flush, 0);
+  fields.text.scrollTop = 500;
+  let resolve;
+  globalThis.fetch = () => new Promise(done => { resolve = done; });
+  const moving = hook.page(1);
+  fields.text.scrollTop = 550;
+  window.listeners.pagehide();
+  let saved = FilePresentation.read(hook.presentationKey).modes.working;
+  assert.equal(saved.offset, 0); assert.equal(saved.scroll.top, 550);
+  resolve({json: async () => chunk(65536)}); await moving;
+  window.listeners.pagehide();
+  saved = FilePresentation.read(hook.presentationKey).modes.working;
+  assert.equal(saved.offset, 65536); assert.equal(saved.scroll.top, 0);
+  assert.deepEqual(saved.pageHistory, [0, 65536]);
+  flush(); assert.equal(fields.text.scrollTop, 0);
+  fields.text.scrollTop = 160; hook.savePresentation();
+  const urls = []; responses([chunk(0)], urls);
+  await hook.page(-1); flush();
+  assert.equal(urls[0].searchParams.get("offset"), "0");
+  assert.equal(fields.text.scrollTop, 0);
+  assert.deepEqual(hook.pageHistory, [0]);
+});
+
+for (const [label, returned, extra] of [
+  ["empty page beyond EOF", chunk(131072, null), true],
+  ["invalid UTF-8 byte boundary", {code: "invalid_offset", error: "Invalid offset"}],
+  ["changed available size", {...chunk(131072), total_bytes: 200000}],
+  ["smaller full text", {kind: "text", text: "small", revision: "small"}]
+]) {
+  test(`saved chunk resets to origin for ${label}`, async t => {
+    const {hook, fields, flush} = pane(t);
+    FilePresentation.write(hook.presentationKey, {modes: {working: {
+      offset: 131072, pageHistory: [0, 65536, 131072], totalBytes: 300000,
+      scroll: {top: 900}, start: 5, end: 9, editor: codeState(70)
+    }}});
+    hook.loadPresentation();
+    const urls = [];
+    if (returned.kind === "text") responses([returned], urls);
+    else responses([{code: "too_large"}, extra ? {...returned, text: ""} : returned, chunk(0)], urls);
+    await hook.switchView("working", true); flush();
+    assert.equal(fields.text.scrollTop, 0);
+    assert.equal(fields.text.selectionStart, 0);
+    const saved = FilePresentation.read(hook.presentationKey).modes.working;
+    assert.equal(saved?.editor || null, null);
+    if (returned.kind === "text") {
+      assert.equal(saved?.offset, undefined); assert.deepEqual(hook.pageHistory, []);
+    } else {
+      assert.deepEqual(urls.map(url => url.searchParams.get("offset")), [null, "131072", "0"]);
+      assert.equal(hook.current.offset, 0); assert.deepEqual(hook.pageHistory, [0]);
+    }
+  });
+}
+
+test("chunk cursor survives mode switches and reconnect without loading page zero", async t => {
+  const {hook, fields, flush} = pane(t);
+  showChunk(hook, flush, 0); showChunk(hook, flush, 65536);
+  fields.text.scrollTop = 200; hook.savePresentation();
+  responses([{kind: "text", text: "base", revision: "base"}]);
+  await hook.switchView("head"); flush();
+  const urls = []; responses([{code: "too_large"}, chunk(65536)], urls);
+  await hook.switchView("working"); flush();
+  assert.equal(hook.current.offset, 65536); assert.equal(fields.text.scrollTop, 200);
+  responses([{code: "too_large"}, chunk(65536)], urls);
+  hook.disconnected(); await hook.poll(hook.generation); flush();
+  assert.deepEqual(urls.map(url => url.searchParams.get("offset")), [null, "65536", null, "65536"]);
+  assert.equal(fields.text.scrollTop, 200);
+});
+
+test("same-sized changed chunk invalidates saved viewport without persisting its text", async t => {
+  const {hook, fields, flush, storage} = pane(t);
+  showChunk(hook, flush, 0); showChunk(hook, flush, 65536);
+  fields.text.scrollTop = 470; hook.savePresentation();
+  const key = hook.presentationKey;
+  assert.equal(typeof FilePresentation.read(key).modes.working.chunkStamp, "number");
+  assert.ok(![...storage.values()].join("").includes("chunk\\ncontent"));
+  const urls = []; responses([{code: "too_large"}, {...chunk(65536), text: "other\ncontent"}, chunk(0)], urls);
+  await hook.switchView("working", true); flush();
+  assert.deepEqual(urls.map(url => url.searchParams.get("offset")), [null, "65536", "0"]);
+  assert.equal(hook.current.offset, 0); assert.equal(fields.text.scrollTop, 0);
+});
+
+test("late page responses cannot replace a different file's presentation", async t => {
+  const {hook, fields, el, display, flush} = pane(t);
+  showChunk(hook, flush, 0); fields.text.scrollTop = 90;
+  const oldKey = hook.presentationKey;
+  let resolve;
+  globalThis.fetch = () => new Promise(done => { resolve = done; });
+  const moving = hook.page(1);
+  const finishOldPage = resolve;
+  el.dataset.path = "other.md";
+  el.dataset.presentationKey = '["pane","session","other.md","working","head"]';
+  hook.updated(); display(); flush();
+  finishOldPage({json: async () => chunk(65536)}); await moving;
+  assert.equal(hook.current.kind, "text");
+  assert.equal(hook.path, "other.md");
+  assert.equal(FilePresentation.read(oldKey).modes.working.offset, 0);
+  assert.equal(FilePresentation.read(oldKey).modes.working.scroll.top, 90);
+  assert.equal(FilePresentation.read(hook.presentationKey).modes.working?.offset, undefined);
+});
+
+test("scroll saves reuse displayed chunk metadata without rereading file text", t => {
+  const {hook, fields, flush} = pane(t);
+  showChunk(hook, flush, 65536);
+  const stamp = hook.displayedChunkStamp;
+  Object.defineProperty(hook.displayedFile, "text", {get() { throw Error("scroll must not read text"); }});
+  for (let i = 0; i < 10; i++) {
+    fields.text.scrollTop = i * 10;
+    hook.savePresentation();
+  }
+  assert.equal(FilePresentation.read(hook.presentationKey).modes.working.chunkStamp, stamp);
+});

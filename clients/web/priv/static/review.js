@@ -38,6 +38,14 @@ const MAX_PRESENTATIONS = 64;
 const MAX_METADATA = 24 * 1024;
 const MAX_STORE = 512 * 1024;
 const MODES = ["working", "head", "diff", "preview:working", "preview:head"];
+// A non-security change hint for the displayed chunk, not a file revision.
+// Page responses have no snapshot/revision; never persist their text.
+const chunkStamp = text => {
+  let stamp = 2166136261;
+  for (let i = 0; i < text.length; i++) stamp = Math.imul(stamp ^ text.charCodeAt(i), 16777619);
+  return stamp >>> 0;
+};
+const byteOffset = n => Number.isSafeInteger(n) && n >= 0;
 const number = (n, fallback = 0) => Number.isFinite(n) && Math.abs(n) <= 1e9 ? n : fallback;
 const position = (p) => ({lineNumber: Math.max(1, number(p?.lineNumber, 1)), column: Math.max(1, number(p?.column, 1))});
 const scroll = (p) => ({top: Math.max(0, number(p?.top)), left: Math.max(0, number(p?.left))});
@@ -69,7 +77,13 @@ function metadata(s = {}) {
     if (!s.modes?.[mode]) continue;
     const m = s.modes[mode];
     modes[mode] = {scroll: scroll(m.scroll), editor: editorState(m.editor),
-      start: Math.max(0, number(m.start)), end: Math.max(0, number(m.end))};
+      start: Math.max(0, number(m.start)), end: Math.max(0, number(m.end)),
+      ...(byteOffset(m.offset) ? {offset: m.offset,
+        pageHistory: (Array.isArray(m.pageHistory) ? m.pageHistory : [])
+          .filter(byteOffset).filter(n => n <= m.offset).slice(-MAX_PAGE_HISTORY),
+        ...(byteOffset(m.totalBytes) ? {totalBytes: m.totalBytes} : {}),
+        ...(Number.isInteger(m.chunkStamp) && m.chunkStamp >= 0 && m.chunkStamp <= 0xffffffff
+          ? {chunkStamp: m.chunkStamp} : {})} : {})};
   }
   return {view: ["working", "head", "diff", "preview"].includes(s.view) ? s.view : null,
     wrap: s.wrap !== false, previewSide: s.previewSide === "head" ? "head" : "working", modes,
@@ -380,6 +394,7 @@ export const ReviewEditor = {
     this.conflict = false;
     this.anchor = null;
     this.current = null;
+    this.displayedFile = null;
     this.files = {};
     this.pageHistory = [];
     this.fields.path.textContent = this.path;
@@ -402,10 +417,21 @@ export const ReviewEditor = {
     if (response.redirected) throw new Error("Sign in again to continue reviewing files.");
     let file = await response.json();
     if (file.code === "too_large" && this.view !== "diff" && this.view !== "preview") {
-      url.searchParams.set("offset", "0");
-      const pageResponse = await fetch(url, {signal, credentials: "same-origin", cache: "no-store"});
-      if (pageResponse.redirected) throw new Error("Sign in again to continue reviewing files.");
-      const paged = await pageResponse.json();
+      // Capture the mode before awaiting; late responses never update metadata.
+      const saved = this.presentation.modes[this.modeKey()];
+      const offset = byteOffset(saved?.offset) ? saved.offset : 0;
+      const readPage = async requested => {
+        url.searchParams.set("offset", String(requested));
+        const response = await fetch(url, {signal, credentials: "same-origin", cache: "no-store"});
+        if (response.redirected) throw new Error("Sign in again to continue reviewing files.");
+        return response.json();
+      };
+      let paged = await readPage(offset);
+      if (offset > 0 && (paged.kind !== "text_page" || paged.offset !== offset || !paged.text ||
+          byteOffset(saved?.totalBytes) && byteOffset(paged.total_bytes) && saved.totalBytes !== paged.total_bytes ||
+          Number.isInteger(saved?.chunkStamp) && saved.chunkStamp !== chunkStamp(paged.text))) {
+        paged = {...await readPage(0), resetPagePresentation: true};
+      }
       if (paged.kind === "text_page") file = paged;
     }
     return file;
@@ -474,7 +500,24 @@ export const ReviewEditor = {
 
   display(file) {
     const openDiff = this.view === "diff";
+    // `current` may already be the incoming response. Capture the old viewport
+    // against the document actually on screen, then reconcile the new chunk.
     this.savePresentation();
+    const mode = this.modeKey();
+    const saved = this.presentation.modes[mode];
+    const paged = file.kind === "text_page";
+    const stamp = paged ? chunkStamp(file.text) : null;
+    const samePage = paged && saved?.offset === file.offset && !file.resetPagePresentation &&
+      !(byteOffset(saved.totalBytes) && byteOffset(file.total_bytes) && saved.totalBytes !== file.total_bytes) &&
+      !(Number.isInteger(saved.chunkStamp) && saved.chunkStamp !== stamp);
+    if (paged && !samePage || !paged && byteOffset(saved?.offset)) {
+      delete this.presentation.modes[mode];
+      if (file.resetPagePresentation || !paged) this.pageHistory = [];
+      FilePresentation.write(this.presentationKey, this.presentation);
+    }
+    if (samePage && !this.pageHistory.length) this.pageHistory = [...(saved.pageHistory || [])];
+    this.displayedFile = file;
+    this.displayedChunkStamp = stamp;
     const hadFocus = !openDiff && this.editor?.hasTextFocus();
     this.disposeEditor();
     this.hideDocument();
@@ -497,6 +540,9 @@ export const ReviewEditor = {
       this.base = paged ? null : file;
       if (paged) {
         this.recordPageOffset(file.offset);
+        this.presentation.modes[mode] = {...this.presentation.modes[mode], offset: file.offset,
+          pageHistory: [...this.pageHistory], totalBytes: file.total_bytes, chunkStamp: stamp};
+        FilePresentation.write(this.presentationKey, this.presentation);
         this.message("Large file shown in read-only chunks.");
       }
       if (this.api) {
@@ -550,7 +596,13 @@ export const ReviewEditor = {
     // position with the temporary origin (including slow diff computation).
     if (this.current && !this.restorePending && visible(this.el)) {
       const mode = this.modeKey();
-      const old = this.presentation.modes[mode] || {};
+      const old = {...this.presentation.modes[mode]};
+      if (this.displayedFile?.kind === "text_page") {
+        old.offset = this.displayedFile.offset;
+        old.pageHistory = [...this.pageHistory];
+        old.totalBytes = this.displayedFile.total_bytes;
+        old.chunkStamp = this.displayedChunkStamp;
+      }
       if (this.editor && visible(this.fields.monaco) && (this.view !== "diff" || this.diffReady)) {
         const scroller = this.view === "diff" ? this.editor.getModifiedEditor() : this.editor;
         this.presentation.modes[mode] = {...old, editor: editorState(this.editor.saveViewState()),
@@ -722,13 +774,14 @@ export const ReviewEditor = {
   },
 
   async page(direction) {
-    if (this.pending || this.current?.kind !== "text_page") return;
+    if (this.pending || this.restorePending || this.current?.kind !== "text_page") return;
     const currentIndex = this.pageHistory.indexOf(this.current.offset);
     const offset = direction > 0
       ? this.current.next_offset
       : (currentIndex > 0 ? this.pageHistory[currentIndex - 1] : null);
     if (offset == null) return;
     const generation = this.generation;
+    this.savePresentation();
     this.pending = true;
     this.updateControls();
     const controller = new AbortController();
