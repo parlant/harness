@@ -8,7 +8,7 @@
     <%= if (scripts = HWeb.Extensions.scripts()) != [] do %>
       <meta name="h-ext-scripts" content={Jason.encode!(Enum.map(scripts, & &1.src))} />
     <% end %>
-    <title>H — Durable Agent Harness</title>
+    <.live_title default="Durable Agent Harness" suffix=" — H" phx-no-format>{assigns[:page_title]}</.live_title>
     <link rel="stylesheet" href={~p"/assets/app.css"} />
     <link rel="stylesheet" href={~p"/assets/file-pane.css"} />
     <link :for={css <- HWeb.Extensions.stylesheets()} rel="stylesheet" href={css.href} />

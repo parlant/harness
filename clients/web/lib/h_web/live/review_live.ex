@@ -65,7 +65,14 @@ defmodule HWeb.ReviewLive do
         restore_navigation(socket, cursor)
       end
 
-    {:noreply, socket |> assign(:navigation, cursor) |> sync_refresh_timer()}
+    {:noreply,
+     socket
+     |> assign(:navigation, cursor)
+     |> assign(
+       :page_title,
+       HWeb.PageTitle.review(socket.assigns.session, socket.assigns.session_id, cursor.file)
+     )
+     |> sync_refresh_timer()}
   end
 
   @impl true

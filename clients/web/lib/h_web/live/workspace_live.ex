@@ -36,6 +36,7 @@ defmodule HWeb.WorkspaceLive do
     socket =
       socket
       |> assign(
+        page_title: "Workspaces",
         environments: environments,
         harnesses: harnesses,
         models: models,

@@ -10,6 +10,7 @@ defmodule HWeb.AccountsLive do
     {:ok,
      socket
      |> assign(
+       page_title: "Settings",
        active_tab: normalize_tab(params),
        flow: nil,
        poll_timer_ref: nil,

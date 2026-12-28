@@ -53,7 +53,7 @@ defmodule HWeb.ProviderEditLive do
       end
 
     selected =
-      if (catalog && is_binary(requested)) and is_map_key(catalog.providers, requested),
+      if not is_nil(catalog) and is_binary(requested) and is_map_key(catalog.providers, requested),
         do: requested,
         else: nil
 
@@ -70,6 +70,13 @@ defmodule HWeb.ProviderEditLive do
        catalog: catalog,
        running: running,
        keys: keys,
+       page_title:
+         cond do
+           missing? -> "Provider not found"
+           selected -> "Edit provider · #{selected}"
+           socket.assigns.live_action == :edit -> "Edit provider"
+           true -> "New provider"
+         end,
        selected: selected,
        missing?: missing?,
        editor: editor

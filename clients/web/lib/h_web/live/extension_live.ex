@@ -18,6 +18,7 @@ defmodule HWeb.ExtensionLive do
       {:ok, page} ->
         socket =
           assign(socket,
+            page_title: page[:title] || page.slug,
             __ext_page__: page,
             ext_slug: page.slug,
             ext_section: {:ext, page.slug},
@@ -27,12 +28,13 @@ defmodule HWeb.ExtensionLive do
         delegate_mount(page.module, params, session, socket)
 
       :error ->
-        {:ok, assign(socket, __ext_page__: nil, ext_slug: slug)}
+        {:ok,
+         assign(socket, page_title: "Extension not found", __ext_page__: nil, ext_slug: slug)}
     end
   end
 
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, __ext_page__: nil, ext_slug: nil)}
+    {:ok, assign(socket, page_title: "Extension not found", __ext_page__: nil, ext_slug: nil)}
   end
 
   @impl true

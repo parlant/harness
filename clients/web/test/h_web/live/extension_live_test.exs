@@ -168,6 +168,7 @@ defmodule HWeb.ExtensionLiveTest do
 
     {:ok, view, _html} = live(conn, "/ext/demo")
     assert has_element?(view, ~s(#app-menu a[href="/ext/demo"][aria-current="page"]), "Demo Ext")
+    assert page_title(view) == "Demo — H"
     assert has_element?(view, "#demo-count", "Count: 0")
     assert has_element?(view, "#demo-subpath", "Subpath:")
 

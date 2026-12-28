@@ -1100,6 +1100,7 @@ defmodule HWeb.SessionLive do
       end
 
     assign(socket,
+      page_title: HWeb.PageTitle.session(socket.assigns.session, sid),
       folder_groups: folder_groups,
       folder_filter: %InboxFilter{workspace: workspace, subsessions: include_subsessions?},
       folder_subsessions_count: CatalogState.subsession_count(folder_sessions),
@@ -1256,9 +1257,7 @@ defmodule HWeb.SessionLive do
   defp thinking_label("xhigh"), do: "Extra high"
   defp thinking_label(level), do: String.capitalize(level)
 
-  defp session_title(%{title: title}, _) when is_binary(title) and title != "", do: title
-  defp session_title(%{cwd: cwd}, _) when is_binary(cwd) and cwd != "", do: Path.basename(cwd)
-  defp session_title(_, sid), do: sid
+  defp session_title(session, sid), do: HWeb.PageTitle.session(session, sid)
 
   defp model_provider(groups, id) do
     Enum.find_value(groups, fn {provider, models} ->
@@ -1434,6 +1433,7 @@ defmodule HWeb.SessionLive do
     %{catalog: catalog, session_id: sid} = socket.assigns
 
     assign(socket,
+      page_title: HWeb.PageTitle.session(detail.session, sid),
       session: detail.session,
       session_parent: resolve_session_parent(detail.session, catalog, sid),
       conversations: detail.conversations,

@@ -21,6 +21,7 @@ defmodule HWeb.InboxLive do
     socket =
       socket
       |> assign(
+        page_title: "Inbox",
         catalog: CatalogState.new(),
         catalog_subscribed?: false,
         harnesses: Backend.list_harnesses(),
