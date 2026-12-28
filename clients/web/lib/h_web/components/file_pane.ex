@@ -8,6 +8,11 @@ defmodule HWeb.FilePane do
   callers should pass `readonly?={true}`; they can provide Close and deep-link
   controls through the `heading` slot. File events are targeted at this
   component, so the parent LiveView does not forward them.
+
+  Browser presentation metadata is scoped by pane ID, session, path, source and
+  alternate source. The targeted `file_pane_restore_representation` event accepts
+  that exact identity and only restores Source/Markdown; it cannot save files or
+  submit comments. Navigation remains the caller's responsibility.
   """
   use HWeb, :live_component
 
@@ -34,13 +39,23 @@ defmodule HWeb.FilePane do
   @impl true
   def update(assigns, socket) do
     assigns = Map.merge(@optional, assigns)
-    key = {assigns.path, assigns.source}
+    key = {assigns.session_id, assigns.path, assigns.source, assigns.alternate_source}
     changed? = socket.assigns[:file_key] != key
 
     socket =
       socket
       |> assign(assigns)
       |> assign(:file_key, key)
+      |> assign(
+        :presentation_key,
+        Jason.encode!([
+          assigns.id,
+          assigns.session_id,
+          assigns.path,
+          assigns.source,
+          assigns.alternate_source
+        ])
+      )
       |> assign(:representations, Representations.for_path(assigns.path))
 
     {:ok,
@@ -59,6 +74,21 @@ defmodule HWeb.FilePane do
   end
 
   @impl true
+  def handle_event(
+        "file_pane_restore_representation",
+        %{"key" => key, "id" => id},
+        %{assigns: %{presentation_key: key}} = socket
+      )
+      when id in ["source", "markdown"] do
+    if socket.assigns.representation && socket.assigns.representation.id == id do
+      {:noreply, socket}
+    else
+      handle_event("file_pane_representation", %{"id" => id}, socket)
+    end
+  end
+
+  def handle_event("file_pane_restore_representation", _, socket), do: {:noreply, socket}
+
   def handle_event("file_pane_representation", %{"id" => "source"}, socket) do
     {:noreply,
      assign(socket, representation: nil, representation_document: nil, representation_error: nil)}
@@ -143,7 +173,15 @@ defmodule HWeb.FilePane do
   @impl true
   def render(assigns) do
     ~H"""
-    <section id={@id} class="file-pane" data-file-pane>
+    <section
+      id={@id}
+      class="file-pane"
+      data-file-pane
+      phx-hook="FilePanePresentation"
+      data-target={@myself}
+      data-presentation-key={@presentation_key}
+      data-representation={if @representation, do: @representation.id, else: "source"}
+    >
       <header :if={@heading != []} class="file-pane-heading">
         {render_slot(@heading)}
       </header>
@@ -179,6 +217,7 @@ defmodule HWeb.FilePane do
           phx-target={@myself}
           phx-update="ignore"
           class="review-editor"
+          data-presentation-key={@presentation_key}
           data-path={@path}
           data-url={~p"/sessions/#{@session_id}/review/file?#{%{path: @path}}"}
           data-source={@source}

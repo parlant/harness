@@ -31,6 +31,187 @@ const normalize = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?|\n/g, "\n
 const POLL_MS = 1500;
 const MAX_PAGE_HISTORY = 256;
 
+// Presentation only: one bounded, versioned tab-local bucket. Never serialize
+// editor models, contributions, drafts, comments, or arbitrary plugin state.
+const PRESENTATION_STORE = "h:file-presentation:v1";
+const MAX_PRESENTATIONS = 64;
+const MAX_METADATA = 24 * 1024;
+const MAX_STORE = 512 * 1024;
+const MODES = ["working", "head", "diff", "preview:working", "preview:head"];
+const number = (n, fallback = 0) => Number.isFinite(n) && Math.abs(n) <= 1e9 ? n : fallback;
+const position = (p) => ({lineNumber: Math.max(1, number(p?.lineNumber, 1)), column: Math.max(1, number(p?.column, 1))});
+const scroll = (p) => ({top: Math.max(0, number(p?.top)), left: Math.max(0, number(p?.left))});
+function codeState(s) {
+  if (!s?.viewState || !Array.isArray(s.cursorState)) return null;
+  const v = s.viewState;
+  return {
+    cursorState: s.cursorState.slice(0, 16).map(c => ({inSelectionMode: c.inSelectionMode === true,
+      selectionStart: position(c.selectionStart), position: position(c.position)})),
+    viewState: {scrollLeft: number(v.scrollLeft), firstPosition: position(v.firstPosition),
+      firstPositionDeltaTop: number(v.firstPositionDeltaTop),
+      ...(Number.isFinite(v.scrollTop) ? {scrollTop: number(v.scrollTop)} : {})},
+    contributionsState: {}
+  };
+}
+function editorState(s) {
+  if (!s) return null;
+  if (!s.original || !s.modified) return codeState(s);
+  return {original: codeState(s.original), modified: codeState(s.modified), modelState: {
+    collapsedRegions: (Array.isArray(s.modelState?.collapsedRegions) ? s.modelState.collapsedRegions : [])
+      .slice(0, 128).filter(r => Array.isArray(r?.range) && r.range.length === 2 &&
+        r.range[0] <= r.range[1] && r.range.every(n => Number.isInteger(n) && n > 0 && n <= 1e9))
+      .map(r => ({range: [...r.range]}))
+  }};
+}
+function metadata(s = {}) {
+  const modes = {};
+  for (const mode of MODES) {
+    if (!s.modes?.[mode]) continue;
+    const m = s.modes[mode];
+    modes[mode] = {scroll: scroll(m.scroll), editor: editorState(m.editor),
+      start: Math.max(0, number(m.start)), end: Math.max(0, number(m.end))};
+  }
+  return {view: ["working", "head", "diff", "preview"].includes(s.view) ? s.view : null,
+    wrap: s.wrap !== false, previewSide: s.previewSide === "head" ? "head" : "working", modes,
+    representation: s.representation === "markdown" ? "markdown" : "source", markdown: scroll(s.markdown)};
+}
+function readBucket() {
+  const raw = sessionStorage.getItem(PRESENTATION_STORE);
+  if (!raw || raw.length > MAX_STORE) return [];
+  const entries = JSON.parse(raw);
+  return Array.isArray(entries) ? entries.filter(e => Array.isArray(e) && typeof e[0] === "string" &&
+    e[0].length <= 4096 && e[1] && typeof e[1] === "object").slice(-MAX_PRESENTATIONS) : [];
+}
+export const FilePresentation = {
+  key(el, role) { return `${el.dataset.presentationKey || el.id}:${role}`; },
+  read(key) {
+    try { return metadata(readBucket().find(e => e[0] === key)?.[1]); }
+    catch { return metadata(); }
+  },
+  write(key, state) {
+    try {
+      if (key.length > 4096) return;
+      const clean = metadata(state);
+      if (JSON.stringify(clean).length > MAX_METADATA) return;
+      let bucket;
+      try { bucket = readBucket(); } catch { bucket = []; }
+      const entries = bucket.filter(e => e[0] !== key).map(([k, v]) => [k, metadata(v)]);
+      entries.push([key, clean]);
+      while (entries.length > MAX_PRESENTATIONS || JSON.stringify(entries).length > MAX_STORE) entries.shift();
+      sessionStorage.setItem(PRESENTATION_STORE, JSON.stringify(entries));
+    } catch { /* Private mode, quota and corrupt storage must not block review. */ }
+  }
+};
+const visible = el => !!el && el.getClientRects().length > 0 && el.clientHeight > 0;
+
+// Owns only the server-selected Markdown presentation, not navigation or edits.
+export const FilePanePresentation = {
+  mounted() {
+    this.loadPresentation();
+    this.onPresentationClick = event => {
+      const button = event.target.closest('[phx-click="file_pane_representation"]');
+      if (!button) return;
+      this.savePresentation();
+      const id = button.getAttribute("phx-value-id");
+      this.presentation.representation = id === "markdown" ? "markdown" : "source";
+      FilePresentation.write(this.presentationKey, this.presentation);
+      // Other registered representations retain their existing server contract.
+      this.restoringRepresentation = id === "markdown" || id === "source";
+      this.requestedRepresentation = null;
+    };
+    this.onPresentationScroll = () => this.savePresentation();
+    this.onPresentationHide = () => this.savePresentation();
+    this.el.addEventListener("click", this.onPresentationClick, true);
+    this.el.addEventListener("scroll", this.onPresentationScroll, true);
+    window.addEventListener("pagehide", this.onPresentationHide);
+    document.addEventListener("visibilitychange", this.onPresentationHide);
+    this.presentationTimer = setInterval(() => this.savePresentation(), 2000);
+    this.presentationResize = new ResizeObserver(() => {
+      if (!visible(this.el)) this.restoringRepresentation = true;
+      else this.restoreRepresentationScroll();
+    });
+    this.presentationResize.observe(this.el);
+    this.syncRepresentation();
+  },
+  loadPresentation() {
+    this.presentationKey = FilePresentation.key(this.el, "representation");
+    this.presentation = FilePresentation.read(this.presentationKey);
+    this.restoringRepresentation = true;
+    this.requestedRepresentation = null;
+  },
+  beforeUpdate() { this.savePresentation(); },
+  updated() {
+    if (this.presentationKey !== FilePresentation.key(this.el, "representation")) this.loadPresentation();
+    if (this.restoringRepresentation) this.syncRepresentation();
+    else this.restoreRepresentationScroll();
+  },
+  disconnected() { this.savePresentation(); this.requestedRepresentation = null; },
+  reconnected() { this.restoringRepresentation = true; this.syncRepresentation(); },
+  syncRepresentation() {
+    const wanted = this.presentation.representation;
+    if (wanted !== this.el.dataset.representation &&
+        (wanted === "source" || this.el.querySelector('[phx-value-id="markdown"]'))) {
+      this.el.dataset.restoringRepresentation = "true";
+      const request = `${this.presentationKey}:${wanted}`;
+      if (this.requestedRepresentation === request) return;
+      this.requestedRepresentation = request;
+      // A stale event cannot select a representation for a different file.
+      this.pushEventTo(this.el.dataset.target, "file_pane_restore_representation", {
+        id: wanted, key: this.el.dataset.presentationKey
+      }).then(results => {
+        if (!results.some(result => result.status === "fulfilled")) throw new Error("disconnected");
+      }).catch(() => {
+        if (this.requestedRepresentation !== request) return;
+        this.requestedRepresentation = null;
+        delete this.el.dataset.restoringRepresentation;
+      });
+    } else {
+      this.requestedRepresentation = null;
+      delete this.el.dataset.restoringRepresentation;
+      if (wanted === "source") this.restoringRepresentation = false;
+      this.restoreRepresentationScroll();
+    }
+  },
+  restoreRepresentationScroll() {
+    const node = this.el.querySelector(".file-pane-markdown");
+    if (!node || !visible(node)) return;
+    if (this.markdownNode !== node) {
+      if (this.markdownNode) this.presentationResize?.unobserve(this.markdownNode);
+      this.markdownNode = node;
+      this.presentationResize?.observe(node);
+      this.restoringRepresentation = true;
+    }
+    if (!this.restoringRepresentation || this.representationFrame) return;
+    node.style.visibility = "hidden";
+    this.representationFrame = requestAnimationFrame(() => {
+      this.representationFrame = null;
+      if (this.dead || node !== this.el.querySelector(".file-pane-markdown") || !visible(node)) return;
+      node.scrollTop = this.presentation.markdown.top;
+      node.scrollLeft = this.presentation.markdown.left;
+      node.style.visibility = "";
+      this.restoringRepresentation = false;
+    });
+  },
+  savePresentation() {
+    const node = this.el.querySelector(".file-pane-markdown");
+    if (this.restoringRepresentation || !visible(node) ||
+        this.presentationKey !== FilePresentation.key(this.el, "representation")) return;
+    this.presentation.markdown = {top: node.scrollTop, left: node.scrollLeft};
+    FilePresentation.write(this.presentationKey, this.presentation);
+  },
+  destroyed() {
+    this.savePresentation();
+    this.dead = true;
+    clearInterval(this.presentationTimer);
+    cancelAnimationFrame(this.representationFrame);
+    this.presentationResize.disconnect();
+    this.el.removeEventListener("click", this.onPresentationClick, true);
+    this.el.removeEventListener("scroll", this.onPresentationScroll, true);
+    window.removeEventListener("pagehide", this.onPresentationHide);
+    document.removeEventListener("visibilitychange", this.onPresentationHide);
+  }
+};
+
 export const ReviewEditor = {
   mounted() {
     const find = (attr) => this.el.querySelector(`[data-review-${attr}]`);
@@ -72,19 +253,36 @@ export const ReviewEditor = {
     this.wrap = true;
     this.generation = 0;
     this.configure();
+    this.loadPresentation();
     this.switchView(this.initialView(), true);
+    this.onPresentationSave = () => this.savePresentation();
+    this.el.addEventListener("scroll", this.onPresentationSave, true);
+    window.addEventListener("pagehide", this.onPresentationSave);
+    document.addEventListener("visibilitychange", this.onPresentationSave);
+    this.presentationTimer = setInterval(this.onPresentationSave, 2000);
+    this.presentationResize = new ResizeObserver(() => {
+      if (!visible(this.el)) this.restorePending = true;
+      else this.restorePresentation();
+    });
+    this.presentationResize.observe(this.el);
     loadMonaco().then((api) => {
       if (this.dead) return;
       this.api = api;
+      this.monacoSettled = true;
       // Don't replace a textarea the user has already started editing in.
       if (!this.dirty && !this.anchor && this.current) this.display(this.current);
-    }).catch(() => { /* Text review remains available without built assets. */ });
+    }).catch(() => {
+      // Text review remains available without built assets.
+      this.monacoSettled = true;
+      this.restorePresentation();
+    });
   },
 
   updated() {
     const nextPath = this.el.dataset.path;
     const nextSource = this.el.dataset.source;
-    const changedFile = this.path !== nextPath || this.sources.working !== nextSource;
+    const changedFile = this.path !== nextPath || this.sources.working !== nextSource ||
+      this.presentationKey !== FilePresentation.key(this.el, "editor");
 
     if (changedFile) {
       if (this.dirty || this.fields.comment.elements.note.value.trim()) {
@@ -96,8 +294,13 @@ export const ReviewEditor = {
           return;
         }
       }
+      this.savePresentation();
+      this.disposeEditor();
+      this.current = null;
+      this.view = null;
       this.pending = false;
       this.configure();
+      this.loadPresentation();
       this.files = {};
       this.pageHistory = [];
       this.fields.comment.reset();
@@ -109,13 +312,26 @@ export const ReviewEditor = {
   },
 
   disconnected() {
+    this.savePresentation();
     if (!this.pending) return;
     this.pending = false;
     this.message("Connection lost. Check the file or session before retrying.");
     this.updateControls();
   },
 
+  reconnected() {
+    // Only resume reads. Never replay a save or a comment.
+    this.restorePresentation();
+    if (!this.pending) this.poll(this.generation);
+  },
+
   destroyed() {
+    this.savePresentation();
+    clearInterval(this.presentationTimer);
+    this.presentationResize?.disconnect();
+    this.el.removeEventListener("scroll", this.onPresentationSave, true);
+    window.removeEventListener("pagehide", this.onPresentationSave);
+    document.removeEventListener("visibilitychange", this.onPresentationSave);
     this.dead = true;
     clearTimeout(this.timer);
     this.fetchController?.abort();
@@ -140,6 +356,9 @@ export const ReviewEditor = {
   initialView() {
     this.deleted = this.el.dataset.deleted === "true";
     this.fromChanges = this.el.dataset.changed === "true";
+    const saved = this.presentation?.view;
+    if (saved && (saved === "working" || saved === "preview" ||
+        this.sources.head && (saved !== "head" || this.sources.head !== "empty"))) return saved;
     if (this.deleted && this.sources.head) return "head";
     return this.pinned && this.sources.head && this.fromChanges ? "diff" : "working";
   },
@@ -149,9 +368,13 @@ export const ReviewEditor = {
       this.message("Save or discard your edits before switching views.");
       return;
     }
-    if (view === "preview" && this.view !== "preview") this.previewSide = this.view === "head" ? "head" : "working";
+    this.savePresentation();
+    if (view === "preview" && this.view && this.view !== "preview") this.previewSide = this.view === "head" ? "head" : "working";
     this.fetchController?.abort();
     this.view = view;
+    this.presentation.view = view;
+    this.presentation.previewSide = this.previewSide;
+    FilePresentation.write(this.presentationKey, this.presentation);
     this.generation++;
     this.dirty = false;
     this.conflict = false;
@@ -228,6 +451,12 @@ export const ReviewEditor = {
   },
 
   disposeEditor() {
+    cancelAnimationFrame(this.restoreFrame);
+    this.restoreFrame = null;
+    this.restorePending = false;
+    this.diffReady = false;
+    this.editorSubscriptions?.forEach(subscription => subscription.dispose());
+    this.editorSubscriptions = [];
     this.editor?.dispose();
     this.editor = null;
     this.highlight = null;
@@ -236,6 +465,7 @@ export const ReviewEditor = {
   },
 
   hideDocument() {
+    this.mediaWaiting = false;
     this.fields.text.hidden = true;
     this.fields.monaco.hidden = true;
     this.fields.media.hidden = true;
@@ -244,7 +474,7 @@ export const ReviewEditor = {
 
   display(file) {
     const openDiff = this.view === "diff";
-    const previousView = !openDiff && this.editor?.saveViewState();
+    this.savePresentation();
     const hadFocus = !openDiff && this.editor?.hasTextFocus();
     this.disposeEditor();
     this.hideDocument();
@@ -277,23 +507,103 @@ export const ReviewEditor = {
           wordWrap: this.wrap ? "on" : "off",
           theme: this.theme(), ariaLabel: `File text: ${this.path}`, links: false
         });
-        if (previousView) this.editor.restoreViewState(previousView);
+
         if (hadFocus) this.editor.focus();
         this.highlight = this.editor.createDecorationsCollection();
         this.editor.onDidChangeModelContent(() => this.changed());
       } else {
         const text = this.fields.text;
-        const {selectionStart, selectionEnd, scrollTop, scrollLeft} = text;
         text.value = normalize(file.text);
         text.readOnly = !this.editable();
         text.wrap = this.wrap ? "soft" : "off";
         text.hidden = false;
-        text.setSelectionRange(selectionStart, selectionEnd);
-        text.scrollTop = scrollTop;
-        text.scrollLeft = scrollLeft;
+
       }
     }
+    this.restorePending = true;
+    if (this.editor) {
+      const editors = openDiff ? [this.editor.getOriginalEditor(), this.editor.getModifiedEditor()] : [this.editor];
+      for (const editor of editors) {
+        this.editorSubscriptions.push(editor.onDidScrollChange(() => this.savePresentation()));
+        this.editorSubscriptions.push(editor.onDidChangeCursorSelection(() => this.savePresentation()));
+      }
+    }
+    this.restorePresentation();
     this.updateControls();
+  },
+
+  loadPresentation() {
+    this.presentationKey = FilePresentation.key(this.el, "editor");
+    this.presentation = FilePresentation.read(this.presentationKey);
+    this.wrap = this.presentation.wrap;
+    this.previewSide = this.presentation.previewSide;
+  },
+
+  modeKey() { return this.view === "preview" ? `preview:${this.fileSide()}` : this.view; },
+
+  savePresentation() {
+    if (!this.presentation || !this.view) return;
+    this.presentation.view = this.view;
+    this.presentation.wrap = this.wrap;
+    this.presentation.previewSide = this.previewSide;
+    // Hidden/zero-sized layouts and pending renders must never replace a good
+    // position with the temporary origin (including slow diff computation).
+    if (this.current && !this.restorePending && visible(this.el)) {
+      const mode = this.modeKey();
+      const old = this.presentation.modes[mode] || {};
+      if (this.editor && visible(this.fields.monaco) && (this.view !== "diff" || this.diffReady)) {
+        const scroller = this.view === "diff" ? this.editor.getModifiedEditor() : this.editor;
+        this.presentation.modes[mode] = {...old, editor: editorState(this.editor.saveViewState()),
+          scroll: {top: scroller.getScrollTop?.() || 0, left: scroller.getScrollLeft?.() || 0}};
+      } else {
+        const node = !this.fields.text.hidden ? this.fields.text : this.fields.media;
+        if (visible(node)) this.presentation.modes[mode] = {...old,
+          scroll: {top: node.scrollTop, left: node.scrollLeft},
+          start: node.selectionStart, end: node.selectionEnd};
+      }
+    }
+    FilePresentation.write(this.presentationKey, this.presentation);
+  },
+
+  restorePresentation() {
+    if (!this.restorePending || this.restoreFrame || this.dead || !visible(this.el)) return;
+    const node = this.editor ? this.fields.monaco : !this.fields.text.hidden ? this.fields.text : this.fields.media;
+    if (!visible(node)) return;
+    node.style.visibility = "hidden";
+    if (this.view === "diff" && !this.diffReady || this.mediaWaiting ||
+        !this.api && !this.monacoSettled && this.presentation.modes[this.modeKey()]?.editor) return;
+    this.restoreFrame = requestAnimationFrame(() => {
+      this.restoreFrame = null;
+      if (this.dead || !visible(node)) return;
+      const saved = this.presentation.modes[this.modeKey()];
+      try {
+        if (this.editor) {
+          this.editor.layout();
+          if (saved?.editor) this.editor.restoreViewState(saved.editor);
+          else if (saved?.scroll && this.view !== "diff") {
+            this.editor.setScrollPosition({scrollTop: saved.scroll.top, scrollLeft: saved.scroll.left});
+          }
+        } else {
+          if (node === this.fields.text) node.setSelectionRange(saved?.start || 0, saved?.end || 0);
+          node.scrollTop = saved?.scroll?.top || 0;
+          node.scrollLeft = saved?.scroll?.left || 0;
+        }
+      } catch { /* Old or incompatible Monaco state is optional presentation. */ }
+      if (this.view === "diff" && saved?.editor) {
+        // Restoring collapsed regions changes view zones. Let that layout settle
+        // before restoring the two scroll anchors again and revealing the diff.
+        this.restoreFrame = requestAnimationFrame(() => {
+          this.restoreFrame = null;
+          if (this.dead || !visible(node)) return;
+          try { this.editor.restoreViewState(saved.editor); } catch { /* Optional state. */ }
+          node.style.visibility = "";
+          this.restorePending = false;
+        });
+      } else {
+        node.style.visibility = "";
+        this.restorePending = false;
+      }
+    });
   },
 
   recordPageOffset(offset) {
@@ -327,6 +637,7 @@ export const ReviewEditor = {
       return;
     }
     this.fields.monaco.hidden = false;
+    this.fields.monaco.style.visibility = "hidden";
     this.editor = this.api.editor.createDiffEditor(this.fields.monaco, {
       renderSideBySide: false,
       hideUnchangedRegions: {enabled: true, contextLineCount: 3},
@@ -336,6 +647,10 @@ export const ReviewEditor = {
       readOnly: true, originalEditable: false, automaticLayout: true,
       minimap: {enabled: false}, theme: this.theme(), links: false
     });
+    this.editorSubscriptions.push(this.editor.onDidUpdateDiff(() => {
+      this.diffReady = true;
+      this.restorePresentation();
+    }));
     this.editor.setModel({original: this.model(original, `base/${this.path}`), modified: this.model(modified)});
     const comparison = this.sources.head === "empty" ? "Compare empty tree → initial commit." :
       this.pinned ? "Compare first parent → selected commit." : "Compare HEAD → working file.";
@@ -354,6 +669,15 @@ export const ReviewEditor = {
     const tag = {html: "iframe", image: "img", audio: "audio", video: "video"}[file.preview];
     if (!tag) return;
     const media = document.createElement(tag);
+    const generation = this.generation;
+    this.mediaWaiting = true;
+    const ready = () => {
+      if (this.dead || generation !== this.generation || this.fields.media.firstElementChild !== media) return;
+      this.mediaWaiting = false;
+      this.restorePresentation();
+    };
+    media.addEventListener(tag === "audio" || tag === "video" ? "loadedmetadata" : "load", ready, {once: true});
+    media.addEventListener("error", ready, {once: true});
     if (tag === "iframe") {
       media.title = "Sandboxed HTML preview";
       media.setAttribute("sandbox", "");
@@ -393,6 +717,7 @@ export const ReviewEditor = {
     const mode = this.wrap ? "on" : "off";
     this.editor?.updateOptions({wordWrap: mode, diffWordWrap: mode});
     this.fields.text.wrap = this.wrap ? "soft" : "off";
+    this.savePresentation();
     this.updateControls();
   },
 

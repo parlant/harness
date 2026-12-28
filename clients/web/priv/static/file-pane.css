@@ -63,3 +63,9 @@
     padding: 10px 12px;
   }
 }
+
+/* Keep the old Source origin out of view while a stored representation loads. */
+.file-pane[data-restoring-representation="true"] > .file-pane-source,
+.file-pane[data-restoring-representation="true"] > .file-pane-representation {
+  visibility: hidden;
+}

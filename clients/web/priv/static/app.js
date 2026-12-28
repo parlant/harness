@@ -1,5 +1,5 @@
 import {PaneSplitter, FollowTranscript, InboxBrowser} from "./workbench.js";
-import {ReviewEditor} from "./review.js";
+import {ReviewEditor, FilePanePresentation} from "./review.js";
 import {Inspector} from "./inspector.js";
 import {Completer, DirectoryComplete} from "./completion.js";
 import {installCopyButtons} from "./clipboard.js";
@@ -78,7 +78,7 @@ import {installCopyButtons} from "./clipboard.js";
   }
 
   const Hooks = {
-    PaneSplitter, FollowTranscript, InboxBrowser, Inspector, ReviewEditor, DirectoryComplete,
+    PaneSplitter, FollowTranscript, InboxBrowser, Inspector, ReviewEditor, FilePanePresentation, DirectoryComplete,
     SessionSidebar: {
       mounted() {
         const key = "hweb:session-sidebar";
