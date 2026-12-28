@@ -1,7 +1,16 @@
 defmodule HWeb.ReviewLive do
   use HWeb, :live_view
 
-  alias HWeb.{Backend, CatalogState, FilePane, InboxFilter, Layouts, ReviewPath, Workbench}
+  alias HWeb.{
+    Backend,
+    CatalogState,
+    FilePane,
+    InboxFilter,
+    Layouts,
+    ReviewNavigation,
+    ReviewPath,
+    Workbench
+  }
 
   @refresh_ms 2500
   @max_open_dirs 48
@@ -30,13 +39,12 @@ defmodule HWeb.ReviewLive do
          history: nil,
          history_page: 0,
          commit: nil,
-         file: initial_file(params["path"]),
+         file: nil,
+         navigation: nil,
+         source_error?: false,
          browser: nil,
          browser_error: nil
-       )
-       |> refresh_initial()
-       |> reveal_initial_file()
-       |> sync_refresh_timer()}
+       )}
     else
       _ ->
         {:ok,
@@ -47,6 +55,20 @@ defmodule HWeb.ReviewLive do
   end
 
   @impl true
+  def handle_params(params, _uri, socket) do
+    cursor = ReviewNavigation.parse(params)
+
+    socket =
+      if cursor == socket.assigns.navigation do
+        socket
+      else
+        restore_navigation(socket, cursor)
+      end
+
+    {:noreply, socket |> assign(:navigation, cursor) |> sync_refresh_timer()}
+  end
+
+  @impl true
   def terminate(_reason, socket) do
     if timer = socket.assigns[:refresh_timer], do: Process.cancel_timer(timer)
     :ok
@@ -54,22 +76,39 @@ defmodule HWeb.ReviewLive do
 
   @impl true
   def handle_info(:review_refresh, socket) do
-    {:noreply, socket |> assign(:refresh_timer, nil) |> refresh() |> sync_refresh_timer()}
+    refreshed = socket |> assign(:refresh_timer, nil) |> refresh() |> sync_refresh_timer()
+
+    if ReviewNavigation.from_assigns(refreshed.assigns) ==
+         ReviewNavigation.from_assigns(socket.assigns) do
+      {:noreply, refreshed}
+    else
+      {:noreply, persist_navigation(refreshed)}
+    end
   end
 
   @impl true
   def handle_event("review_tab", %{"tab" => tab}, socket) when tab in ["changes", "files"] do
-    {:noreply, socket |> assign(tab: tab) |> refresh() |> sync_refresh_timer()}
+    {:noreply,
+     socket |> assign(tab: tab) |> refresh() |> sync_refresh_timer() |> persist_navigation()}
   end
 
   def handle_event("review_history", _, %{assigns: a} = socket) do
-    working_dirs = if is_nil(a.commit), do: a.dirs, else: a.working_dirs
+    working_dirs = if is_nil(a.commit) and not a.source_error?, do: a.dirs, else: a.working_dirs
 
     {:noreply,
      socket
-     |> assign(tab: "history", commit: nil, file: nil, browser: nil, working_dirs: working_dirs)
+     |> assign(
+       tab: "history",
+       commit: nil,
+       file: nil,
+       browser: nil,
+       dirs: working_dirs,
+       working_dirs: working_dirs,
+       source_error?: false
+     )
      |> sync_refresh_timer()
-     |> load_history(a.history_page)}
+     |> load_history(a.history_page)
+     |> persist_navigation()}
   end
 
   def handle_event("review_working", _, %{assigns: a} = socket) do
@@ -77,9 +116,17 @@ defmodule HWeb.ReviewLive do
 
     {:noreply,
      socket
-     |> assign(tab: "files", commit: nil, file: nil, dirs: dirs, browser_error: nil)
+     |> assign(
+       tab: "files",
+       commit: nil,
+       file: nil,
+       dirs: dirs,
+       browser_error: nil,
+       source_error?: false
+     )
      |> refresh()
-     |> sync_refresh_timer()}
+     |> sync_refresh_timer()
+     |> persist_navigation()}
   end
 
   def handle_event(
@@ -89,7 +136,7 @@ defmodule HWeb.ReviewLive do
       ) do
     case next_page(a.history_page, a.history, direction) do
       nil -> {:noreply, socket}
-      page -> {:noreply, load_history(socket, page)}
+      page -> {:noreply, socket |> load_history(page) |> persist_navigation()}
     end
   end
 
@@ -102,13 +149,15 @@ defmodule HWeb.ReviewLive do
          socket
          |> assign(
            commit: commit,
+           source_error?: false,
            tab: "changes",
            browser: browser,
            dirs: %{},
            browser_error: nil,
            session: %{a.session | archived: browser.archived}
          )
-         |> sync_refresh_timer()}
+         |> sync_refresh_timer()
+         |> persist_navigation()}
 
       {:error, reason} ->
         {:noreply, assign(socket, browser_error: error_message(reason))}
@@ -123,6 +172,8 @@ defmodule HWeb.ReviewLive do
       when is_binary(dir) and byte_size(dir) in 1..4096 do
     parent = Path.dirname(dir)
     parent = if parent == ".", do: "", else: parent
+
+    previous = socket
 
     socket =
       cond do
@@ -142,7 +193,11 @@ defmodule HWeb.ReviewLive do
           load_dir(assign(socket, browser_error: nil), dir, 0)
       end
 
-    {:noreply, socket}
+    if ReviewNavigation.fits?(ReviewNavigation.from_assigns(socket.assigns)) do
+      {:noreply, persist_navigation(socket)}
+    else
+      {:noreply, assign(previous, browser_error: "Close a folder before opening more.")}
+    end
   end
 
   def handle_event(
@@ -153,8 +208,17 @@ defmodule HWeb.ReviewLive do
     case dirs[dir] do
       %{page: page, listing: listing} ->
         case next_page(page, listing, direction) do
-          nil -> {:noreply, socket}
-          page -> {:noreply, load_dir(socket, dir, page)}
+          nil ->
+            {:noreply, socket}
+
+          page ->
+            updated = load_dir(socket, dir, page)
+
+            if ReviewNavigation.fits?(ReviewNavigation.from_assigns(updated.assigns)) do
+              {:noreply, persist_navigation(updated)}
+            else
+              {:noreply, assign(socket, browser_error: "Close a folder before changing pages.")}
+            end
         end
 
       nil ->
@@ -164,7 +228,8 @@ defmodule HWeb.ReviewLive do
 
   def handle_event("review_open", %{"path" => path} = params, socket)
       when is_binary(path) and byte_size(path) in 1..4096 do
-    if socket.assigns.tab == "history" do
+    if socket.assigns.tab == "history" or socket.assigns.source_error? or
+         not ReviewPath.valid?(path) do
       {:noreply, socket}
     else
       {:noreply,
@@ -174,11 +239,96 @@ defmodule HWeb.ReviewLive do
            deleted?: params["deleted"] == "true",
            changed?: params["changed"] == "true"
          }
-       )}
+       )
+       |> persist_navigation()}
     end
   end
 
   def handle_event(_, _, socket), do: {:noreply, socket}
+
+  defp persist_navigation(%{assigns: a} = socket) do
+    cursor = ReviewNavigation.from_assigns(a)
+    query = ReviewNavigation.params(cursor)
+    query = Map.put(query, "conversation", a.conversation_id)
+    query = Map.merge(InboxFilter.params(a.inbox_filter), query)
+    query = if a.from_inbox?, do: Map.put(query, "from", "inbox"), else: query
+
+    destination = ~p"/sessions/#{a.session_id}/review?#{query}"
+
+    if byte_size(destination) <= 7_500 and ReviewNavigation.fits?(cursor) do
+      socket
+      |> assign(:navigation, cursor)
+      |> push_patch(to: destination, replace: true)
+    else
+      socket
+      |> restore_navigation(a.navigation)
+      |> assign(
+        :browser_error,
+        "This review address is too long. Close folders or shorten the file path before navigating."
+      )
+    end
+  end
+
+  defp restore_navigation(socket, cursor) do
+    socket =
+      assign(socket,
+        tab: cursor.tab,
+        file: cursor.file,
+        dirs: %{},
+        working_dirs: %{},
+        commit: nil,
+        source_error?: false,
+        history_page: cursor.history_page,
+        browser: nil,
+        browser_error: nil
+      )
+
+    socket =
+      if cursor.working_dirs do
+        restored =
+          cursor.working_dirs
+          |> Enum.sort_by(fn {dir, _} -> {length(Path.split(dir)), dir} end)
+          |> Enum.reduce(socket, fn {dir, page}, acc -> load_dir(acc, dir, page) end)
+
+        assign(restored, working_dirs: restored.assigns.dirs, dirs: %{})
+      else
+        socket
+      end
+
+    socket =
+      if cursor.commit do
+        case Backend.review_workspace(socket.assigns.session_id, %{
+               commit: if(cursor.commit == :invalid, do: "invalid", else: cursor.commit)
+             }) do
+          {:ok, %{commit: commit} = browser} ->
+            assign(socket, commit: commit, browser: browser, git_available?: true)
+
+          {:error, reason} ->
+            # Never silently open the working copy when a pinned source disappears.
+            assign(socket, file: nil, source_error?: true, browser_error: error_message(reason))
+        end
+      else
+        refresh_initial(socket)
+      end
+
+    cond do
+      socket.assigns.browser_error ->
+        socket
+
+      cursor.tab == "history" ->
+        socket
+        |> assign(file: nil, dirs: socket.assigns.working_dirs)
+        |> load_history(cursor.history_page)
+
+      true ->
+        socket =
+          (cursor.dirs || %{"" => 0})
+          |> Enum.sort_by(fn {dir, _} -> {length(Path.split(dir)), dir} end)
+          |> Enum.reduce(socket, fn {dir, page}, acc -> load_dir(acc, dir, page) end)
+
+        if is_nil(cursor.dirs), do: reveal_initial_file(socket), else: socket
+    end
+  end
 
   defp refresh_initial(%{assigns: a} = socket) do
     case Backend.review_workspace(a.session_id, %{dir: "", page: 0, changes?: true}) do
@@ -203,6 +353,8 @@ defmodule HWeb.ReviewLive do
         |> put_dir("", 0, {:error, reason})
     end
   end
+
+  defp refresh(%{assigns: %{source_error?: true}} = socket), do: socket
 
   defp refresh(%{assigns: %{tab: "files", dirs: dirs}} = socket) when map_size(dirs) == 0,
     do: load_dir(socket, "", 0)
@@ -249,7 +401,8 @@ defmodule HWeb.ReviewLive do
 
   defp sync_refresh_timer(%{assigns: a} = socket) do
     should_poll? =
-      connected?(socket) and a.session.archived != true and is_nil(a.commit) and
+      connected?(socket) and not a.source_error? and a.session.archived != true and
+        is_nil(a.commit) and
         a.tab in ["files", "changes"]
 
     case {a.refresh_timer, should_poll?} do
@@ -403,12 +556,6 @@ defmodule HWeb.ReviewLive do
   defp deleted?(entry),
     do: entry[:working] == "D" || (entry[:staged] == "D" && !entry[:untracked])
 
-  defp initial_file(path) do
-    if ReviewPath.valid?(path),
-      do: %{path: path, deleted?: false, changed?: false},
-      else: nil
-  end
-
   defp reveal_initial_file(%{assigns: %{file: %{path: path}}} = socket) do
     path
     |> Path.dirname()
@@ -420,11 +567,16 @@ defmodule HWeb.ReviewLive do
       parent = Path.dirname(dir)
       parent = if parent == ".", do: "", else: parent
 
-      if Enum.any?(
-           get_in(acc.assigns.dirs, [parent, :listing, :entries]) || [],
-           &(&1.path == dir && &1.type == "dir")
-         ) do
-        load_dir(acc, dir, 0)
+      if not Map.has_key?(acc.assigns.dirs, dir) and map_size(acc.assigns.dirs) < @max_open_dirs and
+           Enum.any?(
+             get_in(acc.assigns.dirs, [parent, :listing, :entries]) || [],
+             &(&1.path == dir && &1.type == "dir")
+           ) do
+        expanded = load_dir(acc, dir, 0)
+
+        if ReviewNavigation.fits?(ReviewNavigation.from_assigns(expanded.assigns)),
+          do: expanded,
+          else: acc
       else
         acc
       end

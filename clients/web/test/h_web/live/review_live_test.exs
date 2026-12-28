@@ -292,6 +292,186 @@ defmodule HWeb.ReviewLiveTest do
     assert has_element?(view, "#review-changes", "No git changes.")
   end
 
+  test "reload restores the worktree file, expanded folders and directory page", ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+    File.mkdir_p!(Path.join(cwd, "docs/deep"))
+    File.write!(Path.join(cwd, "docs/deep/guide.md"), "# Guide")
+    for n <- 100..300, do: File.write!(Path.join(cwd, "docs/#{n}.txt"), "page")
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+    conn = log_in_owner(conn, token)
+    {:ok, view, _} = live(conn, "/sessions/#{session.session_id}/review")
+    render_click(view, "review_dir", %{dir: "docs"})
+    assert_patch(view)
+    render_click(view, "review_page", %{dir: "docs", direction: "next"})
+    assert_patch(view)
+    render_click(view, "review_dir", %{dir: "docs/deep"})
+    assert_patch(view)
+    render_click(view, "review_open", %{path: "docs/deep/guide.md"})
+    url = assert_patch(view)
+    assert URI.decode_query(URI.parse(url).query)["path"] == "docs/deep/guide.md"
+    {:ok, restored, _} = live(conn, url)
+
+    assert has_element?(
+             restored,
+             ~s(#review-file-pane-editor[data-path="docs/deep/guide.md"][data-source="working"])
+           )
+
+    assert has_element?(restored, ~s(button[phx-value-dir="docs"][aria-expanded="true"]))
+    assert has_element?(restored, ~s(button[phx-value-dir="docs/deep"][aria-expanded="true"]))
+    assert has_element?(restored, ".review-pager", "Page 2")
+
+    render_click(restored, "review_history")
+    history_url = assert_patch(restored)
+    {:ok, history, _} = live(conn, history_url)
+    render_click(history, "review_working")
+    assert_patch(history)
+    assert has_element?(history, ~s(button[phx-value-dir="docs"][aria-expanded="true"]))
+    assert has_element?(history, ".review-pager", "Page 2")
+
+    {:ok, restored, _} = live(conn, url)
+    render_click(restored, "review_dir", %{dir: "docs"})
+    collapsed = assert_patch(restored)
+    {:ok, collapsed_view, _} = live(conn, collapsed)
+    assert has_element?(collapsed_view, ~s(button[phx-value-dir="docs"][aria-expanded="false"]))
+    assert has_element?(collapsed_view, "#review-file-pane-editor")
+  end
+
+  test "deep links cap automatic folder expansion and oversized navigation keeps the previous cursor",
+       ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+    dir = Enum.map_join(1..10, "/", fn n -> String.duplicate("d", 55) <> to_string(n) end)
+    path = dir <> "/guide.md"
+    File.mkdir_p!(Path.join(cwd, dir))
+    File.write!(Path.join(cwd, path), "# Guide")
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+    conn = log_in_owner(conn, token)
+
+    {:ok, view, _} =
+      live(conn, "/sessions/#{session.session_id}/review?#{URI.encode_query(%{path: path})}")
+
+    assert has_element?(view, "#review-file-pane-editor")
+    render_click(view, "review_open", %{path: path})
+    url = assert_patch(view)
+    assert byte_size(url) < 7_500
+    cursor = HWeb.ReviewNavigation.parse(URI.decode_query(URI.parse(url).query))
+    assert HWeb.ReviewNavigation.fits?(cursor)
+    assert map_size(cursor.dirs) < 11
+    {:ok, restored, _} = live(conn, url)
+    assert has_element?(restored, ~s(#review-file-pane-editor[data-path="#{path}"]))
+    huge = Enum.map_join(1..20, "/", fn _ -> String.duplicate("é", 90) end) <> "/a.md"
+    render_click(restored, "review_open", %{path: huge})
+    assert has_element?(restored, "[role=status]", "This review address is too long")
+    assert has_element?(restored, ~s(#review-file-pane-editor[data-path="#{path}"]))
+  end
+
+  test "poll-pruned folders are removed from the reload cursor", ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+    File.mkdir_p!(Path.join(cwd, "docs"))
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+    conn = log_in_owner(conn, token)
+    {:ok, view, _} = live(conn, "/sessions/#{session.session_id}/review")
+    render_click(view, "review_dir", %{dir: "docs"})
+    assert_patch(view)
+    File.rmdir!(Path.join(cwd, "docs"))
+    send(view.pid, :review_refresh)
+    url = assert_patch(view)
+    assert JSON.decode!(URI.decode_query(URI.parse(url).query)["dirs"]) == %{"" => 0}
+    File.mkdir_p!(Path.join(cwd, "docs"))
+    {:ok, restored, _} = live(conn, url)
+    assert has_element?(restored, ~s(button[phx-value-dir="docs"][aria-expanded="false"]))
+  end
+
+  test "reload pins the selected commit and deleted/changed-file context, not HEAD", ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+    git(cwd, ~w(init --quiet))
+    File.write!(Path.join(cwd, "guide.md"), "# First")
+    File.write!(Path.join(cwd, "removed.md"), "# Removed")
+    git(cwd, ~w(add .))
+    git(cwd, ~w(commit -qm initial))
+    parent = git(cwd, ~w(rev-parse HEAD))
+    File.write!(Path.join(cwd, "guide.md"), "# Second")
+    File.rm!(Path.join(cwd, "removed.md"))
+    git(cwd, ~w(add -A))
+    git(cwd, ~w(commit -qm second))
+    selected = git(cwd, ~w(rev-parse HEAD))
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+    conn = log_in_owner(conn, token)
+    {:ok, view, _} = live(conn, "/sessions/#{session.session_id}/review")
+    render_click(view, "review_history")
+    history_url = assert_patch(view)
+    {:ok, history, _} = live(conn, history_url)
+    assert has_element?(history, "#review-history")
+    render_click(view, "review_commit", %{ref: String.slice(selected, 0, 10)})
+    assert_patch(view)
+    render_click(view, "review_open", %{path: "guide.md", changed: "true"})
+    url = assert_patch(view)
+    assert URI.decode_query(URI.parse(url).query)["commit"] == selected
+    File.write!(Path.join(cwd, "guide.md"), "# Third")
+    git(cwd, ~w(add .))
+    git(cwd, ~w(commit -qm third))
+    {:ok, restored, _} = live(conn, url)
+    assert has_element?(restored, "#review-changes")
+
+    assert has_element?(
+             restored,
+             ~s(#review-file-pane-editor[data-source="#{selected}"][data-alternate="#{parent}"][data-changed="true"])
+           )
+
+    render_click(restored, "review_open", %{path: "removed.md", changed: "true", deleted: "true"})
+    removed_url = assert_patch(restored)
+    {:ok, removed, _} = live(conn, removed_url)
+
+    assert has_element?(
+             removed,
+             ~s(#review-file-pane-editor[data-path="removed.md"][data-source="#{selected}"][data-deleted="true"])
+           )
+
+    for commit <- [String.duplicate("f", 40), "HEAD"] do
+      {:ok, missing, _} =
+        live(conn, "/sessions/#{session.session_id}/review?path=guide.md&commit=#{commit}")
+
+      refute has_element?(missing, "#review-file-pane-editor")
+      assert has_element?(missing, "[role=status]")
+      send(missing.pid, :review_refresh)
+      refute has_element?(missing, "#review-file-pane-editor")
+      render_click(missing, "review_tab", %{tab: "changes"})
+      failed_url = assert_patch(missing)
+      assert URI.decode_query(URI.parse(failed_url).query)["path"] == "guide.md"
+      refute has_element?(missing, "#review-file-pane-editor")
+    end
+  end
+
+  test "unavailable pinned sources retain separate pinned and working folder cursors", ctx do
+    %{conn: conn, owner_token: token, projects_dir: cwd, daemon_opts: opts} = ctx
+    git(cwd, ~w(init --quiet))
+    File.mkdir_p!(Path.join(cwd, "working"))
+    File.write!(Path.join(cwd, "working/guide.md"), "# Guide")
+    git(cwd, ~w(add .))
+    git(cwd, ~w(commit -qm initial))
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: cwd}, opts)
+    conn = log_in_owner(conn, token)
+
+    query =
+      URI.encode_query(%{
+        commit: String.duplicate("f", 40),
+        path: "pinned/guide.md",
+        dirs: JSON.encode!(%{"" => 0, "pinned" => 2}),
+        working_dirs: JSON.encode!(%{"" => 0, "working" => 0})
+      })
+
+    {:ok, view, _} = live(conn, "/sessions/#{session.session_id}/review?#{query}")
+    render_click(view, "review_tab", %{tab: "changes"})
+    patched = assert_patch(view)
+    cursor = HWeb.ReviewNavigation.parse(URI.decode_query(URI.parse(patched).query))
+    assert cursor.dirs == %{"" => 0, "pinned" => 2}
+    assert cursor.working_dirs == %{"" => 0, "working" => 0}
+    render_click(view, "review_history")
+    assert_patch(view)
+    render_click(view, "review_working")
+    assert_patch(view)
+    assert has_element?(view, ~s(button[phx-value-dir="working"][aria-expanded="true"]))
+  end
+
   describe "review_save" do
     test "checks selection, current revision and workspace lease", ctx do
       %{conn: conn, owner_token: token, projects_dir: cwd, tmp_root: root, daemon_opts: opts} =

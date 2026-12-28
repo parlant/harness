@@ -363,6 +363,20 @@ these steps requires a provider call.
   whitespace-only changes. Long unchanged sections are collapsed with three
   lines of context and can be expanded in place. This applies to both working
   changes and historical commits.
+- Reloading or reconnecting keeps the selected file, source, Files/Changes/History
+  tab, and open folder pages in the review URL. Historical selections use the
+  resolved commit hash, not a moving HEAD. Unavailable commits show an error
+  rather than silently opening the working copy. Very large folder cursors or
+  addresses are rejected with a message instead of creating an unusable reload URL.
+- The current browser tab remembers Source/Markdown, working/base/diff/preview
+  mode, wrapping, and per-view editor/Markdown positions for up to 64 recent
+  presentation records. Metadata is saved during use and when the page is hidden,
+  so reload, re-authentication, and tab restoration can recover the same view.
+  This is best-effort sessionStorage, not shared or durable review state: clearing
+  browser storage loses it, changed file contents can shift positions, and new tabs
+  do not share ongoing changes. File contents, unsaved edits, and comments are never
+  saved there; writes are never replayed on reconnect. Sandboxed HTML's internal
+  scroll and large-file chunk selection are not restored.
 - Select text in a file view, choose **Use selected text**, and enter a comment.
   **Save comment** writes the verified path, revision, range, and excerpt to the
   active conversation without a provider call. Historical comments include the
