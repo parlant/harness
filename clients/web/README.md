@@ -375,8 +375,10 @@ these steps requires a provider call.
   This is best-effort sessionStorage, not shared or durable review state: clearing
   browser storage loses it, changed file contents can shift positions, and new tabs
   do not share ongoing changes. File contents, unsaved edits, and comments are never
-  saved there; writes are never replayed on reconnect. Sandboxed HTML's internal
-  scroll and large-file chunk selection are not restored.
+  saved there; writes are never replayed on reconnect. Large-file byte chunks are
+  restored before their viewport; detected changes fall back to the first chunk
+  rather than applying a stale position to unrelated text. Chunk reads are not
+  snapshots. Sandboxed HTML's internal iframe scroll is not restored.
 - Select text in a file view, choose **Use selected text**, and enter a comment.
   **Save comment** writes the verified path, revision, range, and excerpt to the
   active conversation without a provider call. Historical comments include the
