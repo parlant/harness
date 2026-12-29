@@ -147,6 +147,34 @@ defmodule H.Session.Subagents.Dispatch do
     end
   end
 
+  # Live calls reuse direct-tool admission and child configuration, but this
+  # plan exists only in the callback heap. It is never a task checkpoint.
+  def prepare_live(cid, task, args, state) do
+    mode = args["mode"]
+
+    with :ok <- validate_mode_args(mode, args["prompt"], args["session_id"], args),
+         {:ok, target} <- resolve_target_and_guards(mode, args["session_id"], state),
+         {:ok, args} <- resolve_spawn_cwd(args, target, state) do
+      nonce = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+      ctx = %{cid: cid, task: task, args: args, target: target}
+      memos = child_input_memos(mode, ctx, state)
+      sid = if target, do: target.session_id, else: "live-sub-" <> nonce
+      request_id = if mode == "await", do: args["request_id"], else: "live-sub:" <> nonce
+      memos = Map.merge(memos, %{"child_session_id" => sid, "child_request_id" => request_id})
+      ephemeral_task = %{task | memos: memos}
+      create_params = if target, do: nil, else: live_create_params(cid, ephemeral_task, state)
+
+      {:ok,
+       %{
+         identity: %{"session_id" => sid, "conversation_id" => 1, "request_id" => request_id},
+         create_params: create_params,
+         opts: child_daemon_opts(state),
+         prompt: args["prompt"],
+         mode: mode
+       }}
+    end
+  end
+
   # Mode handlers
 
   defp dispatch_wait(%{cid: cid, task: tool_task, now: now} = ctx, state) do
@@ -649,30 +677,7 @@ defmodule H.Session.Subagents.Dispatch do
     memos = tool_task.memos
 
     if memos["spawning_new"] do
-      child_agent =
-        %{}
-        |> maybe_put("model", memos["model"])
-        |> maybe_put("thinking", memos["thinking"])
-        |> maybe_put_read_only_tools(memos["read_only"] == true)
-
-      parent_param =
-        %{
-          "session_id" => state.session_id,
-          "conversation_id" => to_string(cid),
-          "task_id" => to_string(tool_task.id)
-        }
-        |> maybe_put("at_entry_id", if(memos["at_entry_id"], do: to_string(memos["at_entry_id"])))
-
-      create_params =
-        %{
-          "session_id" => memos["child_session_id"],
-          "env_id" => state.env_id,
-          "cwd" => memos["cwd"] || state.cwd,
-          "role" => "subagent",
-          "parent" => parent_param
-        }
-        |> maybe_put("title", memos["title"])
-        |> maybe_put_non_empty_map("agent", child_agent)
+      create_params = child_create_params(cid, tool_task, state)
 
       case Daemon.create_session(create_params, child_opts) do
         {:ok, _} -> :ok
@@ -681,6 +686,46 @@ defmodule H.Session.Subagents.Dispatch do
     else
       :ok
     end
+  end
+
+  defp live_create_params(cid, task, state) do
+    params = child_create_params(cid, task, state)
+
+    case state.docs[cid]["agent"]["budget"] do
+      budget when is_map(budget) and map_size(budget) > 0 ->
+        Map.update(params, "agent", %{"budget" => budget}, &Map.put(&1, "budget", budget))
+
+      _ ->
+        params
+    end
+  end
+
+  defp child_create_params(cid, tool_task, state) do
+    memos = tool_task.memos
+
+    child_agent =
+      %{}
+      |> maybe_put("model", memos["model"])
+      |> maybe_put("thinking", memos["thinking"])
+      |> maybe_put_read_only_tools(memos["read_only"] == true)
+
+    parent_param =
+      %{
+        "session_id" => state.session_id,
+        "conversation_id" => to_string(cid),
+        "task_id" => to_string(tool_task.id)
+      }
+      |> maybe_put("at_entry_id", if(memos["at_entry_id"], do: to_string(memos["at_entry_id"])))
+
+    %{
+      "session_id" => memos["child_session_id"],
+      "env_id" => state.env_id,
+      "cwd" => memos["cwd"] || state.cwd,
+      "role" => "subagent",
+      "parent" => parent_param
+    }
+    |> maybe_put("title", memos["title"])
+    |> maybe_put_non_empty_map("agent", child_agent)
   end
 
   defp submit_child_input(

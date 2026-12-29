@@ -153,6 +153,129 @@ defmodule H.CodeMode.SubagentTargetTest do
              )
   end
 
+  test "continue cannot merge an invocation-owned queued request", s do
+    gate(s.fake, "first")
+    assert {:ok, _} = submit(s, "first", false)
+    assert_receive {:entered, "first", _}
+    assert {:ok, _} = submit(s, "owned", true)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "first")})
+
+    assert {:error, {:conflict, "conversation_busy"}} =
+             Daemon.execute_command(
+               s.sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "continue",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "continue"}
+               },
+               s.opts
+             )
+
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "owned")
+  end
+
+  test "isolated tool rounds do not absorb steering", s do
+    owner = self()
+
+    Fake.push_step(s.fake, fn _, _ ->
+      send(owner, {:tool_turn, self()})
+      receive do: (:release -> :ok)
+
+      {:ok,
+       %{
+         content: [],
+         tool_calls: [%{id: "r", name: "read", arguments: %{"path" => "missing"}}],
+         finish_reason: "tool_calls"
+       }}
+    end)
+
+    gate(s.fake, "second-turn")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:tool_turn, worker}
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               s.sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "steer",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "input", "content" => "unrelated", "when_busy" => "steer"}
+               },
+               s.opts
+             )
+
+    send(worker, :release)
+    assert_receive {:entered, "second-turn", second}, 2000
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "steer")
+    ref = Process.monitor(second)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^second, _}
+  end
+
+  test "exact active ownership survives target coordinator crash", s do
+    gate(s.fake, "before")
+    gate(s.fake, "recovered")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:entered, "before", _}
+    server = crash(s)
+    assert_receive {:entered, "recovered", worker}, 3000
+    ref = Process.monitor(worker)
+    assert {:ok, _} = Server.code_subagent_target(server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+    assert {:ok, %{status: "unanswered"}} = Server.get_submission_outcome(server, "owned")
+  end
+
+  test "automatic compaction preserves isolation and cancellation targets its exact request", s do
+    state = :sys.get_state(s.server)
+    File.write!(Path.join(state.cwd, "large.txt"), String.duplicate("detail ", 2000))
+    :sys.replace_state(s.server, &%{&1 | auto_compaction: %{:default => 2000}})
+
+    Fake.push_step(
+      s.fake,
+      {:reply, [],
+       %{
+         content: [],
+         tool_calls: [%{id: "r", name: "read", arguments: %{"path" => "large.txt"}}],
+         finish_reason: "tool_calls"
+       }}
+    )
+
+    gate(s.fake, "compaction")
+    gate(s.fake, "resumed")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:entered, "compaction", compaction}, 2000
+    state = :sys.get_state(s.server)
+
+    assert Enum.any?(state.tasks, fn {_, task} ->
+             task.kind == "compaction" and task.status == "running" and
+               task.checkpoint["isolated_submission"]
+           end)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               s.sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "steer",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "input", "content" => "unrelated", "when_busy" => "steer"}
+               },
+               s.opts
+             )
+
+    send(compaction, :release)
+    assert_receive {:entered, "resumed", resumed}, 2000
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "steer")
+    ref = Process.monitor(resumed)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^resumed, _}
+  end
+
   defp gate(fake, label) do
     owner = self()
 

@@ -224,7 +224,8 @@ defmodule H.Session.Server.Commands.Submit do
         %Context{from: from, cid: cid, request_id: req_id, fingerprint: fp, now: now},
         state
       ) do
-    if conversation_busy_or_queued_compaction?(state, cid) do
+    if conversation_busy_or_queued_compaction?(state, cid) or
+         Enum.any?(state.docs[cid]["inbox"], &(&1["when_busy"] == "isolated")) do
       {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
     else
       {:ok, sub_id, store} = Storage.mint_id(state.store)

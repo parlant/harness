@@ -52,7 +52,9 @@ defmodule H.Session.Server.State do
   end
 
   def session_active?(state) do
-    Enum.any?(state.tasks, fn {_id, t} -> t.status != "terminal" end)
+    Enum.any?(state.tasks, fn {_id, t} ->
+      t.status != "terminal" or H.Session.CodeMode.LiveSubagents.pending?(t)
+    end)
   end
 
   def draining?(state) do
@@ -182,7 +184,7 @@ defmodule H.Session.Server.State do
 
     runtime
     |> Map.put(:title, Map.get(state, :session_meta, %{})[:title])
-    |> Map.put(:active, nonterminal != [])
+    |> Map.put(:active, session_active?(state))
     |> Map.put(:queued_count, queued_count)
     |> Map.put(:branches, summarize_branches(state, nonterminal))
     |> Map.update!(:activity_label, &sanitize_runtime_label/1)

@@ -57,6 +57,10 @@ defmodule H.Session.Server do
   end
 
   @doc false
+  def code_subagent(server, operation),
+    do: GenServer.call(server, {:code_subagent, operation}, 30_000)
+
+  @doc false
   def code_subagent_target(server, operation),
     do: GenServer.call(server, {:code_subagent_target, operation}, 30_000)
 
@@ -244,6 +248,7 @@ defmodule H.Session.Server do
 
             if subagent_effects != [], do: send(self(), {:resume_subagents, subagent_effects})
             state = Effects.apply_effects_list(local_effects, state)
+            state = H.Session.CodeMode.LiveSubagents.schedule(state)
             State.report_catalog_active(state)
             {:ok, Idle.update_idle_timer(state)}
 
@@ -275,6 +280,12 @@ defmodule H.Session.Server do
   def handle_call({:code_mode_authorize, request}, {pid, _tag}, state) do
     {reply, state} = H.Session.CodeMode.Live.authorize(request, pid, state)
     {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:code_subagent, operation}, {pid, _}, state) do
+    {reply, next} = H.Session.CodeMode.LiveSubagents.handle(operation, pid, state)
+    {:reply, reply, Idle.update_idle_timer(next)}
   end
 
   @impl true
@@ -452,6 +463,18 @@ defmodule H.Session.Server do
   @impl true
   def handle_info({:stop_storage_failed, io_err}, state) do
     {:stop, {:shutdown, {:storage_failed, io_err}}, %{state | storage_failed: true}}
+  end
+
+  @impl true
+  def handle_info({:code_subagent_cleaned, incarnation, records}, state) do
+    next = H.Session.CodeMode.LiveSubagents.cleaned(incarnation, records, state)
+    {:noreply, Idle.update_idle_timer(next)}
+  end
+
+  @impl true
+  def handle_info(:code_subagent_cleanup, state) do
+    next = H.Session.CodeMode.LiveSubagents.cleanup(state)
+    {:noreply, Idle.update_idle_timer(next)}
   end
 
   @impl true

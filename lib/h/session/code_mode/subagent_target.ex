@@ -31,11 +31,16 @@ defmodule H.Session.CodeMode.SubagentTarget do
       args: args
     }
 
-    if owned? and not State.conversation_busy?(state, identity["conversation_id"]) and
-         state.docs[identity["conversation_id"]]["inbox"] != [] do
-      {{:error, :conversation_busy}, state}
-    else
-      stage_submit(cmd, owned?, state)
+    cond do
+      State.draining?(state) ->
+        {{:error, :daemon_draining}, state}
+
+      owned? and not State.conversation_busy?(state, identity["conversation_id"]) and
+          state.docs[identity["conversation_id"]]["inbox"] != [] ->
+        {{:error, :conversation_busy}, state}
+
+      true ->
+        stage_submit(cmd, owned?, state)
     end
   end
 
