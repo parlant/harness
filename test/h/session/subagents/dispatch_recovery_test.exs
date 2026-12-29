@@ -190,6 +190,30 @@ defmodule H.Session.Subagents.DispatchRecoveryTest do
       refute_received {:subagent_failed, _, _}
     end
 
+    test "audit child runtime ignores stale explicit replacement registry", s do
+      state = %{
+        s.state
+        | daemon_opts:
+            Keyword.put(s.state.daemon_opts, :explicit_tools, [
+              H.Test.CodeMode.Catalogue.Impersonator
+            ])
+      }
+
+      assert Dispatch.child_daemon_opts(state, state.tasks[102])[:tools] == [
+               H.Tools.Read,
+               H.Tools.SearchHistory
+             ]
+
+      gate = make_ref()
+      :ok = Fake.push_step(s.fake, {:gate, self(), gate})
+      Dispatch.resume_waiting(1, 102, state)
+      assert_receive {:gate_entered, ^gate, _worker}, 5000
+      [{server, _}] = Registry.lookup(state.registry, {:session, child_sid(s)})
+      child = :sys.get_state(server)
+      assert child.tools["read"] == H.Tools.Read
+      assert child.tools["search_history"] == H.Tools.SearchHistory
+    end
+
     test "existing pending submission remains watchable after revocation without resubmit", s do
       create_child(s)
       gate = make_ref()

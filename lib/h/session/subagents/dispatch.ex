@@ -104,8 +104,8 @@ defmodule H.Session.Subagents.Dispatch do
     state
   end
 
-  @spec child_daemon_opts(map()) :: keyword()
-  def child_daemon_opts(state) do
+  @spec child_daemon_opts(map(), map() | nil) :: keyword()
+  def child_daemon_opts(state, task \\ nil) do
     base =
       state
       |> Map.get(:daemon_opts, [])
@@ -124,20 +124,25 @@ defmodule H.Session.Subagents.Dispatch do
 
     {explicit_tools, base} = Keyword.pop(base, :explicit_tools)
 
-    if is_list(explicit_tools) do
-      child_depth = parent_depth(state) + 1
-      max_depth = Map.get(state, :max_subagent_depth, 1)
+    cond do
+      not is_nil(task) and CodeMode.child?(task) ->
+        Keyword.put(base, :tools, [H.Tools.Read, H.Tools.SearchHistory])
 
-      filtered =
-        if child_depth >= max_depth do
-          Enum.reject(explicit_tools, &(&1 == H.Tools.Subagent))
-        else
-          explicit_tools
-        end
+      is_list(explicit_tools) ->
+        child_depth = parent_depth(state) + 1
+        max_depth = Map.get(state, :max_subagent_depth, 1)
 
-      Keyword.put(base, :tools, filtered)
-    else
-      base
+        filtered =
+          if child_depth >= max_depth do
+            Enum.reject(explicit_tools, &(&1 == H.Tools.Subagent))
+          else
+            explicit_tools
+          end
+
+        Keyword.put(base, :tools, filtered)
+
+      true ->
+        base
     end
   end
 
@@ -591,7 +596,9 @@ defmodule H.Session.Subagents.Dispatch do
     child_sid = memos["child_session_id"]
     child_cid = memos["child_conversation_id"] || 1
     child_req_id = memos["child_request_id"]
-    child_opts = child_daemon_opts(state)
+
+    # Audit-child tool implementation identity must survive creation/reopen.
+    child_opts = child_daemon_opts(state, tool_task)
 
     submission = %{
       session_id: child_sid,

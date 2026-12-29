@@ -7,7 +7,7 @@ defmodule H.Session.Subagents.Watches do
 
   @spec watch_and_track(String.t(), String.t(), pos_integer(), map()) :: map()
   def watch_and_track(child_sid, child_req_id, task_id, state) do
-    child_opts = Dispatch.child_daemon_opts(state)
+    child_opts = Dispatch.child_daemon_opts(state, state.tasks[task_id])
     topic = {:submission_runtime, child_sid}
     active? = state.pubsub && Process.whereis(state.pubsub)
     new_watch? = active? && topic not in Registry.keys(state.pubsub, self())
