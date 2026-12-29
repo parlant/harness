@@ -75,17 +75,19 @@ at 32 KiB JSON, 256 content blocks, and 100 history matches. Oversized projectio
 set `truncated: true` and `value: null` and replace content with a notice.
 Truncation means incomplete evidence, not a coherent source snapshot.
 
-The initial live catalogue includes five built-in IDs:
+The live catalogue includes these built-in IDs when their underlying tools are granted:
 
 | ID | Delegated tool |
 | --- | --- |
 | `fs.read`, `fs.write`, `fs.edit` | read, write, edit |
 | `exec.bash` | bash |
 | `history.search` | search_history |
+| `signals.wait` | wait_signal, with an ephemeral live waiter |
+| `agents.wait`, `agents.start`, `agents.await` | submission-scoped subagent adapters |
 
-Coordinator-owned `subagent` and `wait_signal` are not supported by the initial
-live bridge and are excluded from discovery. Their direct controls remain
-available when granted, including in `:only` exposure mode.
+Direct `subagent` and `wait_signal` controls remain available when granted,
+including in `:only` exposure mode. Use them for longer zero-worker parked waits;
+live waits retain the interpreter and its admission slot.
 
 ## Progressive discovery
 
@@ -127,8 +129,9 @@ revision, capped at 16 KiB. Trusted daemon options `code_mode_inline_budget: n`
 token; this is a budgeting approximation, not a provider-tokenizer guarantee.
 `code_mode_exposure: :on` retains direct tools except discoverable history when
 both Code Mode entry points are granted. `:only` defers fully adapted tools but
-retains direct `subagent` and `wait_signal` controls, which are not available through
-the initial live bridge. Exposure never grants authority. Compaction receives read-only inventory.
+retains direct `subagent` and `wait_signal` controls for longer parking and the
+broader direct control API. Exposure never grants authority. Compaction receives
+read-only inventory.
 
 ### Installed extension adapters
 
@@ -190,27 +193,86 @@ not roll back earlier effects.
 
 ### Cancellation and deadlines
 
-The Port owner remains responsive while an ephemeral linked host worker runs
-one call. The coordinator authorizes that worker against the outer invocation's
-incarnation, task and attempt; a forged, replaced, expired or cancelled worker
-cannot start another effect. The outer worker may register only one live delegate.
-No delegate PID or call counter is persisted.
+The Port owner remains responsive with up to **32 concurrent ephemeral callbacks**
+and **256 calls total**. Replies may arrive out of order. The coordinator authorizes
+each callback against the outer invocation's incarnation, task and attempt. Only
+the outer worker can register callbacks; no delegate PID, reference, or call
+counter is persisted. Separate callback lease identities prevent concurrent writes
+from accidentally sharing a reentrant conversation lease.
 
-A runtime deadline or runner exit terminates the active callback. Outer worker
-death propagates to its callback; mutation leases monitor the callback owner.
-Existing execution-environment cleanup handles owned external commands. Cleanup
-cannot undo completed writes or guarantee cancellation of an already-entered,
-uncancellable OS operation. The native deadline is 120 seconds, the hard watchdog
-121 seconds, and the coordinator's outer deadline 125 seconds. Host dispatch is
-currently serialized, even when JavaScript creates multiple promises.
+A runtime deadline, runner exit or uncaught root JavaScript error closes admission
+and terminates outstanding callbacks. Cooperative teardown waits for callback exit;
+outer worker death also propagates through links. A caught host error does not
+cancel sibling calls. Successful root return still drains outstanding calls and
+continuations before final completion—returning early is not a detach operation.
+Already-entered uncancellable OS operations cannot be rolled back.
+
+The native deadline remains **120 seconds**, its hard watchdog **121 seconds**,
+and the coordinator's outer deadline **125 seconds**. Signal timeout is separately
+bounded by the remaining invocation deadline. Guest fuel and promise-job budgets
+are independent and never replenished by a wait or reply. There is no unlimited
+resident-wait mode.
 
 Approval-required inner calls return `approval_required` before an effect and
 must use the direct tool's approval UI. Contended mutations return
 `workspace_busy` without persisting an inner waiter. Current authorization,
 approval policy and execution contract are checked again after cwd/lease binding.
-During daemon drain, no further inner effect is admitted. See the
-[proposed wait/subagent extension](code-mode-waits.md) for the next slice; those
-APIs are not yet available through JavaScript.
+During daemon drain, no further inner effect is admitted.
+
+### Signal waits and child ownership
+
+Signals are **competing consumers, not broadcast**. A live waiter consumes one
+queued or future signal and records consumption against the outer invocation,
+without an inner task/result. Consumption commits before promise delivery.
+Timeout rejects with `signal_timeout`; cancellation removes the waiter.
+**Durable consumption does not guarantee observation by JavaScript**: a crash
+after commit does not requeue the signal. No live waiter resumes after restart.
+
+Subagent lineage, cancellation ownership, and observation are separate:
+
+| Operation | Ownership | Invocation ends |
+| --- | --- | --- |
+| `agents.wait({prompt, ...})` | Owns its newly submitted request, not the child session | Cancel unfinished owned work |
+| `agents.start({prompt, ...})` | Explicit background handoff | Admitted work continues |
+| `agents.await({session_id, request_id})` | Watches an exact existing request only | Remove watch, do not cancel work |
+
+`wait` and `start` may target an existing direct child using `session_id`, or create
+a new child. `await` requires both identifiers; it never guesses the latest
+submission. New-child options retain depth/grant, read-only, cwd, model and
+thinking restrictions. Passing a separate prepared worktree remains the way to
+isolate parallel writers; a lease is coordination, not filesystem confinement.
+
+Minimal durable ownership on the outer task records only child submission IDs
+and cleanup state. It is not an inner call/task/result/checkpoint. Cleanup targets
+the exact request, not whatever happens to be running in a reused child session.
+Recovery may cancel but never recreate a child, resubmit a prompt or resume source.
+Partial effects remain. See the [accepted ownership design](code-mode-waits.md).
+
+```javascript
+// Owned parallel review; failure of the invocation closes unfinished owned work.
+const reviews = await Promise.all(input.prompts.map(prompt =>
+  tools.agents.wait({prompt, read_only: true})
+));
+return reviews.map(r => ({answer: r.value?.answer, truncated: r.truncated}));
+```
+
+```javascript
+// Background handoff followed by observation does not acquire ownership.
+const launched = await tools.agents.start({prompt: input.prompt, read_only: true});
+if (launched.truncated || !launched.value) return {inspect_child: true};
+const id = launched.value;
+return await tools.agents.await({
+  session_id: id.child_session_id, request_id: id.request_id
+});
+```
+
+```javascript
+// A pending wait does not block another host call. An external actor delivers
+// the signal after seeing the trigger file; neither operation is rolled back.
+const ready = tools.signals.wait({topic: "build.ready", timeout_ms: 10000});
+await tools.fs.write({path: "trigger-build", content: "ready"});
+return (await ready).value;
+```
 
 ## Validation and release limitations
 
