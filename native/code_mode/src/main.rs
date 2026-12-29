@@ -1,8 +1,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 const GUEST: &[u8] = include_bytes!(env!("HI_CODE_MODE_GUEST"));
@@ -17,7 +18,6 @@ struct Request {
     version: u8,
     source: String,
     input: Value,
-    results: Vec<Value>,
     capabilities: Vec<String>,
 }
 
@@ -32,6 +32,7 @@ enum Failure {
     OutputLimit,
     InvalidResult,
     Timeout,
+    Protocol,
 }
 
 impl Failure {
@@ -46,6 +47,7 @@ impl Failure {
             Self::OutputLimit => "output_limit",
             Self::InvalidResult => "invalid_result",
             Self::Timeout => "timeout",
+            Self::Protocol => "protocol_error",
         }
     }
 
@@ -59,7 +61,7 @@ fn validate(bytes: &[u8]) -> Result<Request, Failure> {
         return Err(Failure::InputLimit);
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| Failure::InvalidRequest)?;
-    if request.version != 1 || request.capabilities.len() > 10_000 || request.results.len() > 128 {
+    if request.version != 2 || request.capabilities.len() > 10_000 {
         return Err(Failure::InvalidRequest);
     }
     if request.source.len() > SOURCE_LIMIT {
@@ -88,8 +90,12 @@ fn engine() -> Result<Engine, Failure> {
     Engine::new(&config).map_err(|_| Failure::Runtime)
 }
 
-fn run(bytes: &[u8]) -> Result<Value, Failure> {
-    validate(bytes)?;
+fn run(
+    bytes: &[u8],
+    replies: &mpsc::Receiver<Result<Vec<u8>, Failure>>,
+    events: &mpsc::SyncSender<Event>,
+) -> Result<Value, Failure> {
+    let request = validate(bytes)?;
     let engine = engine()?;
     // Compile only the embedded, source-built interpreter. No AOT deserialization,
     // user modules, filesystem cache, or model-supplied QuickJS bytecode.
@@ -145,38 +151,148 @@ fn run(bytes: &[u8]) -> Result<Value, Failure> {
     let run = instance
         .get_typed_func::<u32, i32>(&mut store, "run")
         .map_err(|_| Failure::Runtime)?;
-    match run
-        .call(&mut store, bytes.len() as u32)
-        .map_err(|_| Failure::GuestLimit)?
-    {
-        0 => (),
-        1 => return Err(Failure::InvalidRequest),
-        4 => return Err(Failure::PendingPromise),
-        5 => return Err(Failure::OutputLimit),
-        _ => return Err(Failure::GuestLimit),
-    }
+    guest_status(
+        run.call(&mut store, bytes.len() as u32)
+            .map_err(|_| Failure::GuestLimit)?,
+    )?;
+    let step = instance
+        .get_typed_func::<(), i32>(&mut store, "step")
+        .map_err(|_| Failure::Runtime)?;
+    let reply = instance
+        .get_typed_func::<u32, i32>(&mut store, "reply")
+        .map_err(|_| Failure::Runtime)?;
     let output_ptr = instance
         .get_typed_func::<(), u32>(&mut store, "output_ptr")
         .map_err(|_| Failure::Runtime)?;
     let output_len = instance
         .get_typed_func::<(), u32>(&mut store, "output_len")
         .map_err(|_| Failure::Runtime)?;
-    let offset = output_ptr
-        .call(&mut store, ())
-        .map_err(|_| Failure::GuestLimit)? as usize;
-    let length = output_len
-        .call(&mut store, ())
-        .map_err(|_| Failure::GuestLimit)? as usize;
-    if length > OUTPUT_LIMIT {
-        return Err(Failure::OutputLimit);
+    let mut pending = HashSet::new();
+    let mut total = 0;
+    loop {
+        let status = step.call(&mut store, ()).map_err(|_| Failure::GuestLimit)?;
+        if status == 7 {
+            if pending.is_empty() {
+                return Err(Failure::PendingPromise);
+            }
+            let bytes = replies.recv().map_err(|_| Failure::Protocol)??;
+            let id = validate_reply(&bytes)?;
+            if !pending.remove(&id) {
+                return Err(Failure::Protocol);
+            }
+            memory
+                .write(&mut store, offset as usize, &bytes)
+                .map_err(|_| Failure::Runtime)?;
+            guest_status(
+                reply
+                    .call(&mut store, bytes.len() as u32)
+                    .map_err(|_| Failure::GuestLimit)?,
+            )?;
+            continue;
+        }
+        if status != 6 {
+            guest_status(status)?;
+        }
+        let out_offset = output_ptr
+            .call(&mut store, ())
+            .map_err(|_| Failure::GuestLimit)? as usize;
+        let length = output_len
+            .call(&mut store, ())
+            .map_err(|_| Failure::GuestLimit)? as usize;
+        if length > OUTPUT_LIMIT {
+            return Err(Failure::OutputLimit);
+        }
+        let mut output = vec![0; length];
+        memory
+            .read(&store, out_offset, &mut output)
+            .map_err(|_| Failure::Runtime)?;
+        if status == 6 {
+            let call: Call = serde_json::from_slice(&output).map_err(|_| Failure::InvalidResult)?;
+            total += 1;
+            if total > 256
+                || call.call != total
+                || pending.len() >= 32
+                || !call.arguments.is_object()
+                || (call.function != "$discover" && !request.capabilities.contains(&call.function))
+                || !pending.insert(call.call)
+            {
+                return Err(Failure::Protocol);
+            }
+            events
+                .send(Event::Call(output))
+                .map_err(|_| Failure::Protocol)?;
+        } else {
+            if !pending.is_empty() {
+                return Err(Failure::Protocol);
+            }
+            let response = serde_json::from_slice(&output).map_err(|_| Failure::InvalidResult)?;
+            validate_response(&response)?;
+            return Ok(response);
+        }
     }
-    let mut output = vec![0; length];
-    memory
-        .read(&store, offset, &mut output)
-        .map_err(|_| Failure::Runtime)?;
-    let response: Value = serde_json::from_slice(&output).map_err(|_| Failure::InvalidResult)?;
-    validate_response(&response)?;
-    Ok(response)
+}
+
+fn guest_status(status: i32) -> Result<(), Failure> {
+    match status {
+        0 => Ok(()),
+        1 => Err(Failure::InvalidRequest),
+        3 => Err(Failure::Runtime),
+        4 => Err(Failure::PendingPromise),
+        5 => Err(Failure::OutputLimit),
+        _ => Err(Failure::GuestLimit),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    call: u32,
+    function: String,
+    arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuccessReply {
+    call: u32,
+    ok: bool,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorReply {
+    call: u32,
+    ok: bool,
+    error: HostError,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostError {
+    code: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reply {
+    Success(SuccessReply),
+    Error(ErrorReply),
+}
+
+fn validate_reply(bytes: &[u8]) -> Result<u32, Failure> {
+    match serde_json::from_slice(bytes).map_err(|_| Failure::Protocol)? {
+        Reply::Success(reply) if reply.ok => {
+            let _ = reply.value;
+            Ok(reply.call)
+        }
+        Reply::Error(reply) if !reply.ok => {
+            let _ = (reply.error.code, reply.error.message);
+            Ok(reply.call)
+        }
+        _ => Err(Failure::Protocol),
+    }
 }
 
 fn validate_response(value: &Value) -> Result<(), Failure> {
@@ -221,53 +337,77 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+enum Event {
+    Call(Vec<u8>),
+    Final(Result<Value, Failure>),
+}
+
+fn write_frame(bytes: &[u8]) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(bytes)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()
+}
+
 fn main() {
-    // Hard fallback also covers blocked stdin/stdout, compilation, and native
-    // runtime failure to cooperate. Parent must still reap and bound concurrency.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    // Covers blocked stdout/compiler/native runtime. Parent owns 125s cleanup.
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(9));
+        std::thread::sleep(Duration::from_secs(121));
         std::process::exit(124);
     });
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let (sender, frames) = mpsc::sync_channel(32);
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut reader = stdin.lock();
-        let frame = read_frame(&mut reader);
-        let valid_frame = frame.is_ok();
-        let _ = sender.send(frame);
-        if valid_frame {
-            // Port leaves stdin open. EOF is cancellation, not request framing.
-            // Any second frame is also a protocol violation; never execute it.
-            let mut byte = [0];
-            let _ = reader.read(&mut byte);
-            std::process::exit(0);
+        loop {
+            // EOF at any point is cancellation. Never restart/replay an effect.
+            match reader.fill_buf() {
+                Ok([]) | Err(_) => std::process::exit(0),
+                Ok(_) => (),
+            }
+            let frame = read_frame(&mut reader);
+            let invalid = frame.is_err();
+            if sender.try_send(frame).is_err() || invalid {
+                break;
+            }
         }
     });
-    let (done, result) = mpsc::sync_channel(1);
+    let (events, receiver) = mpsc::sync_channel(32);
     std::thread::spawn(move || {
-        let outcome = receiver
+        let outcome = frames
             .recv()
             .map_err(|_| Failure::InvalidRequest)
             .and_then(|frame| frame)
-            .and_then(|frame| run(&frame));
-        let _ = done.send(outcome);
+            .and_then(|frame| run(&frame, &frames, &events));
+        let _ = events.send(Event::Final(outcome));
     });
-    let response = result
-        .recv_timeout(Duration::from_secs(8))
-        .unwrap_or(Err(Failure::Timeout))
-        .unwrap_or_else(Failure::response);
-    let bytes = serde_json::to_vec(&response).unwrap_or_else(|_| b"{\"ok\":false,\"error\":{\"code\":\"invalid_result\",\"message\":\"serialization failed\"}}".to_vec());
+    // Only this thread can emit frames. A worker cannot emit a call after the
+    // deadline or after final output, even while guest execution is unwinding.
+    let outcome = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let event = receiver.recv_timeout(remaining);
+        if Instant::now() >= deadline {
+            break Err(Failure::Timeout);
+        }
+        match event {
+            Ok(Event::Call(bytes)) => {
+                if write_frame(&bytes).is_err() {
+                    std::process::exit(0);
+                }
+            }
+            Ok(Event::Final(outcome)) => break outcome,
+            Err(_) => break Err(Failure::Timeout),
+        }
+    };
+    let response = outcome.unwrap_or_else(Failure::response);
+    let bytes = serde_json::to_vec(&response).expect("JSON response");
     let bytes = if bytes.len() > OUTPUT_LIMIT {
         serde_json::to_vec(&Failure::OutputLimit.response()).expect("fixed error JSON")
     } else {
         bytes
     };
-    let mut stdout = io::stdout().lock();
-    let _ = stdout
-        .write_all(&bytes)
-        .and_then(|()| stdout.write_all(b"\n"))
-        .and_then(|()| stdout.flush());
-    // Do not wait for blocked reader, compiler, or guest threads.
+    let _ = write_frame(&bytes);
     std::process::exit(0);
 }
 
@@ -287,37 +427,33 @@ mod tests {
     fn embedded_guest_executes_and_enforces_fuel() {
         let frame = |source: &str| {
             serde_json::to_vec(&json!({
-                "version": 1, "source": source, "input": [2,3],
-                "results": [], "capabilities": []
+                "version": 2, "source": source, "input": [2,3], "capabilities": []
             }))
             .unwrap()
         };
+        let (_sender, replies) = mpsc::sync_channel(1);
+        let (events, _receiver) = mpsc::sync_channel(32);
         assert_eq!(
-            run(&frame("return input.map(x=>x*2); ")).unwrap(),
+            run(&frame("return input.map(x=>x*2);"), &replies, &events).unwrap(),
             json!({"ok":true,"value":[4,6]})
         );
         assert!(matches!(
-            run(&frame("while(true){}")),
+            run(&frame("while(true){}"), &replies, &events),
             Err(Failure::GuestLimit)
         ));
         assert_eq!(
-            run(&frame("return undefined;")).unwrap()["error"]["code"],
+            run(&frame("return undefined;"), &replies, &events).unwrap()["error"]["code"],
             "invalid_result"
         );
     }
 
     #[test]
-    fn large_catalogue_is_bounded_and_extension_ids_build_descriptors() {
-        let mut request = json!({
-            "version": 1,
-            "source": "return h.plan([h.call('editor.buffer_summary', {path: 'a', expected_revision: 'r1'})]);",
-            "input": null, "results": [],
-            "capabilities": ["editor.buffer_summary"]
-        });
-        assert_eq!(
-            run(&serde_json::to_vec(&request).unwrap()).unwrap()["value"]["operations"][0]["function"],
-            "editor.buffer_summary"
-        );
+    fn request_validation() {
+        let mut request =
+            json!({"version":2,"source":"return input;","input":null,"capabilities":[]});
+        assert!(validate(&serde_json::to_vec(&request).unwrap()).is_ok());
+        assert!(validate(b"{}").is_err());
+        assert!(validate(b"{\"version\":2,\"version\":2}").is_err());
         request["capabilities"] = json!(
             (0..10_000)
                 .map(|i| format!("fixture.tool_{i}"))
@@ -328,23 +464,34 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("extra.tool"));
-        assert!(matches!(
-            validate(&serde_json::to_vec(&request).unwrap()),
-            Err(Failure::InvalidRequest)
-        ));
-    }
-
-    #[test]
-    fn request_validation() {
-        let request = json!({"version":1,"source":"return input;","input":null,"results":[],"capabilities":[]});
-        assert!(validate(&serde_json::to_vec(&request).unwrap()).is_ok());
-        assert!(validate(b"{}").is_err());
-        assert!(validate(b"{\"version\":1,\"version\":1}").is_err());
-        let mut request = request;
+        assert!(validate(&serde_json::to_vec(&request).unwrap()).is_err());
+        request["capabilities"] = json!([]);
         request["source"] = Value::String("x".repeat(SOURCE_LIMIT + 1));
         assert!(matches!(
             validate(&serde_json::to_vec(&request).unwrap()),
             Err(Failure::SourceLimit)
         ));
+    }
+
+    #[test]
+    fn strict_reply_validation() {
+        assert_eq!(
+            validate_reply(br#"{"call":1,"ok":true,"value":null}"#).unwrap(),
+            1
+        );
+        assert_eq!(
+            validate_reply(br#"{"call":2,"ok":false,"error":{"code":"denied","message":"no"}}"#)
+                .unwrap(),
+            2
+        );
+        for bad in [
+            r#"{"call":1,"call":1,"ok":true,"value":0}"#,
+            r#"{"call":1,"ok":false,"value":0}"#,
+            r#"{"call":1,"ok":true}"#,
+            r#"{"call":1,"ok":true,"value":0,"extra":0}"#,
+            r#"{"call":1,"ok":false,"error":{"code":"x"}}"#,
+        ] {
+            assert!(validate_reply(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

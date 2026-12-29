@@ -14,24 +14,34 @@ LIMIT = 1048576
 
 def start():
     return subprocess.Popen([BINARY], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env={"CODE_MODE_TEST_SECRET": "not-visible"},
+                            stderr=subprocess.PIPE, bufsize=0, env={"CODE_MODE_TEST_SECRET": "not-visible"},
                             close_fds=True)
 
 
-def request(source, input=None, results=None, capabilities=None):
-    return dict(version=1, source=source, input=input, results=results or [], capabilities=capabilities or [])
+def request(source, input=None, capabilities=None):
+    return dict(version=2, source=source, input=input, capabilities=capabilities or [])
 
 
-def exchange(frame):
+def exchange(frame, host=None):
     with start() as p:
         try:
             p.stdin.write(frame + b"\n")
             p.stdin.flush()  # Deliberately leave input OPEN, as an Elixir Port does.
-            if not select.select([p.stdout], [], [], 11)[0]:
-                raise AssertionError("runner failed to produce a bounded response")
-            line = p.stdout.readline(LIMIT + 1)
-            assert line.endswith(b"\n"), line
-            assert len(line) <= LIMIT, len(line)
+            while True:
+                if not select.select([p.stdout], [], [], 125)[0]:
+                    raise AssertionError("runner failed to produce a bounded response")
+                line = p.stdout.readline(LIMIT + 1)
+                assert line.endswith(b"\n"), line
+                assert len(line) <= LIMIT, len(line)
+                event = json.loads(line)
+                if "call" not in event:
+                    break
+                assert set(event) == {"call", "function", "arguments"}, event
+                assert isinstance(event["arguments"], dict), event
+                assert host is not None, event
+                reply = host(event)
+                p.stdin.write(json.dumps(reply).encode() + b"\n")
+                p.stdin.flush()
             assert p.wait(timeout=2) == 0
             assert p.stdout.read() == b""
             assert p.stderr.read() == b""
@@ -42,8 +52,12 @@ def exchange(frame):
                 p.wait()
 
 
-def execute(source, **kwargs):
-    return exchange(json.dumps(request(source, **kwargs), ensure_ascii=False).encode())
+def execute(source, host=None, **kwargs):
+    return exchange(json.dumps(request(source, **kwargs), ensure_ascii=False).encode(), host)
+
+def success(call, value):
+    return {"call": call["call"], "ok": True, "value": value}
+
 
 
 class RunnerTests(unittest.TestCase):
@@ -54,31 +68,196 @@ class RunnerTests(unittest.TestCase):
         if code:
             self.assertEqual(result["error"]["code"], code)
 
-    def test_pure_async_transform_and_reducer(self):
+    def test_pure_async_transform(self):
         self.assertEqual(execute("return (await Promise.resolve(input)).map(x => x * 2);", input=[2, 3]),
                          {"ok": True, "value": [4, 6]})
-        self.assertEqual(execute("return results.map(x=>x.value).join(',');", results=[{"value":"a"},{"value":"b"}]),
-                         {"ok": True, "value": "a,b"})
         self.assertEqual(execute("return input;", input={"emoji": "☃️", "escaped": "\u0000\n"})["value"],
                          {"emoji": "☃️", "escaped": "\u0000\n"})
 
-    def test_descriptors_never_effects(self):
-        value = execute("return h.plan([await h.fs.read({path: '/never-read'}, 'a'), h.call('exec.bash', {command:'not executed'})], {on_error:'continue', reduce:'return results;'});",
-                        capabilities=["fs.read", "exec.bash"])
-        self.assertEqual(value, {"ok": True, "value": {
-            "type": "h.code.plan", "version": 1, "operations": [
-                {"function":"fs.read", "arguments":{"path":"/never-read"}, "label":"a"},
-                {"function":"exec.bash", "arguments":{"command":"not executed"}}],
-            "on_error":"continue", "reduce":"return results;"}})
-        names = ["fs.read", "fs.write", "fs.edit", "exec.bash", "history.search", "agents.wait", "signals.wait"]
+    def test_live_branch_discovery_and_catch(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            if call["function"] == "$discover":
+                return success(call, ["fs.read"])
+            if call["function"] == "fs.read":
+                return success(call, {"branch": "yes", "contents": "host data"})
+            return {"call": call["call"], "ok": False,
+                    "error": {"code": "denied", "message": "fake denial"}}
+        result = execute("""
+          const ids = await api({query: 'read'});
+          const read = await tools.fs.read({path: input});
+          if (read.branch !== 'yes') return 'wrong';
+          try { await tools.call('editor.action', {text: read.contents}); }
+          catch (e) { return {ids, code:e.code, message:e.message, isError:e instanceof Error}; }
+        """, input="fake", capabilities=["fs.read", "editor.action"], host=host)
+        self.assertEqual(result["value"], {"ids":["fs.read"], "code":"denied",
+                                        "message":"fake denial", "isError":True})
+        self.assertEqual([x["function"] for x in calls], ["$discover", "fs.read", "editor.action"])
+        self.assertEqual(calls[-1]["arguments"], {"text":"host data"})
+
+    def test_pending_calls_drain_including_continuations(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            return success(call, call["call"])
+        result = execute("""
+          tools.fs.read({n:1}).then(n => tools.fs.read({n:n+1}));
+          return 'early';
+        """, capabilities=["fs.read"], host=host)
+        self.assertEqual(result, {"ok":True, "value":"early"})
+        self.assertEqual([c["arguments"]["n"] for c in calls], [1,2])
+        calls.clear()
+        self.assert_error(execute("tools.fs.read({}); throw Error('fail');",
+                                capabilities=["fs.read"], host=host), "javascript_error")
+        self.assertEqual(len(calls), 1)
+        def fail(call):
+            return {"call":call["call"], "ok":False, "error":{"code":"oops", "message":"no"}}
+        self.assert_error(execute("tools.fs.read({}); return 1;", capabilities=["fs.read"], host=fail),
+                          "javascript_error")
+
+    def test_snapshot_and_final_serialization_cannot_dispatch(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            return success(call, call["arguments"])
+        result = execute("""
+          const args = {text:'before'};
+          const work = tools.fs.read(args);
+          args.text = 'after';
+          const value = await work;
+          return new Proxy(value, {ownKeys(target) {
+            tools.fs.read({text:'must not emit'}).catch(() => {});
+            return Reflect.ownKeys(target);
+          }});
+        """, capabilities=["fs.read"], host=host)
+        self.assertEqual(result, {"ok":True, "value":{"text":"before"}})
+        self.assertEqual(len(calls), 1)
+
+    def test_promise_all_rejection_drains_queued_effects(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            if call["call"] == 1:
+                return {"call":1, "ok":False, "error":{"code":"denied", "message":"no"}}
+            return success(call, call["call"])
+        for catch in [False, True]:
+            calls.clear()
+            source = """
+              const work = Promise.all(Array.from({length:64}, (_,n) => tools.fs.read({n})));
+            """ + ("try { await work; } catch(e) { return e.code; }" if catch else "return await work;")
+            result = execute(source, capabilities=["fs.read"], host=host)
+            if catch:
+                self.assertEqual(result, {"ok":True, "value":"denied"})
+            else:
+                self.assert_error(result, "javascript_error")
+            self.assertEqual([c["call"] for c in calls], list(range(1,65)))
+
+    def test_bridge_handles_and_intrinsics_are_private(self):
+        source = """
+          globalThis.bridge = {next(){throw 'bad'}, reply(){throw 'bad'}};
+          globalThis.pending = {}; globalThis.outcome = {value:'fake'};
+          globalThis.run = globalThis.step = globalThis.reply = () => 'fake';
+          globalThis.Promise = function(){throw 'bad'};
+          JSON.stringify = JSON.parse = () => {throw 'bad'};
+          Object.keys = Object.getOwnPropertyDescriptors = () => {throw 'bad'};
+          Array.prototype.push = Array.prototype.shift = () => {throw 'bad'};
+          Set.prototype.has = Set.prototype.add = Set.prototype.delete = () => {throw 'bad'};
+          try { tools.fs.read = () => 'fake'; } catch (_) {}
+          const a = await tools.fs.read({n:1});
+          try { await tools.call('fs.read', {n:2}); }
+          catch(e) { return {a, code:e.code, message:e.message}; }
+        """
+        def host(call):
+            if call["call"] == 1: return success(call, "real")
+            return {"call":call["call"], "ok":False, "error":{"code":"real_error", "message":"real message"}}
+        self.assertEqual(execute(source, capabilities=["fs.read"], host=host),
+                         {"ok":True, "value":{"a":"real", "code":"real_error", "message":"real message"}})
+
+    def test_queue_concurrency_out_of_order_and_total_limit(self):
+        with start() as p:
+            try:
+                source = """
+                  const values = await Promise.all(Array.from({length:256}, (_,n) => tools.fs.read({n})));
+                  try { await tools.fs.read({}); } catch (e) { return {values, code:e.code}; }
+                """
+                p.stdin.write(json.dumps(request(source, capabilities=["fs.read"])).encode() + b"\n")
+                pending, count = [], 0
+                for batch in range(8):
+                    for _ in range(32):
+                        self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+                        call = json.loads(p.stdout.readline())
+                        self.assertEqual(set(call), {"call", "function", "arguments"})
+                        pending.append(call)
+                        count += 1
+                    # No 33rd call until a host reply releases a slot.
+                    self.assertFalse(select.select([p.stdout], [], [], .05)[0])
+                    for call in reversed(pending):
+                        p.stdin.write(json.dumps(success(call, call["arguments"]["n"])).encode() + b"\n")
+                    pending.clear()
+                final = json.loads(p.stdout.readline())
+                self.assertEqual(final, {"ok":True, "value":{"values":list(range(256)), "code":"call_limit"}})
+                self.assertEqual(count, 256)
+                self.assertEqual(p.wait(timeout=3), 0)
+                self.assertEqual(p.stdout.read(), b"")
+            finally:
+                if p.poll() is None: p.kill(); p.wait()
+
+    def test_capabilities_arguments_and_namespace_collisions(self):
+        self.assertEqual(execute("try { await tools.call('fs.read', {}); } catch(e) { return e.code; }")["value"],
+                         "capability_denied")
+        for args in ["null", "[]", "undefined", "{x:undefined}"]:
+            self.assertEqual(execute(f"try {{ await tools.call('fs.read', {args}); }} catch(e) {{ return e.code; }}",
+                                    capabilities=["fs.read"])["value"], "invalid_arguments")
+        names = ["fs.read", "fs.write", "fs.edit", "exec.bash", "history.search", "agents.wait", "signals.wait",
+                 "custom.name", "custom.name.child", "custom.length", "__proto__.constructor", "call.child"]
         for name in names:
-            with self.subTest(name=name):
-                self.assertEqual(execute(f"return h.{name}({{}});", capabilities=names)["value"],
-                                 {"function": name, "arguments": {}})
-        self.assert_error(execute("return h.fs.read({path:'x'});"), "javascript_error")
-        plan_source = "return h.plan(Array.from({length: input}, () => h.fs.read({path: 'x'})));"
-        self.assertEqual(len(execute(plan_source, input=64, capabilities=["fs.read"])["value"]["operations"]), 64)
-        self.assert_error(execute(plan_source, input=65, capabilities=["fs.read"]), "javascript_error")
+            source = f"return await tools.{name}({{}});" if not name.startswith("call.") else f"return await tools.call('{name}', {{}});"
+            self.assertEqual(execute(source, capabilities=names, host=lambda c: success(c, c["function"]))["value"], name)
+        self.assertEqual(execute("return [typeof h, typeof results, typeof tools.plan];")["value"],
+                         ["undefined", "undefined", "undefined"])
+
+    def test_malformed_unknown_and_duplicate_replies(self):
+        for reply in [
+            {"call":99,"ok":True,"value":1},
+            {"call":1,"ok":True},
+            {"call":1,"ok":False,"error":{"code":"x"}},
+            {"call":1,"ok":True,"value":1,"extra":0},
+        ]:
+            self.assert_error(execute("return await tools.fs.read({});", capabilities=["fs.read"],
+                                      host=lambda c: reply), "protocol_error")
+        self.assert_error(execute("await tools.fs.read({}); return await tools.fs.read({});",
+                                 capabilities=["fs.read"], host=lambda c: {"call":1,"ok":True,"value":1}),
+                          "protocol_error")
+
+    def test_delayed_host_reply_exceeds_old_deadline(self):
+        def host(call):
+            time.sleep(9)
+            return success(call, "delayed")
+        self.assertEqual(execute("return await tools.fs.read({});", capabilities=["fs.read"], host=host),
+                         {"ok":True, "value":"delayed"})
+
+    def test_pending_host_disconnect(self):
+        with start() as p:
+            p.stdin.write(json.dumps(request("await tools.fs.read({}); await tools.fs.write({});",
+                                            capabilities=["fs.read", "fs.write"])).encode() + b"\n")
+            self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+            self.assertEqual(json.loads(p.stdout.readline())["function"], "fs.read")
+            p.stdin.close()
+            self.assertEqual(p.wait(timeout=2), 0)
+            self.assertEqual(p.stdout.read(), b"")
+
+    @unittest.skipUnless(os.environ.get("CODE_MODE_SLOW_TESTS"), "120s host deadline")
+    def test_pending_host_deadline_no_late_calls(self):
+        with start() as p:
+            p.stdin.write(json.dumps(request("await tools.fs.read({}); await tools.fs.write({});",
+                                            capabilities=["fs.read", "fs.write"])).encode() + b"\n")
+            self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+            self.assertEqual(json.loads(p.stdout.readline())["function"], "fs.read")
+            self.assertTrue(select.select([p.stdout], [], [], 123)[0])
+            self.assert_error(json.loads(p.stdout.readline()), "timeout")
+            self.assertEqual(p.wait(timeout=2), 0)
+            self.assertEqual(p.stdout.read(), b"")
 
     def test_syntax_and_rejection(self):
         self.assert_error(execute("return (;"), "syntax_error")
@@ -117,6 +296,7 @@ class RunnerTests(unittest.TestCase):
         self.assert_error(execute("JSON.stringify=()=> 'null'; Number.isFinite=()=>true; return NaN;"), "invalid_result")
         self.assert_error(execute("Object.prototype.toJSON=()=>0; return {x:undefined};"), "invalid_result")
         self.assertEqual(execute("JSON.stringify=()=> 'null'; return {x:1};")["value"], {"x":1})
+        self.assertEqual(execute("Object.prototype.failure='corrupt'; return 1;")["value"], 1)
 
     def test_output_limits(self):
         self.assert_error(execute("return 'x'.repeat(1048576);"))
@@ -132,12 +312,22 @@ class RunnerTests(unittest.TestCase):
         for frame in [b"{}", b"not json", b"[]", b"\xff", b"{} {}", b'{"version":1,"version":1}']:
             with self.subTest(frame=frame):
                 self.assert_error(exchange(frame), "invalid_request")
+        for field in ["version", "source", "input", "capabilities"]:
+            r = request("return 1;")
+            del r[field]
+            self.assert_error(exchange(json.dumps(r).encode()), "invalid_request")
+        r = request("return 1;")
+        r["version"] = 1
+        self.assert_error(exchange(json.dumps(r).encode()), "invalid_request")
+        r = request("return 1;")
+        r["results"] = []
+        self.assert_error(exchange(json.dumps(r).encode()), "invalid_request")
         r = request("return 1;")
         r["extra"] = 1
         self.assert_error(exchange(json.dumps(r).encode()), "invalid_request")
         self.assert_error(execute(" " * 32769), "source_limit")
         self.assert_error(execute("return 1;", input="x" * LIMIT), "input_limit")
-        self.assert_error(exchange(b'{"version":1,"source":"return 1;","input":' + b'['*200 + b'0' + b']'*200 + b',"results":[],"capabilities":[]}'), "invalid_request")
+        self.assert_error(exchange(b'{"version":1,"source":"return 1;","input":' + b'['*200 + b'0' + b']'*200 + b',"capabilities":[]}'), "invalid_request")
 
     def test_disconnect_cancels(self):
         with start() as p:
@@ -148,19 +338,21 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(p.wait(timeout=2), 0)
             self.assertLess(time.monotonic() - t, 2)
 
+    @unittest.skipUnless(os.environ.get("CODE_MODE_SLOW_TESTS"), "121s watchdog")
     def test_watchdog_blocked_output(self):
         with start() as p:
             p.stdin.write(json.dumps(request("return 'x'.repeat(900000);")).encode() + b"\n")
             p.stdin.flush()
             # Intentionally do not drain stdout. The independent watchdog must
             # stop even the main thread blocked writing the single response.
-            self.assertEqual(p.wait(timeout=11), 124)
+            self.assertEqual(p.wait(timeout=124), 124)
 
+    @unittest.skipUnless(os.environ.get("CODE_MODE_SLOW_TESTS"), "120s deadline")
     def test_watchdog_incomplete_frame(self):
         with start() as p:
             p.stdin.write(b'{"version":')
             p.stdin.flush()
-            self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+            self.assertTrue(select.select([p.stdout], [], [], 123)[0])
             self.assert_error(json.loads(p.stdout.readline()), "timeout")
             self.assertEqual(p.wait(timeout=2), 0)
 

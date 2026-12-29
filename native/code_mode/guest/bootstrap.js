@@ -13,7 +13,11 @@
   const freeze = Object.freeze;
   const create = Object.create;
   const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-  const includes = Function.prototype.call.bind(Array.prototype.includes);
+  const PromiseCtor = Promise;
+  const ErrorCtor = Error;
+  const split = Function.prototype.call.bind(String.prototype.split);
+  const push = Function.prototype.call.bind(Array.prototype.push);
+  const shift = Function.prototype.call.bind(Array.prototype.shift);
   const SetCtor = Set;
   const setHas = Function.prototype.call.bind(Set.prototype.has);
   const setAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -68,49 +72,98 @@
     return visit(value, 0);
   }
   const fail = code => '{"ok":false,"error":{"code":"' + code + '","message":"Code Mode ' + code + '"}}';
-  return async function (request) {
-    const call = (name, args, label) => {
-      if (typeof name !== "string" || !includes(request.capabilities, name))
-        throw new TypeError("capability not declared");
-      // Validate now as well as at the final output boundary; no effects occur.
-      encode(args);
-      const op = create(null);
-      op.function = name;
-      op.arguments = args;
-      if (label !== undefined) {
-        if (typeof label !== "string") throw new TypeError("label must be a string");
-        op.label = label;
-      }
-      return op;
-    };
-    const h = create(null);
-    h.call = call;
-    h.plan = (operations, options = {}) => {
-      if (!isArray(operations) || operations.length > 64) throw new TypeError("invalid operations");
-      const plan = create(null);
-      plan.type = "h.code.plan";
-      plan.version = 1;
-      plan.operations = operations;
-      plan.on_error = options.on_error || "stop";
-      if (options.reduce !== undefined) plan.reduce = options.reduce;
-      return plan;
-    };
-    for (const [group, methods] of [
-      ["fs", ["read", "write", "edit"]], ["exec", ["bash"]],
-      ["history", ["search"]], ["agents", ["wait"]], ["signals", ["wait"]]
-    ]) {
-      const api = create(null);
-      for (const method of methods) api[method] = (args, label) => call(group + "." + method, args, label);
-      h[group] = freeze(api);
+  return function (request) {
+    const allowed = new SetCtor(request.capabilities);
+    const queue = [];
+    const pending = create(null);
+    let total = 0, active = 0, outstanding = 0, closed = false;
+    let outcome;
+    function error(code, message) {
+      const e = new ErrorCtor(message);
+      e.code = code;
+      return e;
     }
-    freeze(h);
+    function call(name, args) {
+      return new PromiseCtor((resolve, reject) => {
+        if (closed) return reject(error("bridge_closed", "Bridge is closed"));
+        if (typeof name !== "string" || (name !== "$discover" && !setHas(allowed, name)))
+          return reject(error("capability_denied", "Capability not declared"));
+        if (total >= 256) return reject(error("call_limit", "Call limit exceeded"));
+        let encoded;
+        try {
+          if (args === null || typeof args !== "object" || isArray(args)) throw null;
+          encoded = encode(args);
+        } catch (_) { return reject(error("invalid_arguments", "Arguments must be a JSON object")); }
+        // Snapshot arguments at invocation, not when a queued call is dispatched.
+        const id = ++total;
+        pending[id] = {resolve, reject};
+        outstanding++;
+        push(queue, '{"call":' + id + ',"function":' + stringify(name) + ',"arguments":' + encoded + '}');
+      });
+    }
+    const tools = create(null);
+    tools.call = call;
+    // Namespace nodes are callable too, so both a.b and a.b.c can be IDs.
+    // Reserved root `call` is always the escape hatch for conflicting IDs.
+    for (let i = 0; i < request.capabilities.length; i++) {
+      const id = request.capabilities[i];
+      const parts = split(id, ".");
+      if (parts[0] === "call") continue;
+      let node = tools, prefix = "";
+      for (let j = 0; j < parts.length; j++) {
+        const part = parts[j];
+        prefix += (j ? "." : "") + part;
+        if (!hasOwn(node, part)) {
+          const name = prefix;
+          const fn = args => call(name, args);
+          Object.setPrototypeOf(fn, null);
+          delete fn.name;
+          delete fn.length;
+          node[part] = fn;
+        }
+        node = node[part];
+      }
+    }
+    // Freeze only our namespace properties; generic call remains available for
+    // unusual IDs that cannot be represented using property access.
+    function seal(node) {
+      const names = keys(node);
+      for (let i = 0; i < names.length; i++) seal(node[names[i]]);
+      freeze(node);
+    }
+    seal(tools);
+    const api = query => call("$discover", query);
     let fn;
-    try { fn = new AsyncFunction("input", "h", "results", '"use strict";\n' + request.source); }
-    catch (_) { return fail("syntax_error"); }
-    let value;
-    try { value = await fn(request.input, h, request.results); }
-    catch (_) { return fail("javascript_error"); }
-    try { return '{"ok":true,"value":' + encode(value) + '}'; }
-    catch (_) { return fail("invalid_result"); }
+    try { fn = new AsyncFunction("input", "tools", "api", '"use strict";\n' + request.source); }
+    catch (_) { outcome = {failure: "syntax_error"}; }
+    if (fn) {
+      // Captured async wrapper awaits genuine promises, including host replies.
+      (async () => {
+        try { outcome = {failure: null, value: await fn(request.input, tools, api)}; }
+        catch (_) { outcome = {failure: "javascript_error"}; }
+      })();
+    }
+    return {
+      next() {
+        if (queue.length && active < 32) {
+          active++;
+          return shift(queue);
+        }
+        if (outstanding) return undefined;
+        if (!outcome) return null;
+        closed = true;
+        if (outcome.failure) return fail(outcome.failure);
+        try { return '{"ok":true,"value":' + encode(outcome.value) + '}'; }
+        catch (_) { return fail("invalid_result"); }
+      },
+      reply(reply) {
+        const p = pending[reply.call];
+        delete pending[reply.call];
+        active--;
+        outstanding--;
+        if (reply.ok) p.resolve(reply.value);
+        else p.reject(error(reply.error.code, reply.error.message));
+      }
+    };
   };
 })()

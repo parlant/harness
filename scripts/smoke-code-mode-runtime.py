@@ -7,8 +7,8 @@ import subprocess
 import sys
 
 runner = os.path.abspath(sys.argv[1])
-request = {"version": 1, "source": "return input.map(x => x * 2);",
-           "input": [2, 3], "results": [], "capabilities": []}
+request = {"version": 2, "source": "return input.map(x => x * 2);",
+           "input": [2, 3], "capabilities": []}
 proc = subprocess.Popen([runner], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, env={}, close_fds=True)
 try:

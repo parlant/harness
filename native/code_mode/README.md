@@ -23,6 +23,8 @@ cargo fmt --check --manifest-path native/code_mode/Cargo.toml
 cargo test --locked --manifest-path native/code_mode/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path native/code_mode/Cargo.toml -- -D warnings
 python3 native/code_mode/tests/protocol.py
+# Also exercise real 120/121-second deadline/watchdog paths:
+CODE_MODE_SLOW_TESTS=1 python3 native/code_mode/tests/protocol.py
 ```
 
 On Linux use a private `/tmp` directory instead. The script supports macOS
@@ -70,108 +72,134 @@ cross-host byte-identical signed binaries. QuickJS is MIT (full notice in
 builtins and Rust transitive dependencies carry their own notices. Distribution
 must assemble their notices and perform its own supply-chain/license review.
 
-## Locked v1 ABI
+## Live v2 ABI
 
-One UTF-8 JSON **line** on stdin, followed by one UTF-8 JSON line on stdout:
+One invocation starts with this UTF-8 NDJSON frame on stdin:
 
 ```json
-{"version":1,"source":"return input.map(x => x * 2);","input":[2,3],"results":[],"capabilities":[]}
+{"version":2,"source":"return await tools.fs.read({path: input});","input":"README.md","capabilities":["fs.read"]}
+```
+
+The runner emits live host calls on stdout (IDs strictly increase from 1 to 256):
+
+```json
+{"call":1,"function":"fs.read","arguments":{"path":"README.md"}}
+```
+
+The host sends exactly one response for each outstanding call on stdin:
+
+```json
+{"call":1,"ok":true,"value":{"text":"example"}}
+```
+
+Or rejects that promise with an `Error` carrying `code` and `message`:
+
+```json
+{"call":1,"ok":false,"error":{"code":"permission_denied","message":"Read denied"}}
+```
+
+The final stdout frame retains the existing envelope:
+
+```json
+{"ok":true,"value":{"text":"example"}}
 ```
 
 ```json
-{"ok":true,"value":[4,6]}
+{"ok":false,"error":{"code":"javascript_error","message":"Code Mode javascript_error"}}
 ```
 
-Failure shape (no stack trace, exception text, source, paths or credentials):
+No descriptor plans, reducers, `results`, `h` alias, second request, or protocol v1
+compatibility remain. All four request fields are required. Unknown/duplicate
+request and reply fields, invalid UTF-8, trailing JSON, invalid reply shapes,
+and replies to unknown/already-settled calls fail closed. JSON object key order
+is unspecified. Capabilities are function IDs (not underlying tool names),
+1–128 ASCII alphanumeric/`._-` bytes, at most 10,000 entries. The host must still
+validate and authorize every call; the guest is not an authorization boundary.
 
-```json
-{"ok":false,"error":{"code":"syntax_error","message":"Code Mode syntax_error"}}
-```
+**Keep stdin open until final output.** EOF is cancellation and immediately exits
+without a guaranteed final response. A parent can dispatch callbacks serially:
+the runner permits at most 32 outstanding wire calls, queues subsequent calls
+inside the guest, and accepts replies in any order. Frames are at most 1 MiB
+including LF. The native input queue is also bounded; unsolicited/flooded input
+is not supported. The protocol is invocation-local, never resumable.
 
-All request fields are required; unknown top-level fields, duplicate top-level
-fields, invalid UTF-8, trailing non-whitespace JSON and wrong types are rejected.
-`version` must be 1. Object key order in responses is unspecified. `results` is
-an array of JSON supplied by H, normally empty for preparation and populated for
-a reducer. Capabilities are **catalogue function IDs**, e.g. `fs.read`, not
-underlying tool names such as `read`. IDs are 1–128 ASCII alphanumeric/`._-`
-bytes; at most 128 capabilities and 128 results are accepted.
+Ordinary final success/errors exit 0. Exit code alone is not success: require one
+complete validated final frame. The main thread owns stdout and a **120-second
+absolute deadline** covering input, compilation, guest CPU and awaited host work.
+At the deadline it emits `timeout` and exits; no later calls are emitted. A hard
+watchdog exits 124 at 121 seconds, including blocked output. A partially written
+frame/native crash may prevent a final reply. Parent admission, outer-worker
+cancellation and reaping should use the agreed **125-second** budget. Already
+sent calls may have external effects: the parent owns cancellation/cleanup of
+its callbacks. This runner cannot undo effects and never retries or replays.
 
-**Keep stdin open while waiting for the reply.** EOF after the first frame means
-cancellation. This matches an Elixir Port sending `JSON <> "\n"` and reading
-`{:line, 1048576}`. `echo ... | hi-code-mode` is not a supported request lifecycle:
-the pipe immediately closes input and can cancel the request. The Python tests
-include the working subprocess pattern. Never send a second frame; any additional
-byte cancels the invocation, and no second request is executed.
+## JavaScript and cooperative guest bridge
 
-Ordinary success and structured errors exit 0. EOF cancellation exits 0 without
-a guaranteed reply. The main thread emits a timeout error at 8 seconds, including
-an incomplete input frame. An independent watchdog exits 124 at 9 seconds even
-if compilation, guest execution, or writing to a blocked stdout does not finish.
-A native crash, closed output pipe, or hard watchdog can prevent a complete JSON
-reply. The parent must treat missing/truncated output or any unexpected exit as
-failure, own admission/timeout/reaping, and never infer success from exit code alone.
-
-Error codes: `invalid_request`, `input_limit`, `source_limit`, `runtime_error`,
-`guest_limit`, `pending_promise`, `output_limit`, `invalid_result`, `timeout`,
-`syntax_error`, `javascript_error`. Limits can overlap: a large allocation/output
-may exhaust fuel or heap before reaching the final output-byte check.
-
-## JavaScript and preparation / execution
-
-`source` is a strict-mode **async function body**, with parameters `input`, `h`,
-and `results`. It must return JSON-compatible data. Promise jobs are driven to
-settlement; an unresolved promise with no pending jobs fails immediately. There
-is no I/O event loop. Pure arrays/objects, strings, numbers, maps/sets internally,
-regex, typed arrays, promises, functions/eval **inside the WASM interpreter** are
-available. Return plain JSON, not typed arrays, maps, class instances, or functions.
-`Date`, Atomics, std/os modules, process, require, filesystem/network/timer APIs,
-console/print, and WebAssembly are absent. Dynamic imports have no module loader.
-Math.random is deterministically seeded with a constant; it is not host entropy
-and must never be used for security or identifiers requiring uniqueness.
+`source` is a strict-mode async function body with parameters `input`, `tools`,
+and `api`. Calls return genuine promises resolved/rejected by host replies:
 
 ```js
-return h.plan([
-  h.fs.read({path: "README.md"}, "readme"),
-  h.call("history.search", {query: input.query}, "matches")
-], {on_error: "stop", reduce: "return results;"});
+const entries = await api({query: "read"});
+const file = await tools.fs.read({path: input.path});
+if (file.text.includes("TODO")) {
+  try {
+    return await tools.call("editor.review", {text: file.text});
+  } catch (error) {
+    return {code: error.code, message: error.message};
+  }
+}
+return {entries, reviewed: false};
 ```
 
-- `h.call(function_id, arguments, label?)` returns the plain descriptor
-  `{function: function_id, arguments: arguments, label?: string}`. It checks the
-  ID against the request capabilities and validates arguments as strict JSON.
-- `h.fs.read/write/edit`, `h.exec.bash`, `h.history.search`, `h.agents.wait`, and
-  `h.signals.wait` accept `(arguments, label?)` and call the corresponding ID.
-- `h.plan(operations, options?)` returns
-  `{type:"h.code.plan",version:1,operations,on_error:options.on_error||"stop"}`,
-  plus `reduce` when supplied. At most 64 operations. The reducer is source text,
-  not a captured function or continuation.
-- **No helper runs an effect, records an implicit operation, discovers a catalogue,
-  or waits for a host result.** `await h.fs.read(...)` just returns the descriptor.
-  Return a plan explicitly. Discover catalogue entries directly through H first.
-- H validates the complete plan, function schemas, labels, reducer source,
-  `on_error`, capabilities, approvals, ownership, replay policy and limits before
-  executing anything. Guest checks are convenience only: source can construct or
-  mutate descriptors directly. Returned JSON is never an authorization token.
-- Preparation evaluates once and returns data/a plan. H's coordinator owns durable
-  intent and executes approved operations outside this process. A separate fresh
-  invocation can run a pure reducer over the bounded `results`. This runner has
-  no host executor, persistence, sessions, resumable continuations or replay logic.
+- `tools.call(id, arguments)` accepts a declared capability and a strict JSON
+  object, snapshots arguments immediately, and returns a promise. Invalid calls
+  reject with `capability_denied`, `invalid_arguments`, or `call_limit`.
+- `tools` has frozen, null-prototype namespace properties generated from the
+  capabilities, including `tools.fs.read`, `tools.exec.bash`, extension IDs, etc.
+  Namespace nodes can themselves be callable. For conflicting root `call` IDs
+  or IDs unsuitable for property syntax, use `tools.call`.
+- `api(query)` sends function **`$discover`**, with `query` as its arguments
+  object using the normal discovery schema. `$discover` is a reserved bridge
+  function, available without adding it to the capability list. Discovery does
+  not grant new execution authority; other calls still require declared IDs.
+- At most **256 accepted calls total**, **32 outstanding wire calls**. Further
+  accepted calls queue inside the guest until replies release slots. Limits
+  include discovery. Invalid calls are rejected before consuming a call ID.
+- Returning or throwing with pending host calls **drains them**, including
+  promise continuations and queued calls, before final output. `Promise.all`
+  rejecting does not cancel its siblings. Unhandled rejections fail final output
+  with `javascript_error`. There is no effect dispatch after final output.
+  A promise with neither jobs nor host calls capable of settling it fails with
+  `pending_promise`; CPU/job/deadline limits terminate nonsettling work.
 
-The serializer rejects undefined (including nested properties), nonfinite numbers,
+The C adapter retains a QuickJS context, bootstrap bridge object and method
+handles in private C values. The JS bridge retains its queue/resolvers and
+captured intrinsics in lexical closures, not replaceable globals. Guest exports
+`run`, `step`, `reply`, and bounded memory buffer accessors implement a cooperative
+state machine: `step` drains microtasks and yields a call, wait status, or final;
+`reply` settles a promise, then the next `step` continues that **same** interpreter.
+Rust validates every outgoing call and incoming reply and retains outstanding
+IDs independently. No Wasmtime async feature or new host/WASI import is needed.
+
+Pure JS arrays/objects, strings, numbers, maps/sets internally, regex, typed
+arrays, promises and eval inside the WASM interpreter remain available. No
+Date, Atomics, std/os modules, process, require, filesystem/network/timer APIs,
+console/print or WebAssembly. Dynamic imports have no module loader.
+Math.random is deterministically seeded, not host entropy or secure randomness.
+
+Return strict JSON: the serializer rejects undefined, nonfinite numbers,
 BigInt, functions/symbols, cycles, sparse arrays, extra array properties, getters,
-non-enumerable or symbol properties, custom-prototype objects and implicit
-`toJSON` conversions. It captures intrinsics before untrusted source runs, and
-never invokes getters or `toJSON` to make values serializable. Proxy traps may
-execute during inspection but remain inside guest limits. Ordinary ECMAScript
-number semantics apply (binary64 precision and JSON's normalization of negative
-zero); use strings for exact large integers. Invalid Unicode surrogate strings
-cannot pass the native JSON response parser.
+non-enumerable/symbol properties, custom-prototype objects and implicit `toJSON`.
+Captured intrinsics resist global mutation. Proxy traps may execute during
+inspection but remain guest-bounded; final serialization closes the call bridge
+before inspection. Invalid Unicode surrogates cannot pass native JSON parsing.
+Numbers use ordinary binary64 semantics; use strings for exact large integers.
 
 ## Resource and authority boundaries
 
 | Resource | Bound |
 | --- | --- |
-| Entire input/output line, including LF | 1 MiB each |
+| Each input/output frame, including LF | 1 MiB |
 | Decoded UTF-8 source | 32 KiB |
 | JSON input parse | serde default nesting limit (128) |
 | Output traversal | 64 depth, 100,000 nodes, bounded strings/intermediates |
@@ -179,42 +207,36 @@ cannot pass the native JSON response parser.
 | WASM linear memory | 64 MiB maximum, one memory |
 | Instances / tables / table elements | 1 / 1 / 4,096 |
 | WASM linear stack / QuickJS stack / Wasmtime native WASM stack | 1 MiB / 256 KiB / 512 KiB |
-| Fuel (includes guest initialization, JS parsing/jobs/serialization) | 400,000,000 |
-| Promise jobs | 10,000 |
-| Wall budget / final hard watchdog | 8 s / 9 s from process startup logic |
+| Fuel across entire invocation, never reset by replies | 400,000,000 |
+| Promise jobs across entire invocation | 10,000 |
+| Outstanding host calls / total accepted calls | 32 / 256 |
+| Wall budget / final hard watchdog / parent cleanup | 120 s / 121 s / 125 s |
 
-There is no WASI implementation linked. The embedded module's four retained
-libc imports (`fd_close`, `fd_seek`, `fd_write`, `poll_oneoff`) are explicitly
-allowlisted and **all trap**. Unknown imports fail closed. No guest-visible
-host functions expose inherited stdin/stdout, other descriptors, environment,
-arguments, mounts, clock, network or credentials. A constant guest-local
-`gettimeofday` implementation seeds QuickJS without reading a host clock.
+There is no WASI implementation linked. Retained libc imports (`fd_close`,
+`fd_seek`, `fd_write`, `poll_oneoff`) are allowlisted and **all trap**. Unknown
+imports fail closed. The guest has no inherited stdin/stdout, other descriptors,
+environment, arguments, mounts, clock, network or credentials. A constant local
+`gettimeofday` seeds QuickJS without reading a host clock. Only the explicit
+host bridge can request effects; H owns durable intent, approvals and dispatch.
 
-Wasmtime bounds guest memory, not total process RSS or compiler allocations.
-Every invocation compiles the trusted embedded module afresh; startup is roughly
-0.6–1.0 seconds on the tested macOS arm64 host. Debug builds can exceed the runner
-wall budget: **use the release executable**, not `cargo run` without `--release`.
-The parent needs aggregate concurrency/RSS policy and should launch with a minimal
-environment and closed unrelated file descriptors. No child subprocess is spawned
-by the runner. EOF immediately terminates all its threads, with no external effect
-to replay or cancel.
-
-This is not an OS sandbox: a native Wasmtime/compiler vulnerability could acquire
-the helper user's authority. No hard RSS limit, OS confinement, macOS code signing,
-notarization, x86_64/Linux shipping verification or hardened-runtime entitlement
-verification is claimed. Runtime updates, launch isolation and distribution gates
-remain operator/integrator responsibilities. No durability claim is made.
+Wasmtime bounds guest memory, not total process RSS/compiler allocations. Each
+invocation compiles the trusted embedded module afresh; use a release executable.
+The parent must enforce aggregate admission/RSS policy, minimal environment and
+closed unrelated descriptors. No child subprocess is spawned by the runner.
+This is not an OS sandbox or a durability/security certification: native runtime
+vulnerabilities may acquire the helper user's authority. No hard RSS limit,
+OS confinement, signing/notarization or Linux/x86_64 shipping verification is
+claimed. No continuation persistence, recovery or automatic replay exists.
 
 ## Evidence
 
-`cargo test` covers framing, validation, an actual embedded-guest transform,
-fuel exhaustion and invalid output. The Python black-box suite exercises async
-transforms/reducers, every helper, no actual effects, syntax/rejection, unresolved
-promises, infinite loops/jobs/recursion, allocation, missing ambient APIs, dynamic
-imports, strict output/prototype mutation, Unicode/byte output bounds, oversized
-and malformed input, stdin disconnect, the incomplete-frame watchdog, and a
-blocked-stdout hard-watchdog exit. The macOS arm64 run passed 3 Cargo tests and
-12 black-box test groups, plus warning-free Clippy and formatting checks.
-Tests start only disposable owned subprocesses with a minimal fake environment;
-no provider/model calls, accounts, host executor or full H app are involved.
-These are regression tests, not a sandbox escape audit.
+On macOS arm64, four Cargo tests, warning-free Clippy and formatting passed.
+The black-box suite exercises real dynamic host-result branches, discovery,
+catchable structured errors, out-of-order replies, the 32/256 limits, unawaited
+calls/continuations, `Promise.all` rejection draining, hostile global mutation,
+malformed replies, pure JS, strict serialization, absent ambient authority,
+CPU/jobs/memory limits, EOF and no trailing frames. The opt-in slow cases exercise
+actual 120-second blocked-host/incomplete-input deadlines and the 121-second
+blocked-output watchdog. Tests use disposable subprocesses and fake callbacks,
+not accounts, model calls, filesystem effects or a running H application. They
+are regression evidence, not a sandbox escape audit.
