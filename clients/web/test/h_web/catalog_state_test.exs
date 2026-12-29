@@ -189,6 +189,46 @@ defmodule HWeb.CatalogStateTest do
   end
 
   describe "needs_attention?/1, counts/1, and next_attention_session/2" do
+    test "uses branch tips rather than stale session flags for mixed activity and attention" do
+      session =
+        CatalogState.normalize_session(%{
+          session_id: "mixed",
+          attention: "error",
+          needs_attention: true,
+          branches: [
+            %{id: 3, attention: "retrying", needs_attention: false},
+            %{id: 2, attention: "error", needs_attention: false},
+            %{id: 1, attention: "idle", needs_attention: false}
+          ]
+        })
+
+      refute CatalogState.needs_attention?(session)
+      refute CatalogState.marked_for_attention?(session)
+      refute CatalogState.attention_error?(session)
+      assert CatalogState.processing?(session)
+      assert %{attention: 0, retrying: 1, processing: 1} = CatalogState.counts([session])
+
+      unread =
+        put_in(session.branches, [
+          %{Enum.at(session.branches, 0) | needs_attention: true},
+          %{Enum.at(session.branches, 1) | needs_attention: true},
+          Enum.at(session.branches, 2)
+        ])
+
+      assert CatalogState.needs_attention?(unread)
+      assert CatalogState.marked_for_attention?(unread)
+      assert CatalogState.attention_error?(unread)
+      assert %{id: "2"} = CatalogState.attention_branch(unread)
+      assert %{attention: 1, error: 1, retrying: 1} = CatalogState.counts([unread])
+    end
+
+    test "keeps a root-only session actionable without branch summaries" do
+      session = CatalogState.normalize_session(%{session_id: "root", needs_attention: true})
+      assert CatalogState.needs_attention?(session)
+      assert CatalogState.marked_for_attention?(session)
+      assert %{attention: 1} = CatalogState.counts([session])
+    end
+
     test "counts a mixed session once in both attention and processing" do
       session =
         CatalogState.normalize_session(%{
@@ -213,6 +253,21 @@ defmodule HWeb.CatalogStateTest do
       assert CatalogState.marked_for_attention?(session)
       assert %{id: "2"} = CatalogState.attention_branch(session)
       assert CatalogState.next_attention_session([session]) == session
+      assert CatalogState.processing?(session)
+
+      # An archived tip cannot supply the processing badge, nor can the
+      # indexed parent's stale activity conceal a visible retrying tip.
+      stale =
+        CatalogState.normalize_session(%{
+          session_id: "stale",
+          attention: "idle",
+          branches: [
+            %{id: "1", attention: "running", archived: true},
+            %{id: "2", attention: "retrying"}
+          ]
+        })
+
+      assert %{retrying: 1, running: 0, processing: 1} = CatalogState.counts([stale])
     end
 
     test "exempts subsessions from attention, primary counts, and next_attention_session while tracking subsession counts" do

@@ -105,7 +105,14 @@ defmodule HWeb.InboxLiveTest do
       wait_until(fn -> has_element?(view, branch.(1) <> " + .inbox-row-tail", "model_error") end)
       assert has_element?(view, row <> ~s([href="#{base_path}"][data-attention-target="false"]))
       assert has_element?(view, row <> ".is-error .inbox-status-error")
-      assert has_element?(view, row <> " .inbox-detail-badge", "model_error")
+      refute has_element?(view, row <> " .inbox-detail-badge")
+
+      assert has_element?(
+               view,
+               branch.(1) <> " + .inbox-row-tail .inbox-detail-badge",
+               "model_error"
+             )
+
       assert has_element?(view, ~s([data-session-row="#{sid}"] [phx-click="stop_session"]))
       assert has_element?(view, ~s(#inbox-jump-next-btn[href="#{error_path}"]))
       assert has_element?(view, "#inbox-topbar-attention", "2 attention")
@@ -294,7 +301,8 @@ defmodule HWeb.InboxLiveTest do
       |> element(~s([data-session-row="#{sid}"] [phx-click="toggle_attention"]), "Done")
       |> render_click()
 
-      assert has_element?(view, session <> ".is-cleared:not(.is-error)", "aborted")
+      assert has_element?(view, session <> ".is-cleared:not(.is-error)")
+      refute has_element?(view, session <> " .inbox-detail-badge")
 
       assert has_element?(
                view,
@@ -418,7 +426,7 @@ defmodule HWeb.InboxLiveTest do
         })
 
       conn = log_in_owner(conn, owner_token)
-      {:ok, view, html} = live(conn, "/inbox")
+      {:ok, view, _html} = live(conn, "/inbox")
 
       # Subscribed to :catalog PubSub topic
       assert Enum.any?(Registry.lookup(pubsub, :catalog), fn {pid, _} -> pid == view.pid end)
@@ -438,21 +446,21 @@ defmodule HWeb.InboxLiveTest do
                ~s(a[data-session-id="alpha-bash"].is-processing .inbox-status-running)
              )
 
-      assert html =~ "bash"
+      refute has_element?(view, ~s(a[data-session-id="alpha-bash"] .inbox-detail-badge))
 
       assert has_element?(
                view,
                ~s(a[data-session-id="beta-err"].is-error.needs-attention .inbox-status-error)
              )
 
-      assert html =~ "model_error"
+      refute has_element?(view, ~s(a[data-session-id="beta-err"] .inbox-detail-badge))
 
       assert has_element?(
                view,
                ~s(a[data-session-id="beta-quar"].is-error.needs-attention .inbox-status-error)
              )
 
-      assert html =~ "quarantined"
+      refute has_element?(view, ~s(a[data-session-id="beta-quar"] .inbox-detail-badge))
 
       # Filter pills: Needs Attention (3) vs All Sessions (4)
       assert has_element?(view, "#inbox-filter-attention", "3")
@@ -488,9 +496,7 @@ defmodule HWeb.InboxLiveTest do
           activity_label: "generation"
         })
 
-      wait_until(fn ->
-        has_element?(view, ~s(a[data-session-id="alpha-bash"]), "generation")
-      end)
+      wait_until(fn -> has_element?(view, ~s(a[data-session-id="alpha-bash"].is-processing)) end)
 
       {:ok, _} =
         Catalog.report_runtime(catalog, "alpha-bash", %{
@@ -501,7 +507,7 @@ defmodule HWeb.InboxLiveTest do
         })
 
       wait_until(fn ->
-        has_element?(view, ~s(a[data-session-id="alpha-bash"].is-error), "rate_limited") and
+        has_element?(view, ~s(a[data-session-id="alpha-bash"].is-error)) and
           has_element?(view, "#inbox-filter-attention", "4")
       end)
 
