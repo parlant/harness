@@ -989,7 +989,7 @@ impl TreeSelector {
             FilterMode::All => true,
             FilterMode::UserOnly => node.kind == "user",
             FilterMode::NoTools => {
-                node.kind != "tool_result"
+                !matches!(node.kind.as_str(), "tool_result" | "code_result")
                     && !(is_tool_only_assistant && !is_current_leaf && !has_branch_badge)
             }
             FilterMode::Default => {
@@ -1311,7 +1311,7 @@ fn format_kind_label(node: &TreeNode) -> String {
                 "assistant".to_string()
             }
         }
-        "tool_result" => {
+        "tool_result" | "code_result" => {
             let err_tag = if node.is_error || node.error {
                 " [error]"
             } else {

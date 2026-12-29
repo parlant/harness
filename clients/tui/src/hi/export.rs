@@ -203,7 +203,7 @@ fn write_html_entry<W: Write>(writer: &mut W, entry: &TranscriptEntry) -> std::i
         write!(writer, "<span class=\"badge\">aborted</span>")?;
     }
 
-    if entry.kind == "tool_result" {
+    if matches!(entry.kind.as_str(), "tool_result" | "code_result") {
         let tool_name = entry
             .data
             .get("tool_name")
@@ -275,7 +275,7 @@ fn entry_body_text(entry: &TranscriptEntry) -> String {
         return text;
     }
     match entry.kind.as_str() {
-        "tool_result" => entry
+        "tool_result" | "code_result" => entry
             .data
             .get("output")
             .or_else(|| entry.data.get("result"))

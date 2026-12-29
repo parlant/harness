@@ -42,6 +42,12 @@ mix compile --warnings-as-errors
 cargo build --locked --release --manifest-path clients/tui/Cargo.toml --bin hi --bin hi-exec
 install -m 755 "$CARGO_TARGET_DIR/release/hi" "$stage/otp/bin/hi"
 install -m 755 "$CARGO_TARGET_DIR/release/hi-exec" "$stage/otp/bin/hi-exec"
+# Source-build the isolated interpreter; never substitute a host JS engine.
+CODE_MODE_BUILD_DIR="$work/code-mode" scripts/build-code-mode-runtime.sh
+install -m 755 "$CARGO_TARGET_DIR/release/hi-code-mode" "$stage/otp/bin/hi-code-mode"
+mkdir -p "$stage/otp/share/code-mode"
+cp native/code_mode/README.md native/code_mode/QUICKJS-LICENSE native/code_mode/Cargo.lock \
+  "$stage/otp/share/code-mode/"
 cargo build --locked --release --manifest-path clients/import/Cargo.toml
 install -m 755 "$CARGO_TARGET_DIR/release/hi-import" "$stage/otp/bin/hi-import"
 install -m 755 rel/hi-mcp "$stage/otp/bin/hi-mcp"

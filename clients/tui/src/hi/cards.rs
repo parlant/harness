@@ -65,7 +65,7 @@ pub fn styled_rows(
                     }
                 }
             }
-            "tool_result" => {
+            "tool_result" | "code_result" => {
                 if let Some(cid) = str_at(&entry.data, "tool_call_id") {
                     result_ids.insert(cid);
                 }
@@ -374,7 +374,7 @@ fn render_entry(
                 }
             }
         }
-        "tool_result" => render_tool_result(
+        "tool_result" | "code_result" => render_tool_result(
             out,
             &id,
             &entry.id,

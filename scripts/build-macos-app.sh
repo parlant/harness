@@ -51,6 +51,11 @@ if [ ! -x "$bundle_dir/bin/hi-exec" ]; then
   exit 1
 fi
 
+if [ ! -x "$bundle_dir/bin/hi-code-mode" ]; then
+  echo 'Bundle is missing the Code Mode WASM runner; rebuild before packaging H.app.' >&2
+  exit 1
+fi
+
 version=$(read_manifest version)
 target=$(read_manifest target)
 
@@ -226,6 +231,9 @@ env -i PATH=/usr/bin:/bin HOME="$work" "$resources_dir/harness/bin/harness" eval
 # Compatibility worker for the existing snapshot/recursive calls.
 env -i PATH=/usr/bin:/bin HOME="$work" "$macos_dir/hi-exec" fs ls "$work" \
   | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["ok"], list)'
+
+# Exercise the signed Wasmtime JIT under the same entitlements, before publishing.
+python3 "$root/scripts/smoke-code-mode-runtime.py" "$resources_dir/harness/bin/hi-code-mode"
 
 # 7. Optional Apple notarization + stapling of H.app BEFORE packaging .app.zip and .dmg,
 #    then package .app.zip and .dmg and notarize + staple the .dmg as well.

@@ -70,6 +70,8 @@ def smoke(source):
             return subprocess.run(args, check=check, env=env, cwd=root, capture_output=True, text=True, timeout=30)
 
         assert json.loads(run(bundle / "bin/hi-exec", "fs", "ls", empty_dir).stdout) == {"ok": []}
+        subprocess.run([sys.executable, str(Path(__file__).with_name("smoke-code-mode-runtime.py")),
+                        str(bundle / "bin/hi-code-mode")], check=True, timeout=20)
         assert "Usage:" in run(launcher, "--help").stdout
         assert run(launcher, "--invalid", check=False).returncode == 2
         assert "not running" in run(hi, "daemon", "status", check=False).stderr

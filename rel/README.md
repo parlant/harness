@@ -30,6 +30,12 @@ Run `bin/hi` from the project directory using its full path, or add the bundle's
 default. Use the same directory to retain your existing sessions, settings and
 credentials, and stop any other daemon using that directory before starting.
 
+The bundle also includes `bin/hi-code-mode`, a source-built QuickJS/WASM runner
+for the opt-in **Code Mode** harness. Keep it alongside `h-daemon`; it is selected
+automatically, with no Node fallback. It prepares bounded plans whose effects
+use ordinary H approvals and leases. Host tools retain their delegated authority.
+Runner build/limits are documented in `share/code-mode/README.md`.
+
 The same daemon serves the web inbox at <http://127.0.0.1:4200/inbox>.
 Sign in with `<data_dir>/auth.token`. Set `H_WEB_PORT` to choose another
 port, or `H_WEB=0` to run without the web listener. To bind both services
