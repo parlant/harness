@@ -16,9 +16,9 @@ stages:
 variables:
   ELIXIR_TEST_IMAGE: "elixir:1.20.5-otp-29"
   ELIXIR_IMAGE: "hexpm/elixir:1.20.5-erlang-29.1.2-debian-bookworm-20261104"
-  RUST_IMAGE: "rust:1-bookworm"
+  RUST_IMAGE: "rust:1.100.0-bookworm"
   RUBY_IMAGE: "ruby:3.3-bookworm"
-  RUST_VERSION: "stable"
+  RUST_VERSION: "1.100.0"
   NODE_MAJOR: "22"
   MIX_ENV: "test"
   CARGO_TERM_COLOR: "always"
@@ -130,6 +130,7 @@ test:websites:
     - python3 scripts/test-install-sh.py
     - python3 scripts/test-generate-appcast.py
     - python3 scripts/test-release-artifacts.py
+    - python3 scripts/test-package-code-mode-notices.py
     - diff -u scripts/install.sh websites/hiness.dev/install.sh
     - |
       for site in websites/hiness.dev websites/hiness.app; do
