@@ -1,9 +1,49 @@
 # H 0.11.0 release preparation
 
-**Status: prepared locally, publication blocked. Nothing has been pushed, tagged,
-production-signed, notarized, published or deployed by this preparation.** Both
-public sites and native downloads remain on verified 0.10.0. Hex publication is
-reserved for the owner.
+**Current status: owner-authorized native rollout in progress.** The owner
+published `hiness 0.11.0` and HexDocs on December 29, 2026 at 23:04 UTC, then
+explicitly authorized the H.app release ("go for it"). The original preparation
+record below is historical; it is not the current publication checklist.
+
+## Native rollout update
+
+- Hex API checksum: `b10415bd4801a9d4c5e94fbba4c575d399bfe91cdb9d0fc6f82798f32f1439f5`.
+  All 190 files in the published tarball were byte-compared with the prepared
+  source and matched. No core Hex files are changed by the native fixes; the
+  package is not being replaced or republished.
+- Patched the optional runner's exact `serde_json` dependency to 1.0.157. Fresh
+  Rust/Clippy/format checks, all 31 protocol tests and expanded live-callback
+  smoke passed. The final 109-entry native lock returned no OSV version matches.
+  [Native advisory and resource disposition](native-review.md) records the
+  separate QuickJS residual risk and the accepted default-four operating limit.
+- Added reviewed, original third-party notice packaging for all 109 Cargo lock
+  entries and linked QuickJS, WASI libraries/builtins and Rust runtime. Missing
+  coverage fails closed; runtime notice validation works without build tools.
+  [Notice review](../../../native/code_mode/notices/README.md) defines its scope.
+- Native tag CI now requires all five test jobs, all three native targets,
+  production signatures, Apple notarization configuration and the full seven
+  payload assets before signing. No unsigned/missing-macOS publication path is
+  accepted for this rollout. Rust is pinned to the reviewed 1.100.0 toolchain.
+- Candidate `3fff1e3` built a complete macOS bundle and passed relocation,
+  installer and archive-byte checks (5,854 regular files), including notices and
+  live runner callbacks. Core integration with the patched runner passed
+  **992 tests**, with one live-provider test excluded.
+- Origin main was pushed at `3fff1e3`; GitHub mirrored the exact commit.
+  Branch CI: [3262040937](https://gitlab.com/parlant-co/harness/-/pipelines/3262040937).
+  Subsequent packaging-only hardening and production-signed checks precede the
+  final tag. No new native artifacts or website promotion are claimed here.
+- Approved artifact/rollout scope remains the 12 assets on both forges, signed
+  H.app/DMG and Sparkle, followed by verified native download promotion on both
+  sites. The already-published Hex version is retained. GUI permission
+  persistence and interactive Sparkle relaunch must not be claimed from headless
+  signing/upgrade checks; any remaining manual limits are recorded explicitly.
+
+## Original pre-publication preparation record
+
+The following sections retain the earlier blocked state and initial evidence.
+They predate the owner's Hex publication and native-release authorization. Both
+public native download sites remain on 0.10.0 until verified artifact promotion.
+
 
 ## Candidate and scope
 
