@@ -345,10 +345,10 @@ defmodule H.Catalog.Triage do
     end
   end
 
-  # Branch tips are authoritative once indexed. Running wins over retrying,
-  # retrying over sleeping, then errors and idle. An error on another tip can
-  # still demand attention while work is running. An archived tip contributes
-  # neither activity nor attention; a session archive overrides all tips.
+  # Branch tips rank the displayed attention, not session work ownership.
+  # Runtime active/next_wake_at include work that may not belong to a visible
+  # tip; dropping either would skip recovery or hide a scheduled wake. An
+  # archived tip contributes neither displayed activity nor attention.
   def aggregate_branches(%{status: "quarantined"} = entry), do: entry
   def aggregate_branches(%{status: "archived"} = entry), do: entry
 
@@ -370,9 +370,7 @@ defmodule H.Catalog.Triage do
       attention = if tip, do: tip.attention, else: "idle"
       label = if tip, do: tip.activity_label, else: nil
 
-      active =
-        attention in @processing_attentions or
-          Enum.any?(visible, &(&1.attention in @processing_attentions))
+      active = entry.active or Enum.any?(visible, &(&1.attention in @processing_attentions))
 
       %{
         entry
@@ -384,11 +382,7 @@ defmodule H.Catalog.Triage do
               do: entry.activity_kind,
               else: nil
             ),
-          next_wake_at:
-            if(Enum.any?(visible, &(&1.attention == "retrying")),
-              do: entry.next_wake_at,
-              else: nil
-            ),
+          next_wake_at: entry.next_wake_at,
           needs_attention: Enum.any?(visible, & &1.needs_attention)
       }
     end
