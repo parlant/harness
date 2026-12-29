@@ -532,6 +532,7 @@ pub fn execute(
                 .get_session_detail(&target.sid)
                 .map_err(|e| format_client_error(&e))?;
 
+            let branch_labels = detail.session.branches;
             let choices = detail
                 .conversations
                 .into_iter()
@@ -555,8 +556,22 @@ pub fn execute(
                         .map(|o| format!(" [{}]", sanitize_single_line(o)))
                         .unwrap_or_default();
                     let label = format!(
-                        "{marker} #{}{}{}",
+                        "{marker} #{}{}{}{}{}",
                         sanitize_single_line(&c.id),
+                        branch_labels
+                            .iter()
+                            .find(|branch| branch.id == c.id)
+                            .and_then(|branch| branch.title.as_deref())
+                            .map(|name| format!(" · {}", sanitize_single_line(name)))
+                            .unwrap_or_default(),
+                        if branch_labels
+                            .iter()
+                            .any(|branch| branch.id == c.id && branch.archived)
+                        {
+                            " [archived]"
+                        } else {
+                            ""
+                        },
                         parent,
                         owner
                     );
