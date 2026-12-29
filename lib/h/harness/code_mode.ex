@@ -3,6 +3,14 @@ defmodule H.Harness.CodeMode do
   Opt-in coding profile with explicit WASM preparation and durable effect plans.
   The legacy coding profile is unchanged. History remains in the authorization
   registry but is discovered through Code Mode rather than directly advertised.
+
+  Every model request regenerates an authorized catalogue from host-owned
+  `:code_mode_scope` (`%{capabilities: names, tools: runtime_name_to_module_map}`).
+  Missing scope denies inventory, including legacy callers; agent documents and
+  projected tool selections never supply module authority. `:code_mode_inline_budget`
+  defaults to zero estimated tokens; `:code_mode_exposure` is `:on` or `:only`.
+  These are runtime options, not client agent fields. Compaction receives a brief
+  read-only inventory reminder rather than execution instructions.
   """
   @behaviour H.Harness
 
@@ -15,7 +23,7 @@ defmodule H.Harness.CodeMode do
       id: id(),
       name: "Code Mode",
       description:
-        "Coding tools plus bounded JavaScript/WASM plans, discovery and reductions. Requires the optional runner."
+        "Coding tools plus bounded JavaScript/WASM plans, discovery and reductions. Discovery needs no runner; execution requires the optional runner."
     }
   end
 
@@ -37,27 +45,15 @@ defmodule H.Harness.CodeMode do
   end
 
   @impl true
-  def prepare_context(_projection, _opts) do
-    {:ok,
-     %{
-       append_system: """
-       Code Mode uses explicit prepare → execute → reduce, not live tool calls from JavaScript.
-       Use direct read/write/edit/bash for single actions. Use discover to find authorized
-       function contracts, then code for varying composition. h.call(name, args, label)
-       and h.fs.read/write/edit, h.exec.bash, h.history.search, h.agents.wait,
-       h.signals.wait construct descriptors only. Return h.plan(operations,
-       {on_error: 'stop', reduce: 'return results;'}) to execute up to 64 operations
-       sequentially through normal approvals and leases. Source is a JS async function
-       body with input; reducer receives input and results. No Node, network, filesystem,
-       package imports or ambient session data exist inside JS. Host read/bash capabilities
-       retain the selected execution environment's authority; WASM does not confine them.
-       History search is discovered as history.search. Example:
-       return h.plan(input.queries.map(q => h.call('history.search', {query:q,limit:5},q)),
-         {reduce:'return results.map(r => ({label:r.label, content:r.content}));'});
-       Results reference committed evidence; truncated evidence is incomplete. A per-file
-       audit needs an explicit manifest and rubric; a report is not proof of semantic
-       completeness. Interrupted source is never automatically restarted.
-       """
-     }}
+  def prepare_context(projection, opts) do
+    scope = Keyword.get(opts, :code_mode_scope, %{capabilities: [], tools: %{}})
+    execution_available = not match?(%{request: %{tools: []}}, projection)
+
+    opts =
+      opts
+      |> Keyword.put(:purpose, Map.get(projection, :purpose, :generation))
+      |> Keyword.put(:execution_available, execution_available)
+
+    {:ok, %{append_system: H.CodeMode.Prompt.render(scope, opts)}}
   end
 end
