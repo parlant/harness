@@ -143,7 +143,7 @@ return h.plan([
   `h.signals.wait` accept `(arguments, label?)` and call the corresponding ID.
 - `h.plan(operations, options?)` returns
   `{type:"h.code.plan",version:1,operations,on_error:options.on_error||"stop"}`,
-  plus `reduce` when supplied. At most 128 operations. The reducer is source text,
+  plus `reduce` when supplied. At most 64 operations. The reducer is source text,
   not a captured function or continuation.
 - **No helper runs an effect, records an implicit operation, discovers a catalogue,
   or waits for a host result.** `await h.fs.read(...)` just returns the descriptor.

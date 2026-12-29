@@ -76,6 +76,9 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(execute(f"return h.{name}({{}});", capabilities=names)["value"],
                                  {"function": name, "arguments": {}})
         self.assert_error(execute("return h.fs.read({path:'x'});"), "javascript_error")
+        plan_source = "return h.plan(Array.from({length: input}, () => h.fs.read({path: 'x'})));"
+        self.assertEqual(len(execute(plan_source, input=64, capabilities=["fs.read"])["value"]["operations"]), 64)
+        self.assert_error(execute(plan_source, input=65, capabilities=["fs.read"]), "javascript_error")
 
     def test_syntax_and_rejection(self):
         self.assert_error(execute("return (;"), "syntax_error")

@@ -86,7 +86,7 @@
     const h = create(null);
     h.call = call;
     h.plan = (operations, options = {}) => {
-      if (!isArray(operations) || operations.length > 128) throw new TypeError("invalid operations");
+      if (!isArray(operations) || operations.length > 64) throw new TypeError("invalid operations");
       const plan = create(null);
       plan.type = "h.code.plan";
       plan.version = 1;
