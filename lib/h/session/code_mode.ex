@@ -387,13 +387,22 @@ defmodule H.Session.CodeMode do
         _ -> []
       end)
 
+    doc_ops =
+      Enum.reduce(writes, %{"live" => [["replace", live]]}, fn
+        {:put_doc, {:conversation, ^cid, name}, _}, acc ->
+          Map.put(acc, name, [["replace", state.docs[cid][name]]])
+
+        _, acc ->
+          acc
+      end)
+
     staged = %StagedBatch{
       raw_item: {:code_plan, tid},
       writes: writes ++ [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}],
       conv_events: %{
         cid => %ConversationEvents{
           entries: Enum.uniq_by(entries ++ all_entries, & &1.id),
-          doc_ops: %{"live" => [["replace", live]]}
+          doc_ops: doc_ops
         }
       },
       effects: effects
