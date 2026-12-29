@@ -9,6 +9,7 @@ defmodule H.CodeMode.Runtime do
   @max_frame 1_048_576
   @timeout 120_000
   @max_calls 256
+  @max_concurrent_calls 32
 
   @doc "Executes bounded JavaScript, servicing live calls through the runtime-only `:call` callback."
   @spec run(map(), keyword()) :: {:ok, term()} | {:error, String.t(), String.t()}
@@ -76,6 +77,11 @@ defmodule H.CodeMode.Runtime do
         {:args, []}
       ])
 
+    # This private invocation-local table lets every terminal/exception path reap
+    # the current children without retaining earlier receive-loop states.
+    callbacks = :ets.new(:code_mode_callbacks, [:set, :private])
+    trapping = Process.flag(:trap_exit, true)
+
     try do
       deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout)
       true = Port.command(port, encoded <> "\n", [:nosuspend])
@@ -83,11 +89,26 @@ defmodule H.CodeMode.Runtime do
       receive_result(port, deadline, %{
         result: nil,
         calls: 0,
+        callbacks: callbacks,
         request: request_scope(opts),
         opts: opts
       })
     after
-      if Port.info(port), do: Port.close(port)
+      stop_callbacks(callbacks)
+      :ets.delete(callbacks)
+
+      if Port.info(port) do
+        Process.unlink(port)
+        Port.close(port)
+      end
+
+      receive do
+        {:EXIT, ^port, _} -> :ok
+      after
+        0 -> :ok
+      end
+
+      Process.flag(:trap_exit, trapping)
     end
   rescue
     _ in [ArgumentError, ErlangError] ->
@@ -115,6 +136,47 @@ defmodule H.CodeMode.Runtime do
         {:error, "output_limit",
          "Code Mode runner returned oversized or unexpected response frames."}
 
+      {:code_mode_call, token, result} ->
+        case :ets.lookup(state.callbacks, token) do
+          [{^token, id, pid, monitor}] ->
+            stop_callback(state.callbacks, token, pid, monitor)
+            reply_call(port, deadline, state, id, result)
+
+          [] ->
+            receive_result(port, deadline, state)
+        end
+
+      {:DOWN, monitor, :process, pid, _reason} ->
+        case :ets.match_object(state.callbacks, {:_, :_, pid, monitor}) do
+          [{token, id, ^pid, ^monitor}] ->
+            :ets.delete(state.callbacks, token)
+
+            reply_call(
+              port,
+              deadline,
+              state,
+              id,
+              {:error, "tool_interrupted",
+               "Tool execution interrupted. Prior effects may remain."}
+            )
+
+          [] ->
+            receive_result(port, deadline, state)
+        end
+
+      {:EXIT, ^port, _reason} ->
+        receive_result(port, deadline, state)
+
+      {:EXIT, _pid, :normal} ->
+        receive_result(port, deadline, state)
+
+      {:EXIT, pid, reason} ->
+        if :ets.match_object(state.callbacks, {:_, :_, pid, :_}) != [] do
+          receive_result(port, deadline, state)
+        else
+          exit(reason)
+        end
+
       {^port, {:exit_status, 0}} when not is_nil(state.result) ->
         {:exited, state.result}
 
@@ -138,7 +200,27 @@ defmodule H.CodeMode.Runtime do
         {:error, "invalid_response", "Code Mode runner returned an invalid call frame."}
 
       _ ->
-        receive_result(port, deadline, %{state | result: decode(line)})
+        # An uncaught root failure may terminate with host calls pending. Latch
+        # its diagnostic and reap immediately, before waiting for native exit.
+        # Success, unlike failure, must drain every call in the runner first.
+        result = final_result(line, state.callbacks)
+        stop_callbacks(state.callbacks)
+        receive_result(port, deadline, %{state | result: result})
+    end
+  end
+
+  defp final_result(line, callbacks) do
+    case decode(line) do
+      {:ok, _} = success ->
+        if :ets.info(callbacks, :size) == 0 do
+          success
+        else
+          {:error, "invalid_response",
+           "Code Mode runner returned success with host calls pending."}
+        end
+
+      error ->
+        error
     end
   end
 
@@ -147,30 +229,31 @@ defmodule H.CodeMode.Runtime do
       id != state.calls + 1 or id > @max_calls ->
         {:error, "call_limit", "Code Mode call sequence or invocation limit exceeded."}
 
+      :ets.info(state.callbacks, :size) >= @max_concurrent_calls ->
+        {:error, "call_limit", "Code Mode supports at most 32 concurrent host calls."}
+
       function != "$discover" and function not in state.request ->
         reply_call(
           port,
           deadline,
-          state,
+          %{state | calls: id},
           id,
           {:error, "unknown_function", "Function is not available."}
         )
 
       true ->
-        case run_call(port, deadline, state.opts, function, args) do
-          {:reply, result} -> reply_call(port, deadline, state, id, result)
-          terminal -> terminal
-        end
+        start_call(state, deadline, id, function, args)
+        receive_result(port, deadline, %{state | calls: id})
     end
   end
 
-  # One linked, ephemeral host worker keeps the Port owner responsive. No inner
-  # task is persisted. The worker cannot dispatch until the coordinator binds
-  # its PID to the already-running outer attempt.
-  defp run_call(port, deadline, opts, function, args) do
+  # Each linked, monitored worker waits for owner-only coordinator registration.
+  # Completion order is independent of request IDs. Workers stay alive until
+  # reaped, so a response cannot race a still-running callback or lease holder.
+  defp start_call(state, deadline, id, function, args) do
     owner = self()
     token = make_ref()
-    callback = Keyword.get(opts, :call)
+    callback = Keyword.get(state.opts, :call)
 
     {pid, monitor} =
       :erlang.spawn_opt(
@@ -179,54 +262,64 @@ defmodule H.CodeMode.Runtime do
 
           receive do
             {^token, :go} ->
-              result = dispatch(callback, function, args)
-              send(owner, {token, result})
-
-              receive do
-                {^token, :stop} -> :ok
-              end
+              send(owner, {:code_mode_call, token, dispatch(callback, function, args)})
+              receive do: ({^token, :stop} -> :ok)
           end
         end,
         [:link, :monitor]
       )
 
-    try do
-      with :ok <- authorize_worker(Keyword.get(opts, :call_start), pid) do
-        if System.monotonic_time(:millisecond) >= deadline do
-          timeout()
-        else
-          send(pid, {token, :go})
-          await_call(port, deadline, token)
-        end
-      else
-        error -> {:reply, error}
-      end
-    after
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
+    :ets.insert(state.callbacks, {token, id, pid, monitor})
 
-      receive do
-        {:DOWN, ^monitor, :process, ^pid, _} -> :ok
-      end
+    case authorize_worker(Keyword.get(state.opts, :call_start), pid) do
+      :ok ->
+        if System.monotonic_time(:millisecond) < deadline, do: send(pid, {token, :go})
+
+      error ->
+        send(owner, {:code_mode_call, token, error})
     end
   end
 
   defp authorize_worker(nil, _pid), do: :ok
   defp authorize_worker(callback, pid), do: callback.(pid)
 
-  defp await_call(port, deadline, token) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+  defp stop_callbacks(callbacks) do
+    children = :ets.tab2list(callbacks)
+    # Signal all first; do not let one callback delay cancellation of another.
+    Enum.each(children, fn {_, _, pid, _} ->
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end)
+
+    Enum.each(children, fn {token, _, pid, monitor} ->
+      await_callback(token, pid, monitor)
+    end)
+
+    :ets.delete_all_objects(callbacks)
+  end
+
+  defp stop_callback(callbacks, token, pid, monitor) do
+    Process.unlink(pid)
+    Process.exit(pid, :kill)
+    await_callback(token, pid, monitor)
+    :ets.delete(callbacks, token)
+  end
+
+  defp await_callback(token, pid, monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+    end
 
     receive do
-      {^token, result} ->
-        {:reply, result}
-
-      {^port, {:exit_status, _}} ->
-        {:exited,
-         {:error, "runtime_failed",
-          "JavaScript runner exited during a host call. Prior effects may remain."}}
+      {:EXIT, ^pid, _} -> :ok
     after
-      remaining -> timeout()
+      0 -> :ok
+    end
+
+    receive do
+      {:code_mode_call, ^token, _} -> :ok
+    after
+      0 -> :ok
     end
   end
 
@@ -264,7 +357,7 @@ defmodule H.CodeMode.Runtime do
       timeout()
     else
       true = Port.command(port, encoded <> "\n", [:nosuspend])
-      receive_result(port, deadline, %{state | calls: id})
+      receive_result(port, deadline, state)
     end
   end
 

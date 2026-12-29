@@ -16,7 +16,7 @@ defmodule H.Session.Server.Worker do
     :started_at,
     :deadline_mono_ms,
     code_mode_calls: 0,
-    code_mode_call_pid: nil,
+    code_mode_call_pids: %{},
     abort_ref: nil
   ]
 
@@ -29,7 +29,7 @@ defmodule H.Session.Server.Worker do
           started_at: integer(),
           deadline_mono_ms: integer(),
           code_mode_calls: non_neg_integer(),
-          code_mode_call_pid: pid() | nil,
+          code_mode_call_pids: %{optional(pid()) => true},
           abort_ref: nil | reference()
         }
 end

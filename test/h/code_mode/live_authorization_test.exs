@@ -88,7 +88,7 @@ defmodule H.CodeMode.LiveAuthorizationTest do
     end
 
     assert {:ok, delegated} = Live.delegate(request.fence, child, self(), state)
-    assert delegated.workers[3].code_mode_call_pid == child
+    assert delegated.workers[3].code_mode_call_pids == %{child => true}
     assert delegated.tasks == state.tasks
     assert delegated.workers[3].code_mode_calls == 0
     assert {{:ok, _}, _} = Live.authorize(request, child, delegated)
@@ -100,11 +100,11 @@ defmodule H.CodeMode.LiveAuthorizationTest do
     assert {{:error, "stale_invocation", _}, ^delegated} =
              Live.delegate(request.fence, stranger, child, delegated)
 
-    assert {{:error, "call_in_progress", _}, ^delegated} =
-             Live.delegate(request.fence, stranger, self(), delegated)
+    assert {:ok, concurrent} = Live.delegate(request.fence, stranger, self(), delegated)
+    assert concurrent.workers[3].code_mode_call_pids == %{child => true, stranger => true}
   end
 
-  test "delegation changes only after the previous child exits and stale child loses authority" do
+  test "delegation prunes dead children and stale child loses authority" do
     {request, state} = fixture()
     child = parked_child()
     next_child = parked_child()
@@ -120,6 +120,61 @@ defmodule H.CodeMode.LiveAuthorizationTest do
       assert {{:error, "invalid_delegate", _}, ^state} =
                Live.delegate(request.fence, invalid, self(), state)
     end
+  end
+
+  test "32 live delegates are admitted, with dead delegates pruned before replacement" do
+    {request, state} = fixture()
+    children = Enum.map(1..32, fn _ -> parked_child() end)
+
+    delegated =
+      Enum.reduce(children, state, fn child, state ->
+        assert {:ok, next} = Live.delegate(request.fence, child, self(), state)
+        next
+      end)
+
+    extra = parked_child()
+
+    assert {{:error, "call_limit", _}, ^delegated} =
+             Live.delegate(request.fence, extra, self(), delegated)
+
+    Enum.each(children, fn child ->
+      assert {{:ok, _}, _} = Live.authorize(request, child, delegated)
+    end)
+
+    [first | _] = children
+    ref = Process.monitor(first)
+    send(first, :stop)
+    assert_receive {:DOWN, ^ref, :process, ^first, :normal}
+    assert {:ok, replaced} = Live.delegate(request.fence, extra, self(), delegated)
+    assert map_size(replaced.workers[3].code_mode_call_pids) == 32
+    refute Map.has_key?(replaced.workers[3].code_mode_call_pids, first)
+  end
+
+  test "callback leases are not conversation-reentrant or reusable across calls" do
+    {request, state} = fixture()
+    lease = start_supervised!({H.WorkspaceLease, name: nil})
+    first = parked_child()
+    second = parked_child()
+    assert {:ok, state} = Live.delegate(request.fence, first, self(), state)
+    assert {:ok, state} = Live.delegate(request.fence, second, self(), state)
+    assert {{:ok, a}, state} = Live.authorize(request, first, state)
+    assert {{:ok, b}, state} = Live.authorize(request, second, state)
+    assert {{:ok, c}, _} = Live.authorize(request, first, state)
+    assert {"test", 1, {:code_mode, token}} = a.holder
+    assert is_reference(token)
+    assert a.holder != b.holder
+    assert a.holder != c.holder
+    key = {"host", System.tmp_dir!()}
+    assert :ok = H.WorkspaceLease.acquire(lease, key, a.holder, first)
+
+    assert {:error, {:workspace_busy, holder}} =
+             H.WorkspaceLease.acquire(lease, key, b.holder, second)
+
+    assert holder == a.holder
+    assert :ok = H.WorkspaceLease.release(lease, key, b.holder)
+
+    assert {:error, {:workspace_busy, ^holder}} =
+             H.WorkspaceLease.acquire(lease, key, c.holder, second)
   end
 
   test "delegation and child calls retain deadline, grants, drain and terminal checks" do

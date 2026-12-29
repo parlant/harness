@@ -494,7 +494,8 @@ defmodule H.CodeMode.ExecutionTest do
     assert_receive {:effect_written, child}, 5000
     state = :sys.get_state(s.server)
     [outer_task] = Enum.filter(Map.values(state.tasks), &(&1.kind == "tool_call"))
-    [%{pid: owner, code_mode_call_pid: ^child}] = Map.values(state.workers)
+    [%{pid: owner, code_mode_call_pids: delegates}] = Map.values(state.workers)
+    assert Map.has_key?(delegates, child)
     refute owner == child
 
     fence = %{

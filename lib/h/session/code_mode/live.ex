@@ -10,7 +10,7 @@ defmodule H.Session.CodeMode.Live do
   @error_truncation "\n[Error message truncated]"
   @error_fallback "Host tool call failed. Earlier effects remain; inspect arguments and retry explicitly."
 
-  # Runtime runs one callback at a time in a linked, monitored child registered
+  # Runtime runs up to 32 callbacks in linked, monitored children registered
   # by the outer worker before dispatch. Direct calls from the outer worker are
   # also accepted for embedded/fake evaluators. Neither handle is durable.
   def callback(fence, context) do
@@ -20,8 +20,8 @@ defmodule H.Session.CodeMode.Live do
   def delegate(fence, child, owner, state) do
     with :ok <- delegation_owner(fence, owner, state),
          {:ok, _task, worker} <- active_worker(fence, owner, state),
-         :ok <- available_delegate(worker, child) do
-      {:ok, put_in(state.workers[fence.attempt_id].code_mode_call_pid, child)}
+         {:ok, delegates} <- available_delegate(worker, child) do
+      {:ok, put_in(state.workers[fence.attempt_id].code_mode_call_pids, delegates)}
     else
       {:error, _, _} = error -> {error, state}
     end
@@ -38,6 +38,11 @@ defmodule H.Session.CodeMode.Live do
           else: worker
 
       state = put_in(state.workers[fence.attempt_id], worker)
+      # Never use the conversation-reentrant lease key for concurrent callbacks.
+      # This identity is runtime-only and unique even for direct evaluator calls.
+      dispatch =
+        Map.put(dispatch, :holder, {state.session_id, worker.conv_id, {:code_mode, make_ref()}})
+
       reply = if request.phase == :prepare, do: {:ok, dispatch}, else: :ok
       {reply, state}
     else
@@ -91,7 +96,8 @@ defmodule H.Session.CodeMode.Live do
 
     if fence.incarnation == state.incarnation and
          match?(%{task_id: id} when id == fence.task_id, worker) and
-         (pid == worker.pid or pid == worker.code_mode_call_pid) and
+         (pid == worker.pid or
+            (is_map_key(worker.code_mode_call_pids, pid) and Process.alive?(pid))) and
          match?(%{status: "running", checkpoint: %{"name" => "code"}}, task) and
          task.checkpoint["attempt_id"] == fence.attempt_id and not CodeMode.legacy?(task) and
          Tool.selected?("code", state.docs[worker.conv_id]["agent"]["tools"]) and
@@ -118,16 +124,17 @@ defmodule H.Session.CodeMode.Live do
   end
 
   defp available_delegate(worker, child) when is_pid(child) and node(child) == node() do
+    delegates = Map.filter(worker.code_mode_call_pids, fn {pid, _} -> Process.alive?(pid) end)
+
     cond do
       child == worker.pid or not Process.alive?(child) ->
         {:error, "invalid_delegate", "Code Mode callback must be a live local child process."}
 
-      is_pid(worker.code_mode_call_pid) and Process.alive?(worker.code_mode_call_pid) ->
-        {:error, "call_in_progress",
-         "Wait for the previous Code Mode callback to exit before delegating another."}
+      map_size(delegates) >= 32 and not is_map_key(delegates, child) ->
+        {:error, "call_limit", "A code invocation supports at most 32 concurrent host calls."}
 
       true ->
-        :ok
+        {:ok, Map.put(delegates, child, true)}
     end
   end
 
