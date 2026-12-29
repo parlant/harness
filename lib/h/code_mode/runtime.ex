@@ -8,7 +8,11 @@ defmodule H.CodeMode.Runtime do
   @max_frame 1_048_576
   @timeout 12_000
 
-  def run(request, opts \\ []) when is_map(request) and is_list(opts) do
+  @doc "Executes a single bounded JSON request in the external WASM runner."
+  @spec run(map(), keyword()) :: {:ok, term()} | {:error, String.t(), String.t()}
+  def run(request, opts \\ [])
+
+  def run(request, opts) when is_map(request) and is_list(opts) do
     executable = Keyword.get(opts, :executable) || System.get_env("H_CODE_MODE_RUNNER")
 
     with :ok <- validate_executable(executable),
@@ -17,9 +21,9 @@ defmodule H.CodeMode.Runtime do
 
       case H.CodeMode.Admission.acquire(admission) do
         {:ok, token} ->
-          result = invoke(executable, encoded, opts)
-
-          case result do
+          executable
+          |> invoke(encoded, opts)
+          |> case do
             {:exited, outcome} ->
               H.CodeMode.Admission.release(admission, token)
               outcome

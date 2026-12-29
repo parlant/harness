@@ -2,12 +2,22 @@ defmodule H.Test.CodeModeVmWrite do
   @moduledoc false
   @behaviour H.Tool
 
+  @impl true
   def name, do: "write"
+
+  @impl true
   def description, do: "Append an observable effect, then withhold its result until released."
+
+  @impl true
   def parameters_schema, do: H.Tools.Write.parameters_schema()
+
+  @impl true
   def replay, do: :unsafe
+
+  @impl true
   def mutating?, do: true
 
+  @impl true
   def execute(args, context) do
     path = Path.join(H.ExecutionEnv.cwd(context.env), args["path"])
     {:ok, file} = :file.open(path, [:append, :binary, :raw])

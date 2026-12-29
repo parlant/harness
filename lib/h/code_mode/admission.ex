@@ -10,18 +10,27 @@ defmodule H.CodeMode.Admission do
 
   @cleanup_ms 15_000
 
+  @doc "Starts the bounded Code Mode runner-admission server."
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, if(name, do: [name: name], else: []))
   end
 
+  @doc "Acquires an admission slot monitored against the calling process."
+  @spec acquire(GenServer.server()) :: {:ok, reference()} | {:error, :busy | :unavailable}
   def acquire(server \\ __MODULE__) do
     GenServer.call(server, {:acquire, self()})
   catch
     :exit, _ -> {:error, :unavailable}
   end
 
+  @doc "Releases an admission slot immediately after a confirmed runner exit."
+  @spec release(GenServer.server(), reference()) :: :ok
   def release(server, token), do: GenServer.cast(server, {:release, self(), token})
+
+  @doc "Retains an unconfirmed runner slot across the watchdog cleanup grace window."
+  @spec abandon(GenServer.server(), reference()) :: :ok
   def abandon(server, token), do: GenServer.cast(server, {:abandon, self(), token})
 
   @impl true
@@ -53,6 +62,7 @@ defmodule H.CodeMode.Admission do
     end
   end
 
+  @impl true
   def handle_cast({:abandon, owner, token}, state) do
     if state.slots[token] == owner, do: Process.send_after(self(), {:expired, token}, @cleanup_ms)
     {:noreply, state}
@@ -66,6 +76,7 @@ defmodule H.CodeMode.Admission do
     {:noreply, state}
   end
 
+  @impl true
   def handle_info({:expired, token}, state) do
     Process.demonitor(token, [:flush])
     {:noreply, %{state | slots: Map.delete(state.slots, token)}}

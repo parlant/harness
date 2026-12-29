@@ -323,62 +323,6 @@ defmodule HWeb.InboxComponents do
   end
 
   attr :session, :map, required: true
-  attr :current_session_id, :string, default: nil
-  attr :from_inbox, :boolean, default: true
-  attr :inbox_filter, InboxFilter, default: %InboxFilter{}
-  attr :compact, :boolean, default: false
-  attr :parent_cwd, :string, default: nil
-  attr :menu_id_prefix, :string, default: "inbox-row-actions-"
-  attr :show_branches, :boolean, required: true
-
-  defp session_node(assigns) do
-    children = Map.get(assigns.session, :children, [])
-    assigns = assign(assigns, :children, children)
-
-    ~H"""
-    <.session_row
-      session={@session}
-      current?={@current_session_id == @session.session_id}
-      from_inbox={@from_inbox}
-      inbox_filter={@inbox_filter}
-      compact={@compact}
-      parent_cwd={@parent_cwd}
-      menu_id_prefix={@menu_id_prefix}
-      branches_visible?={@show_branches and @session.branches != []}
-    />
-    <ul
-      :if={@show_branches and @session.branches != []}
-      class="inbox-branch-list"
-      aria-label="Branches"
-    >
-      <li :for={branch <- @session.branches} :key={branch.id}>
-        <.branch_row
-          session={@session}
-          branch={branch}
-          from_inbox={@from_inbox}
-          inbox_filter={@inbox_filter}
-          menu_id_prefix={@menu_id_prefix}
-        />
-      </li>
-    </ul>
-    <ul :if={@children != []} class="inbox-subsession-list">
-      <li :for={child <- @children} :key={child.session_id} class="inbox-subsession-item">
-        <.session_node
-          session={child}
-          current_session_id={@current_session_id}
-          from_inbox={@from_inbox}
-          inbox_filter={@inbox_filter}
-          compact={@compact}
-          show_branches={@show_branches}
-          parent_cwd={@session.cwd}
-          menu_id_prefix={@menu_id_prefix}
-        />
-      </li>
-    </ul>
-    """
-  end
-
-  attr :session, :map, required: true
   attr :current?, :boolean, default: false
   attr :from_inbox, :boolean, default: true
   attr :inbox_filter, InboxFilter, default: %InboxFilter{}
@@ -748,6 +692,145 @@ defmodule HWeb.InboxComponents do
     """
   end
 
+  attr :attention, :string, required: true
+  attr :needs_attention, :boolean, default: true
+  attr :subsession?, :boolean, default: false
+  attr :archived, :boolean, default: false
+  attr :gate?, :boolean, default: false
+
+  def status_indicator(%{archived: true} = assigns) do
+    ~H"""
+    <span class="inbox-status inbox-status-muted" title="Archived" aria-label="archived">○</span>
+    """
+  end
+
+  def status_indicator(%{attention: att} = assigns)
+      when att in ["error", "quarantined"] and (assigns.needs_attention or assigns.subsession?) do
+    ~H"""
+    <span
+      class="inbox-status inbox-status-error mono"
+      title={if @attention == "quarantined", do: "Quarantined", else: "Error — needs attention"}
+      aria-label={@attention}
+    >!</span>
+    """
+  end
+
+  def status_indicator(%{attention: "idle", subsession?: true} = assigns) do
+    ~H"""
+    <span
+      class="inbox-status inbox-status-subsession-idle"
+      title="Subsession idle"
+      aria-label="idle"
+    >○</span>
+    """
+  end
+
+  def status_indicator(%{attention: "idle", needs_attention: true} = assigns) do
+    ~H"""
+    <span
+      class="inbox-status inbox-status-idle"
+      title="Idle — ready for direction"
+      aria-label="idle"
+    >●</span>
+    """
+  end
+
+  def status_indicator(%{gate?: true} = assigns) do
+    ~H"""
+    <span class="inbox-status inbox-status-idle" title="Needs action" aria-label="needs action">◆</span>
+    """
+  end
+
+  def status_indicator(%{attention: "running"} = assigns) do
+    ~H"""
+    <span class="inbox-status inbox-status-running" title="Running" aria-label="running">
+      <span class="inbox-spinner" aria-hidden="true"></span>
+    </span>
+    """
+  end
+
+  def status_indicator(%{attention: "retrying"} = assigns) do
+    ~H"""
+    <span
+      class="inbox-status inbox-status-retrying"
+      title="Retrying after provider error"
+      aria-label="retrying"
+    >↻</span>
+    """
+  end
+
+  def status_indicator(%{attention: "sleeping"} = assigns) do
+    ~H"""
+    <span class="inbox-status inbox-status-sleeping" title="Retrying / sleeping" aria-label="sleeping">◷</span>
+    """
+  end
+
+  def status_indicator(assigns) do
+    ~H"""
+    <span
+      class="inbox-status inbox-status-muted"
+      title="Does not need attention"
+      aria-label={@attention}
+    >○</span>
+    """
+  end
+
+  attr :session, :map, required: true
+  attr :current_session_id, :string, default: nil
+  attr :from_inbox, :boolean, default: true
+  attr :inbox_filter, InboxFilter, default: %InboxFilter{}
+  attr :compact, :boolean, default: false
+  attr :parent_cwd, :string, default: nil
+  attr :menu_id_prefix, :string, default: "inbox-row-actions-"
+  attr :show_branches, :boolean, required: true
+
+  defp session_node(assigns) do
+    children = Map.get(assigns.session, :children, [])
+    assigns = assign(assigns, :children, children)
+
+    ~H"""
+    <.session_row
+      session={@session}
+      current?={@current_session_id == @session.session_id}
+      from_inbox={@from_inbox}
+      inbox_filter={@inbox_filter}
+      compact={@compact}
+      parent_cwd={@parent_cwd}
+      menu_id_prefix={@menu_id_prefix}
+      branches_visible?={@show_branches and @session.branches != []}
+    />
+    <ul
+      :if={@show_branches and @session.branches != []}
+      class="inbox-branch-list"
+      aria-label="Branches"
+    >
+      <li :for={branch <- @session.branches} :key={branch.id}>
+        <.branch_row
+          session={@session}
+          branch={branch}
+          from_inbox={@from_inbox}
+          inbox_filter={@inbox_filter}
+          menu_id_prefix={@menu_id_prefix}
+        />
+      </li>
+    </ul>
+    <ul :if={@children != []} class="inbox-subsession-list">
+      <li :for={child <- @children} :key={child.session_id} class="inbox-subsession-item">
+        <.session_node
+          session={child}
+          current_session_id={@current_session_id}
+          from_inbox={@from_inbox}
+          inbox_filter={@inbox_filter}
+          compact={@compact}
+          show_branches={@show_branches}
+          parent_cwd={@session.cwd}
+          menu_id_prefix={@menu_id_prefix}
+        />
+      </li>
+    </ul>
+    """
+  end
+
   attr :session, :map, required: true
   attr :branch, :map, required: true
   attr :from_inbox, :boolean, required: true
@@ -842,88 +925,5 @@ defmodule HWeb.InboxComponents do
       processing? -> ["is-processing"]
       true -> ["is-cleared"]
     end
-  end
-
-  attr :attention, :string, required: true
-  attr :needs_attention, :boolean, default: true
-  attr :subsession?, :boolean, default: false
-  attr :archived, :boolean, default: false
-  attr :gate?, :boolean, default: false
-
-  def status_indicator(%{archived: true} = assigns) do
-    ~H"""
-    <span class="inbox-status inbox-status-muted" title="Archived" aria-label="archived">○</span>
-    """
-  end
-
-  def status_indicator(%{attention: att} = assigns)
-      when att in ["error", "quarantined"] and (assigns.needs_attention or assigns.subsession?) do
-    ~H"""
-    <span
-      class="inbox-status inbox-status-error mono"
-      title={if @attention == "quarantined", do: "Quarantined", else: "Error — needs attention"}
-      aria-label={@attention}
-    >!</span>
-    """
-  end
-
-  def status_indicator(%{attention: "idle", subsession?: true} = assigns) do
-    ~H"""
-    <span
-      class="inbox-status inbox-status-subsession-idle"
-      title="Subsession idle"
-      aria-label="idle"
-    >○</span>
-    """
-  end
-
-  def status_indicator(%{attention: "idle", needs_attention: true} = assigns) do
-    ~H"""
-    <span
-      class="inbox-status inbox-status-idle"
-      title="Idle — ready for direction"
-      aria-label="idle"
-    >●</span>
-    """
-  end
-
-  def status_indicator(%{gate?: true} = assigns) do
-    ~H"""
-    <span class="inbox-status inbox-status-idle" title="Needs action" aria-label="needs action">◆</span>
-    """
-  end
-
-  def status_indicator(%{attention: "running"} = assigns) do
-    ~H"""
-    <span class="inbox-status inbox-status-running" title="Running" aria-label="running">
-      <span class="inbox-spinner" aria-hidden="true"></span>
-    </span>
-    """
-  end
-
-  def status_indicator(%{attention: "retrying"} = assigns) do
-    ~H"""
-    <span
-      class="inbox-status inbox-status-retrying"
-      title="Retrying after provider error"
-      aria-label="retrying"
-    >↻</span>
-    """
-  end
-
-  def status_indicator(%{attention: "sleeping"} = assigns) do
-    ~H"""
-    <span class="inbox-status inbox-status-sleeping" title="Retrying / sleeping" aria-label="sleeping">◷</span>
-    """
-  end
-
-  def status_indicator(assigns) do
-    ~H"""
-    <span
-      class="inbox-status inbox-status-muted"
-      title="Does not need attention"
-      aria-label={@attention}
-    >○</span>
-    """
   end
 end

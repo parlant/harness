@@ -3,6 +3,9 @@ defmodule HWeb.SessionRename do
 
   alias HWeb.Backend
 
+  @doc "Executes a `\"rename\"` command on `conversation_id` and fetches updated session detail."
+  @spec rename(String.t(), pos_integer() | String.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
   def rename(session_id, conversation_id, title) do
     envelope = %{
       "version" => 1,

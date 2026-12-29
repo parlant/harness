@@ -115,77 +115,13 @@ defmodule H.Session.Server.Tools do
     end
   end
 
-  defp stage_tool_result(tool_task, duration_ms, tool_res, state) do
-    now = System.system_time(:millisecond)
-    cid = tool_task.checkpoint["conversation_id"]
-    call_id = tool_task.checkpoint["call_id"]
-    name = tool_task.checkpoint["name"]
-
-    eph = Map.get(state.ephemeral, cid)
-    live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
-    state = Stream.clear_ephemeral_for_conv(state, cid)
-
-    {_result, out_map} = tool_res
-    out_map = H.CodeMode.ExecutionView.attach(out_map, tool_task, state.tasks)
-
-    {:ok, entry_id, store} = Storage.mint_id(state.store)
-    state = %{state | store: store}
-
-    is_error = Map.get(out_map, :is_error, false) == true
-
-    details =
-      out_map |> Map.get(:details, %{}) |> Schema.to_json_map() |> put_result_cwd(tool_task)
-
-    entry_data = %{
-      "tool_call_id" => call_id,
-      "name" => name,
-      "content" => Schema.to_json_map(Map.get(out_map, :content, [])),
-      "details" => details,
-      "is_error" => is_error,
-      "diagnostic" => Map.get(out_map, :diagnostic),
-      "duration_ms" => duration_ms
-    }
-
-    entry =
-      State.build_entry(
-        entry_id,
-        cid,
-        CodeMode.result_kind(tool_task),
-        CodeMode.entry_data(tool_task, entry_data, state.tasks),
-        now
-      )
-
-    state = State.record_entry(state, cid, entry_id)
-
-    done_task =
-      Task.complete(
-        tool_task,
-        %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
-        now
-      )
-
-    live = State.put_tool_status(live, call_id, "done")
-    state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
-
-    stage_after_tool_settled(
-      %{cid: cid, task: done_task, entry: entry, live: live, effects: [{:release_lease, cid}]},
-      state,
-      now
-    )
-  end
-
   @doc "Advances the owning generation's tool round after a tool task reaches terminal state."
   def stage_after_tool_settled(
-        %{
-          cid: cid,
-          task: %{checkpoint: %{"code_parent_id" => _}} = task,
-          entry: entry,
-          effects: effects
-        },
+        %{task: %{checkpoint: %{"code_parent_id" => _}}} = ctx,
         state,
         now
       ) do
-    CodeMode.stage_child_settled(cid, task, entry, state, now, effects)
+    CodeMode.stage_child_settled(ctx, state, now)
   end
 
   def stage_after_tool_settled(
@@ -648,6 +584,65 @@ defmodule H.Session.Server.Tools do
     do: task.kind == "tool_call" and task.checkpoint["replay"] != "safe"
 
   # Internal helpers
+
+  defp stage_tool_result(tool_task, duration_ms, tool_res, state) do
+    now = System.system_time(:millisecond)
+    cid = tool_task.checkpoint["conversation_id"]
+    call_id = tool_task.checkpoint["call_id"]
+    name = tool_task.checkpoint["name"]
+
+    eph = Map.get(state.ephemeral, cid)
+    live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
+    state = Stream.clear_ephemeral_for_conv(state, cid)
+
+    {_result, out_map} = tool_res
+    out_map = H.CodeMode.ExecutionView.attach(out_map, tool_task, state.tasks)
+
+    {:ok, entry_id, store} = Storage.mint_id(state.store)
+    state = %{state | store: store}
+
+    is_error = Map.get(out_map, :is_error, false) == true
+
+    details =
+      out_map |> Map.get(:details, %{}) |> Schema.to_json_map() |> put_result_cwd(tool_task)
+
+    entry_data = %{
+      "tool_call_id" => call_id,
+      "name" => name,
+      "content" => Schema.to_json_map(Map.get(out_map, :content, [])),
+      "details" => details,
+      "is_error" => is_error,
+      "diagnostic" => Map.get(out_map, :diagnostic),
+      "duration_ms" => duration_ms
+    }
+
+    entry =
+      State.build_entry(
+        entry_id,
+        cid,
+        CodeMode.result_kind(tool_task),
+        CodeMode.entry_data(tool_task, entry_data, state.tasks),
+        now
+      )
+
+    state = State.record_entry(state, cid, entry_id)
+
+    done_task =
+      Task.complete(
+        tool_task,
+        %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
+        now
+      )
+
+    live = State.put_tool_status(live, call_id, "done")
+    state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
+
+    stage_after_tool_settled(
+      %{cid: cid, task: done_task, entry: entry, live: live, effects: [{:release_lease, cid}]},
+      state,
+      now
+    )
+  end
 
   defp prepare_worker(cid, task, state, apply_effects_fn) do
     name = task.checkpoint["name"]

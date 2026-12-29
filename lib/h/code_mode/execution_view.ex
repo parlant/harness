@@ -4,6 +4,8 @@ defmodule H.CodeMode.ExecutionView do
   sequential plan, not history ancestry, supervision or cancellation authority.
   """
 
+  @doc "Projects a Code Mode plan parent task and task map into a plain-data sequential DAG."
+  @spec build(H.Task.t() | map(), %{optional(pos_integer()) => H.Task.t() | map()}) :: map()
   def build(parent, tasks) do
     children =
       Enum.map(Enum.take(parent.checkpoint["code_child_ids"] || [], 64), &Map.fetch!(tasks, &1))
@@ -38,6 +40,9 @@ defmodule H.CodeMode.ExecutionView do
     }
   end
 
+  @doc "Attaches `details[\"execution\"]` to a completed outer Code Mode plan result."
+  @spec attach(map(), H.Task.t() | map(), %{optional(pos_integer()) => H.Task.t() | map()}) ::
+          map()
   def attach(out, task, tasks) do
     if task.checkpoint["code_plan"] do
       put_in(out, [:details, "execution"], build(%{task | status: "terminal"}, tasks))

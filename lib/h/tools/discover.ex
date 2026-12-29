@@ -69,6 +69,7 @@ defmodule H.Tools.Discover do
     end
   end
 
+  @impl true
   def execute(_, _), do: unavailable()
 
   defp valid_names?([]), do: true

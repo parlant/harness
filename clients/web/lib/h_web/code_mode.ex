@@ -17,6 +17,8 @@ defmodule HWeb.CodeMode do
     {:nodes, {:list, {:map, @node_fields}, max_length: 64}, required: true}
   ]
 
+  @doc "Validates and extracts `details[\"execution\"]` for `\"code\"` tool results."
+  @spec execution(term(), term()) :: map() | nil
   def execution("code", %{"details" => %{"execution" => execution}}) do
     case H.Schema.validate_map(execution, @execution_fields) do
       {:ok, view} -> view
@@ -26,8 +28,10 @@ defmodule HWeb.CodeMode do
 
   def execution(_, _), do: nil
 
-  attr(:execution, :map, required: true)
+  @doc "Renders the accessible sequential Code Mode execution evidence table."
+  attr :execution, :map, required: true
 
+  @spec table(map()) :: Phoenix.LiveView.Rendered.t()
   def table(assigns) do
     ~H"""
     <div

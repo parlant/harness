@@ -99,6 +99,7 @@ defmodule H.MixProject do
           H.Session.Server.Recovery,
           H.Session.Server.WorkspaceWait,
           H.Session.Compaction,
+          H.Session.CodeMode,
           H.Session.Signals,
           H.Session.Subagents,
           H.Session.UserShell
@@ -111,6 +112,7 @@ defmodule H.MixProject do
           H.Extensions.Status,
           H.Harness,
           H.Harness.Coding,
+          H.Harness.CodeMode,
           H.Tool,
           H.Tools.Read,
           H.Tools.Write,
@@ -118,7 +120,17 @@ defmodule H.MixProject do
           H.Tools.Bash,
           H.Tools.SearchHistory,
           H.Tools.Subagent,
-          H.Tools.WaitSignal
+          H.Tools.WaitSignal,
+          H.Tools.Code,
+          H.Tools.Discover
+        ],
+        "Code Mode": [
+          H.CodeMode.Admission,
+          H.CodeMode.Catalogue,
+          H.CodeMode.ExecutionView,
+          H.CodeMode.Plan,
+          H.CodeMode.Result,
+          H.CodeMode.Runtime
         ],
         "Execution Environments": [
           H.EnvRegistry,

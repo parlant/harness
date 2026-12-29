@@ -19,16 +19,20 @@ defmodule H.Harness.CodeMode do
     }
   end
 
+  def tools(opts \\ [])
+
   @impl true
-  def tools(opts \\ []) do
+  def tools(opts) do
     case Keyword.fetch(opts, :tools) do
       {:ok, explicit} -> explicit
       :error -> H.Harness.Coding.tools(opts) ++ [H.Tools.Code, H.Tools.Discover]
     end
   end
 
+  def bootstrap_agent(env, overrides \\ %{}, opts \\ [])
+
   @impl true
-  def bootstrap_agent(env, overrides \\ %{}, opts \\ []) do
+  def bootstrap_agent(env, overrides, opts) do
     H.Harness.Coding.bootstrap_agent(env, overrides, Keyword.put(opts, :tools, tools(opts)))
   end
 

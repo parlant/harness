@@ -8,6 +8,32 @@ defmodule H.Tools.Code do
   """
   @behaviour H.Tool
 
+  @doc "Default coordinator timeout for a single Code Mode runner invocation."
+  @spec default_timeout_ms() :: pos_integer()
+  def default_timeout_ms, do: 15_000
+
+  @doc "Formats a successful JSON value into a `H.Tool.tool_output()` map."
+  @spec output(term()) :: H.Tool.tool_output()
+  def output(value) do
+    %{
+      content: [%{"type" => "text", "text" => JSON.encode!(value)}],
+      details: %{"code_value" => value},
+      is_error: false,
+      diagnostic: nil
+    }
+  end
+
+  @doc "Formats a structured diagnostic code and message into an error `H.Tool.tool_output()` map."
+  @spec error(String.t(), String.t()) :: H.Tool.tool_output()
+  def error(code, message) do
+    %{
+      content: [%{"type" => "text", "text" => message}],
+      details: %{},
+      is_error: true,
+      diagnostic: code
+    }
+  end
+
   @impl true
   def name, do: "code"
 
@@ -31,9 +57,9 @@ defmodule H.Tools.Code do
 
   @impl true
   def replay, do: :unsafe
+
   @impl true
   def mutating?, do: false
-  def default_timeout_ms, do: 15_000
 
   @impl true
   def execute(args, context) do
@@ -50,23 +76,5 @@ defmodule H.Tools.Code do
       {:ok, value} -> {:ok, output(value)}
       {:error, code, message} -> {:error, error(code, message)}
     end
-  end
-
-  def output(value) do
-    %{
-      content: [%{"type" => "text", "text" => JSON.encode!(value)}],
-      details: %{"code_value" => value},
-      is_error: false,
-      diagnostic: nil
-    }
-  end
-
-  def error(code, message) do
-    %{
-      content: [%{"type" => "text", "text" => message}],
-      details: %{},
-      is_error: true,
-      diagnostic: code
-    }
   end
 end

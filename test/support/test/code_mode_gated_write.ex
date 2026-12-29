@@ -1,12 +1,23 @@
 defmodule H.Test.CodeModeGatedWrite do
   @moduledoc false
   @behaviour H.Tool
+
+  @impl true
   def name, do: "write"
+
+  @impl true
   def description, do: "Controlled ambiguous write fixture."
+
+  @impl true
   def parameters_schema, do: H.Tools.Write.parameters_schema()
+
+  @impl true
   def replay, do: :unsafe
+
+  @impl true
   def mutating?, do: true
 
+  @impl true
   def execute(args, context) do
     path = Path.join(H.ExecutionEnv.cwd(context.env), args["path"])
     [{observer, _}] = Registry.lookup(H.CodeMode.TestObservers, context.session_id)

@@ -4,8 +4,31 @@ defmodule H.Task do
   transitions (`pending`, `running`, `waiting`, `sleeping`, `terminal`).
   """
 
+  @type owner :: :ownerless | {:conversation, pos_integer()} | {:task, pos_integer()} | String.t()
+
+  @type t :: %{
+          id: pos_integer(),
+          kind: String.t(),
+          version: pos_integer(),
+          status: String.t(),
+          owner: owner(),
+          checkpoint: map(),
+          outcome: map() | nil,
+          restarts: non_neg_integer(),
+          memos: map(),
+          cancel: term(),
+          cancelled: boolean(),
+          abort_reason: String.t() | nil,
+          wake: map() | nil,
+          started_at: integer() | nil,
+          ended_at: integer() | nil,
+          created_at: integer() | nil,
+          updated_at: integer() | nil,
+          blocked: term()
+        }
+
   @doc "Constructs a new durable task map."
-  @spec new(map()) :: map()
+  @spec new(map()) :: t()
   def new(attrs) when is_map(attrs) do
     now = Map.get(attrs, :created_at) || System.system_time(:millisecond)
 
