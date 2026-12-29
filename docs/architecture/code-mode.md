@@ -303,6 +303,21 @@ execution or VM-restart durability. Native/runtime integration and interruption
 coverage are separate from these surface tests. Optional real-runtime tests
 require `H_CODE_MODE_RUNNER`.
 
+The live-waits integration was validated with 992 core tests passing (one excluded),
+253 web tests passing (one excluded), and 12 editor-extension tests passing.
+Formatting, warnings-as-errors compilation, and usage-rule documentation validation
+passed. The updated native runner passed six Cargo tests, Clippy, smoke, and all
+31 protocol cases, including the 120-second deadline and 121-second watchdog cases.
+The native root-failure semantics require a freshly built runner; an earlier v2
+runner can still drain pending waits instead of promptly terminating on failure.
+
+Recovery evidence includes SIGKILL/fresh-BEAM signal consumption with a blocked
+live evaluator (no requeue or waiter/source restart), terminal ownership cleanup
+from file storage (cancel only, no submit/provider replay), coordinator crash
+cleanup, target admission tombstones, and ambiguous cleanup-commit failures.
+The ownership VM fixture seeds the terminal cleanup boundary; it is not a native
+WASM invocation running across a VM restart.
+
 These tests are not a sandbox certification. No OS sandbox, hard native RSS
 ceiling, independent escape audit, cross-platform distribution verification, or
 signed/notarized H.app verification is claimed here. Before distribution,
