@@ -251,6 +251,14 @@ the exact request, not whatever happens to be running in a reused child session.
 Recovery may cancel but never recreate a child, resubmit a prompt or resume source.
 Partial effects remain. See the [accepted ownership design](code-mode-waits.md).
 
+Exact live-request cancellation stays scoped through direct `subagent` tools in
+the cancelled run: `await` only detaches its watch, while `wait` cancels its
+memoized request off coordinator. A settled target is a no-op; a queued target is
+withdrawn; an active target must be the sole submission in its run. Ambiguous
+ownership fails closed, never falling back to a conversation-wide abort. Direct
+wait cleanup reuses its existing task memo and a completion marker, not an inner
+workflow. Ordinary direct-tool abort propagation is unchanged.
+
 ```javascript
 // Owned parallel review; failure of the invocation closes unfinished owned work.
 const reviews = await Promise.all(input.prompts.map(prompt =>

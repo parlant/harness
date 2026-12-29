@@ -9,6 +9,7 @@ defmodule H.Session.CodeMode.LiveSubagents do
   alias H.Session.Subagents.Dispatch
 
   @key "code_subagent_ownership"
+  @direct_cleanup "code_subagent_cleanup"
   @limit 32
   @session_limit 128
   @cleanup_concurrency 4
@@ -86,7 +87,7 @@ defmodule H.Session.CodeMode.LiveSubagents do
     end
   end
 
-  def pending?(task), do: Enum.any?(Map.get(task.memos, @key, []), &(&1["cleanup"] == "pending"))
+  def pending?(task), do: pending_records(task) != []
 
   # Each target runs independently: a suspended target cannot delay another
   # acknowledgment. Runtime backoff is disposable; only cancellation is retried.
@@ -102,8 +103,7 @@ defmodule H.Session.CodeMode.LiveSubagents do
       for {_id, task} <- state.tasks,
           pending?(task),
           closed?(task, state),
-          record <- task.memos[@key],
-          record["cleanup"] == "pending",
+          record <- pending_records(task),
           key = {task.id, record},
           ready_job?(jobs[key], now),
           do: key
@@ -223,14 +223,7 @@ defmodule H.Session.CodeMode.LiveSubagents do
   end
 
   defp acknowledge({id, record} = key, true, _job, state) do
-    task = state.tasks[id]
-
-    updated =
-      Enum.map(task.memos[@key], fn existing ->
-        if existing == record, do: Map.put(existing, "cleanup", "done"), else: existing
-      end)
-
-    task = %{task | memos: Map.put(task.memos, @key, updated)}
+    task = mark_cleaned(state.tasks[id], record)
 
     case persist(task, state) do
       {:ok, state} -> {:ok, Map.update!(state, :code_subagent_cleanup_jobs, &Map.delete(&1, key))}
@@ -242,6 +235,55 @@ defmodule H.Session.CodeMode.LiveSubagents do
     job = retry_job(job, System.monotonic_time(:millisecond))
     {:ok, put_in(state.code_subagent_cleanup_jobs[key], job)}
   end
+
+  # An exact cancellation can cross a direct wait without adding another
+  # ownership record/workflow. Its already-durable memo is the target, and the
+  # terminal abort reason is the intent. Only completion needs a memo marker.
+  defp pending_records(task) do
+    live = Enum.filter(Map.get(task.memos, @key, []), &(&1["cleanup"] == "pending"))
+
+    case task do
+      %{
+        kind: "tool_call",
+        status: "terminal",
+        abort_reason: "code_scope_closed",
+        memos:
+          %{
+            "mode" => "wait",
+            "child_session_id" => sid,
+            "child_request_id" => rid
+          } = memos
+      }
+      when is_binary(sid) and is_binary(rid) ->
+        if memos[@direct_cleanup] == "done" do
+          live
+        else
+          [
+            %{
+              "session_id" => sid,
+              "conversation_id" => memos["child_conversation_id"] || 1,
+              "request_id" => rid
+            }
+            | live
+          ]
+        end
+
+      _ ->
+        live
+    end
+  end
+
+  defp mark_cleaned(task, %{"cleanup" => "pending"} = record) do
+    updated =
+      Enum.map(task.memos[@key], fn existing ->
+        if existing == record, do: Map.put(existing, "cleanup", "done"), else: existing
+      end)
+
+    %{task | memos: Map.put(task.memos, @key, updated)}
+  end
+
+  defp mark_cleaned(task, _record),
+    do: %{task | memos: Map.put(task.memos, @direct_cleanup, "done")}
 
   defp prune_plans(state) do
     Map.update(state, :live_subagent_plans, %{}, fn plans ->

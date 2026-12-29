@@ -461,7 +461,7 @@ defmodule H.Session.Server.Tools do
             aborted_tool = Task.abort(tool_task, reason, now)
             acc_s = State.put_task(acc_s, aborted_tool)
 
-            {acc_s, subagent_effects} = subagent_abort_cleanup(tool_task, acc_s)
+            {acc_s, subagent_effects} = subagent_abort_cleanup(tool_task, reason, acc_s)
 
             waiting_workspace? = get_in(acc_s.workspace_waits, [cid, :task_id]) == tid
             held_lease? = tool_task.status == "running" and Map.has_key?(acc_s.held_leases, cid)
@@ -546,7 +546,7 @@ defmodule H.Session.Server.Tools do
     aborted_tool = Task.abort(tool_task, reason, now)
     state = State.put_task(state, aborted_tool)
 
-    {state, subagent_effects} = subagent_abort_cleanup(tool_task, state)
+    {state, subagent_effects} = subagent_abort_cleanup(tool_task, reason, state)
 
     was_waiting_workspace? = get_in(state.workspace_waits, [cid, :task_id]) == tool_task.id
     had_held_lease? = Map.has_key?(state.held_leases, cid) and tool_task.status == "running"
@@ -843,7 +843,7 @@ defmodule H.Session.Server.Tools do
     end
   end
 
-  defp subagent_abort_cleanup(tool_task, state) do
+  defp subagent_abort_cleanup(tool_task, reason, state) do
     case tool_task.memos do
       %{"child_session_id" => child_sid, "mode" => mode} = memos
       when is_binary(child_sid) and mode in ["wait", "await"] ->
@@ -860,7 +860,22 @@ defmodule H.Session.Server.Tools do
             do: [{:unwatch_subagent, child_sid, child_req_id}],
             else: []
 
-        {next_state, unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
+        abort_effects =
+          case {reason, mode, child_req_id} do
+            # Exact live ownership must not become conversation-wide ownership
+            # through a direct tool. Await observes; wait owns only its memoized
+            # request. Cleanup retries from that existing task, off coordinator.
+            {"code_scope_closed", "wait", rid} when is_binary(rid) ->
+              [:cleanup_code_subagents]
+
+            {"code_scope_closed", _, _} ->
+              []
+
+            _ ->
+              [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]
+          end
+
+        {next_state, unwatch_eff ++ abort_effects}
 
       _ ->
         {state, []}

@@ -115,6 +115,10 @@ defmodule H.Session.Server.Effects do
     Subagents.unwatch(child_sid, child_req_id, state)
   end
 
+  def apply_effect(:cleanup_code_subagents, state) do
+    H.Session.CodeMode.LiveSubagents.schedule(state)
+  end
+
   def apply_effect({:abort_subagent, child_sid, child_cid, reason}, state) do
     Subagents.abort_child(child_sid, child_cid, reason, state)
   end
