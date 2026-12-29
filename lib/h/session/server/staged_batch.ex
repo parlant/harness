@@ -12,6 +12,7 @@ defmodule H.Session.Server.StagedBatch do
 
   @enforce_keys [:raw_item]
   defstruct raw_item: nil,
+            state_before: nil,
             writes: [],
             conv_events: %{},
             submissions: [],
@@ -21,6 +22,7 @@ defmodule H.Session.Server.StagedBatch do
 
   @type t :: %__MODULE__{
           raw_item: term(),
+          state_before: nil | map(),
           writes: [H.Storage.write()],
           conv_events: %{pos_integer() => ConversationEvents.t()},
           submissions: [map()],

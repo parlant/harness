@@ -821,4 +821,101 @@ defmodule HWeb.BackendHTTPTest do
     assert {:error, :file_changed} =
              HTTP.save_workspace_agents("host", ctx.projects_dir, rev1, "stale\n", ctx.http_opts)
   end
+
+  test "SSEBridge handles missing session 404 for concurrent initial waiters, stalled initial snapshot timeout, and >64-commit ring eviction",
+       ctx do
+    start_supervised!({Task.Supervisor, name: HWeb.TaskSupervisor})
+
+    # 1. Two concurrent initial subscribers on a non-existent session both get {:error, :not_found}
+    waiters_404 =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          HTTP.subscribe_conversation("missing-sse-session", "1", self(), nil, ctx.http_opts)
+        end)
+      end
+
+    assert [{:error, :not_found}, {:error, :not_found}] = Task.await_many(waiters_404, 2_000)
+
+    # 2. Upstream returns 200 OK headers for SSE but stalls without sending initial snapshot:
+    #    bridge times out, unregisters itself, and replies {:error, :daemon_unavailable}
+    stalled_plug = fn conn, _opts ->
+      conn
+      |> Plug.Conn.put_resp_content_type("text/event-stream")
+      |> Plug.Conn.send_chunked(200)
+      |> then(fn c ->
+        receive do
+        after
+          300 -> c
+        end
+      end)
+    end
+
+    stalled_listener =
+      start_supervised!(
+        {Bandit, plug: stalled_plug, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
+        id: :stalled_sse_bandit
+      )
+
+    {:ok, {_ip, stalled_port}} = ThousandIsland.listener_info(stalled_listener)
+
+    stalled_opts =
+      ctx.http_opts
+      |> Keyword.put(:daemon_url, "http://127.0.0.1:#{stalled_port}")
+      |> Keyword.put(:subscribe_timeout_ms, 80)
+
+    assert {:error, :daemon_unavailable} = HTTP.subscribe_sessions(self(), stalled_opts)
+
+    # 3. Ring eviction past 64 commits: an evicted cursor (< ring_base_seq) fetches fresh from daemon
+    #    instead of returning a truncated partial replay!
+    assert {:ok, %{session: sess}} =
+             HTTP.create_session(%{"cwd" => ctx.projects_dir}, ctx.http_opts)
+
+    sid = sess.session_id
+
+    assert {:ok, {:snapshot, snap_seq, _}} =
+             HTTP.subscribe_conversation(sid, "1", self(), nil, ctx.http_opts)
+
+    for i <- 1..68 do
+      assert {:ok, _} =
+               HTTP.execute_command(
+                 sid,
+                 %{
+                   "version" => 1,
+                   "conversation_id" => 1,
+                   "request_id" => "ring-evict-#{i}",
+                   "command" => "submit",
+                   "args" => %{"type" => "write", "content" => "Msg #{i}"}
+                 },
+                 ctx.http_opts
+               )
+    end
+
+    # Wait until the 68th commit arrives on the bridge
+    last_seq =
+      Enum.reduce(1..68, snap_seq, fn _, _acc ->
+        assert_receive {:commit_frame, seq, _}, 2_000
+        seq
+      end)
+
+    assert last_seq >= snap_seq + 68
+
+    # Late subscriber with evicted cursor `snap_seq` must NOT lose the first 4 evicted commits:
+    late =
+      Task.async(fn ->
+        HTTP.subscribe_conversation(sid, "1", self(), snap_seq, ctx.http_opts)
+      end)
+
+    case Task.await(late, 3_000) do
+      {:ok, {:snapshot, fresh_seq, bin}} ->
+        assert fresh_seq >= snap_seq + 68
+        assert length(JSON.decode!(bin)["entries"]) == 50
+
+      {:ok, {:replay, frames}} ->
+        # If daemon replayed all 68 (impossible since daemon ring is also 64, so daemon sends snapshot!),
+        # ensure zero silent frame drops:
+        assert length(frames) >= 68
+    end
+
+    assert :ok = HTTP.unsubscribe_conversation(sid, "1", ctx.http_opts)
+  end
 end

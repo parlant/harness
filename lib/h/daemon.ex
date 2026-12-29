@@ -646,12 +646,7 @@ defmodule H.Daemon do
                   cwd: parent_entry.cwd
                 }
 
-                resolved_role =
-                  if Map.has_key?(params, :role) and not is_nil(Map.get(params, :role)) do
-                    Map.get(params, :role)
-                  else
-                    if Map.has_key?(params, :role), do: Map.get(params, :role), else: "subagent"
-                  end
+                resolved_role = Map.get(params, :role, "subagent")
 
                 {:ok, resolved_parent, resolved_role}
               end
@@ -898,15 +893,9 @@ defmodule H.Daemon do
         end
       else
         needs_attention =
-          case Map.fetch(params, "needs_attention") do
-            {:ok, v} when is_boolean(v) ->
-              v
-
-            _ ->
-              case Map.fetch(params, :needs_attention) do
-                {:ok, v} when is_boolean(v) -> v
-                _ -> true
-              end
+          case H.Schema.fetch_field(params, :needs_attention) do
+            {:ok, v} when is_boolean(v) -> v
+            _ -> true
           end
 
         case Catalog.set_archived(catalog, session_id, false, needs_attention: needs_attention) do
@@ -1261,15 +1250,7 @@ defmodule H.Daemon do
     catalog = Keyword.get(opts, :catalog, @default_catalog)
     pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
 
-    already_registered? =
-      subscriber_pid == self() and not is_nil(pubsub) and
-        Process.whereis(pubsub) != nil and
-        :catalog in Registry.keys(pubsub, self())
-
-    if subscriber_pid == self() and not is_nil(pubsub) and
-         Process.whereis(pubsub) != nil and not already_registered? do
-      Registry.register(pubsub, :catalog, nil)
-    end
+    newly_registered? = maybe_register_pubsub(pubsub, subscriber_pid, :catalog)
 
     try do
       %{seq: seq, sessions: entries} = Catalog.snapshot(catalog)
@@ -1286,11 +1267,7 @@ defmodule H.Daemon do
       {:ok, {:snapshot, seq, snapshot_json}}
     catch
       :exit, _ ->
-        if subscriber_pid == self() and not is_nil(pubsub) and
-             Process.whereis(pubsub) != nil and not already_registered? do
-          Registry.unregister(pubsub, :catalog)
-        end
-
+        if newly_registered?, do: maybe_unregister_pubsub(pubsub, :catalog)
         {:error, :catalog_unavailable}
     end
   end
@@ -1384,40 +1361,21 @@ defmodule H.Daemon do
 
   defp subscribe_cold_archived(entry, cid, subscriber_pid, pubsub, opts) do
     topic = {:conversation, entry.session_id, cid}
-
-    already_registered? =
-      subscriber_pid == self() and not is_nil(pubsub) and
-        Process.whereis(pubsub) != nil and
-        topic in Registry.keys(pubsub, self())
-
-    if subscriber_pid == self() and not is_nil(pubsub) and
-         Process.whereis(pubsub) != nil and not already_registered? do
-      Registry.register(pubsub, topic, nil)
-    end
+    newly_registered? = maybe_register_pubsub(pubsub, subscriber_pid, topic)
 
     case ColdSession.snapshot(entry, cid, opts, cold_default_model(opts)) do
       {:ok, result} ->
         {:ok, result}
 
       {:error, reason} ->
-        if subscriber_pid == self() and not is_nil(pubsub) and
-             Process.whereis(pubsub) != nil and not already_registered? do
-          Registry.unregister(pubsub, topic)
-        end
-
+        if newly_registered?, do: maybe_unregister_pubsub(pubsub, topic)
         {:error, reason}
     end
   end
 
   defp subscribe_live(entry, cid, subscriber_pid, last_event_id, pubsub, opts) do
     topic = {:conversation, entry.session_id, cid}
-
-    newly_registered? =
-      subscriber_pid == self() and not is_nil(pubsub) and
-        topic not in Registry.keys(pubsub, self())
-
-    if newly_registered?, do: Registry.register(pubsub, topic, nil)
-
+    newly_registered? = maybe_register_pubsub(pubsub, subscriber_pid, topic)
     subscriber = if subscriber_pid == self(), do: subscriber_pid
 
     case call_session(entry, opts, &Server.snapshot_or_replay(&1, cid, last_event_id, subscriber),
@@ -1427,7 +1385,7 @@ defmodule H.Daemon do
         {:ok, result}
 
       {:error, reason} ->
-        if newly_registered?, do: Registry.unregister(pubsub, topic)
+        if newly_registered?, do: maybe_unregister_pubsub(pubsub, topic)
         {:error, reason}
     end
   end
@@ -1475,29 +1433,19 @@ defmodule H.Daemon do
          {:ok, entry} <- Catalog.get_session(session_id, table),
          :ok <- Validation.ensure_not_quarantined(entry) do
       topic = {:submission, session_id, request_id}
-
-      can_register? =
-        subscriber_pid == self() and not is_nil(pubsub) and Process.whereis(pubsub) != nil
-
-      already_registered? = can_register? and topic in Registry.keys(pubsub, self())
-      newly_registered? = can_register? and not already_registered?
-
-      if newly_registered? do
-        Registry.register(pubsub, topic, nil)
-      end
-
+      newly_registered? = maybe_register_pubsub(pubsub, subscriber_pid, topic)
       watcher = Keyword.get(opts, :submission_runtime_watcher)
 
       case call_session(entry, opts, &Server.get_submission_outcome(&1, request_id, watcher)) do
         {:ok, %{status: status} = outcome} when status in @terminal_submission_statuses ->
-          if newly_registered?, do: Registry.unregister(pubsub, topic)
+          if newly_registered?, do: maybe_unregister_pubsub(pubsub, topic)
           {:ok, {:settled, outcome}}
 
         {:ok, pending_outcome} ->
           {:ok, {:pending, pending_outcome}}
 
         {:error, reason} ->
-          if newly_registered?, do: Registry.unregister(pubsub, topic)
+          if newly_registered?, do: maybe_unregister_pubsub(pubsub, topic)
           {:error, reason}
       end
     end
@@ -1510,12 +1458,29 @@ defmodule H.Daemon do
   def unwatch_submission(session_id, request_id, opts \\ [])
       when is_binary(session_id) and is_binary(request_id) and is_list(opts) do
     pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
+    maybe_unregister_pubsub(pubsub, {:submission, session_id, request_id})
+  end
 
+  defp maybe_register_pubsub(pubsub, subscriber_pid, topic) do
+    if subscriber_pid == self() and not is_nil(pubsub) and Process.whereis(pubsub) != nil and
+         topic not in Registry.keys(pubsub, self()) do
+      {:ok, _} = Registry.register(pubsub, topic, nil)
+      true
+    else
+      false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  defp maybe_unregister_pubsub(pubsub, topic) do
     if not is_nil(pubsub) and Process.whereis(pubsub) != nil do
-      Registry.unregister(pubsub, {:submission, session_id, request_id})
+      Registry.unregister(pubsub, topic)
     end
 
     :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "Formats a submission outcome map into its JSON wire representation."
@@ -1663,10 +1628,18 @@ defmodule H.Daemon do
     if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
       data_dir = Keyword.get(opts, :data_dir) || Application.get_env(:harness, :data_dir)
 
-      opts
-      |> Keyword.take([:accounts, :codex_account_policy, :compatible_providers, :model_discovery])
-      |> Map.new()
-      |> then(&Map.merge(config, &1))
+      overrides =
+        opts
+        |> Keyword.take([
+          :accounts,
+          :codex_account_policy,
+          :compatible_providers,
+          :model_discovery
+        ])
+        |> Map.new()
+
+      config
+      |> Map.merge(overrides)
       |> Map.put(:data_dir, data_dir)
     else
       config
@@ -1721,11 +1694,17 @@ defmodule H.Daemon do
   end
 
   defp ensure_runtime_open(opts) do
-    table = opts[:maintenance_table]
+    case opts[:maintenance_table] do
+      nil ->
+        :ok
 
-    if not is_nil(table) and not :ets.lookup_element(table, :open, 2, false),
-      do: {:error, :daemon_draining},
-      else: :ok
+      table ->
+        if :ets.lookup_element(table, :open, 2, false) == true,
+          do: :ok,
+          else: {:error, :daemon_draining}
+    end
+  rescue
+    ArgumentError -> {:error, :daemon_draining}
   end
 
   defp ensure_archive_unchanged(%{archived: archived}, %{archived: archived}), do: :ok
@@ -1803,7 +1782,8 @@ defmodule H.Daemon do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     if remaining > 0 do
-      wait_for_wrapper_change(wrapper_pid, opts[:registry], entry.session_id, min(remaining, 25))
+      registry = Keyword.get(opts, :registry, @default_registry)
+      wait_for_wrapper_change(wrapper_pid, registry, entry.session_id, min(remaining, 25))
       table = Keyword.get(opts, :catalog_table, @default_catalog_table)
 
       with {:ok, current} <- Catalog.get_session(entry.session_id, table),

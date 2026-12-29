@@ -137,6 +137,18 @@ defmodule H.StoreLock do
       {:error, :closed} ->
         :ok
 
+      {:error, reason} when reason in [:emfile, :enfile, :econnaborted, :eintr] ->
+        case :inet.sockname(listen_socket) do
+          {:ok, _} ->
+            receive do
+            after
+              50 -> accept_loop(listen_socket)
+            end
+
+          {:error, _} ->
+            :ok
+        end
+
       {:error, _other} ->
         :ok
     end
@@ -202,14 +214,31 @@ defmodule H.StoreLock do
         uid
 
       nil ->
-        uid =
-          case :os.cmd(~c"id -u") |> List.to_string() |> String.trim() do
-            "" -> System.get_env("UID") || "0"
-            resolved -> resolved
-          end
-
+        uid = resolve_numeric_uid()
         :persistent_term.put({__MODULE__, :current_uid}, uid)
         uid
     end
   end
+
+  defp resolve_numeric_uid do
+    ~c"id -u"
+    |> :os.cmd()
+    |> List.to_string()
+    |> String.trim()
+    |> case do
+      digits ->
+        if numeric_uid?(digits) do
+          digits
+        else
+          env_uid = System.get_env("UID") || ""
+          if numeric_uid?(env_uid), do: env_uid, else: "0"
+        end
+    end
+  end
+
+  defp numeric_uid?(str) when is_binary(str) and str != "" do
+    Regex.match?(~r/\A\d+\z/, str)
+  end
+
+  defp numeric_uid?(_), do: false
 end

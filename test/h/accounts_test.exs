@@ -677,4 +677,104 @@ defmodule H.AccountsTest do
                H.Accounts.set_codex_credits(accounts, %{"allow_credits" => "yes"}, policy)
     end
   end
+
+  describe "boundaries, worker failure recovery, drain probes, and redaction" do
+    test "configured?/1, idle?/2, drained?/2, active_refresh_count/2, and format_status/1 handle nil, dead, and active states" do
+      refute H.Accounts.configured?(nil)
+      assert H.Accounts.idle?(nil, 1_000)
+      assert H.Accounts.drained?(nil, 1_000)
+      assert H.Accounts.active_refresh_count(nil, 1_000) == 0
+
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _}
+      assert H.Accounts.idle?(dead, 1_000)
+      assert H.Accounts.drained?(dead, 1_000)
+      assert H.Accounts.active_refresh_count(dead, 1_000) == 0
+
+      dir =
+        Path.join(System.tmp_dir!(), "h-accounts-probes-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(dir)
+      File.chmod!(dir, 0o700)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      gate = make_ref()
+      parent = self()
+
+      http = fn opts ->
+        if String.ends_with?(opts[:url] || "", "/usercode") do
+          send(parent, {:login_http_worker, self()})
+
+          receive do
+            {:release, ^gate} ->
+              response(200, %{
+                "device_auth_id" => "secret-device-id",
+                "user_code" => "ABCD-1234",
+                "interval" => "5"
+              })
+          end
+        else
+          response(500, %{})
+        end
+      end
+
+      name = :"H.Accounts.ProbeTest.#{System.unique_integer([:positive])}"
+
+      pid =
+        start_supervised!({H.Accounts, data_dir: dir, name: name, sources: ["work"], http: http})
+
+      assert H.Accounts.configured?(name) == true
+      assert H.Accounts.configured?(pid) == true
+
+      assert {:ok, _} =
+               H.Accounts.put_api_key(pid, %{
+                 "provider" => "openai",
+                 "source" => "primary",
+                 "api_key" => "sk-secret-vault-key-999"
+               })
+
+      # format_status redacts vault secrets across state, message, reason, and log
+      sys_dump = inspect(:sys.get_status(pid))
+      refute sys_dump =~ "sk-secret-vault-key-999"
+
+      assert H.Accounts.format_status(%{
+               state: %{keys: "sk-secret-vault-key-999"},
+               message: "sk-secret-vault-key-999",
+               reason: "sk-secret-vault-key-999",
+               log: ["sk-secret-vault-key-999"]
+             }) == %{state: :redacted, message: :redacted, reason: :redacted, log: []}
+
+      # Start device login: idle? becomes false, while drained? stays true (logins don't block drain)
+      assert {:ok, %{operation: op_id}} =
+               H.Accounts.start(pid, %{
+                 "provider" => "openai_codex",
+                 "request_id" => "req-probe-1",
+                 "source" => "work"
+               })
+
+      assert_receive {:login_http_worker, login_worker}
+      refute H.Accounts.idle?(pid, 1_000)
+      assert H.Accounts.drained?(pid, 1_000)
+      assert H.Accounts.active_refresh_count(pid, 1_000) == 0
+
+      # Killing the login worker transitions receipt to failed/login_worker_lost and restores idle?
+      Process.exit(login_worker, :kill)
+      _ = :sys.get_state(pid)
+      assert H.Accounts.idle?(pid, 1_000)
+
+      assert {:ok, %{state: "failed", reason: "login_worker_lost"}} =
+               H.Accounts.operation(pid, :status, %{"operation" => op_id})
+
+      # Enforces max 8 sources boundary on add/2
+      for idx <- 2..8 do
+        assert {:ok, _} = H.Accounts.add(pid, %{"source" => "acct#{idx}"})
+      end
+
+      assert {:error, :too_many_account_sources} =
+               H.Accounts.add(pid, %{"source" => "acct9"})
+
+      assert :ok = GenServer.stop(pid)
+    end
+  end
 end

@@ -384,6 +384,84 @@ defmodule HSetup.SetupTaskTest do
     end
   end
 
+  test "returns clean Mix.Error when systemctl fails or is non-executable or unit path has unsafe chars",
+       %{
+         tmp_dir: tmp_dir,
+         key_good: key_good,
+         good_pub: good_pub
+       } do
+    tar = build_fixture_tarball!(tmp_dir, "0.1.0", "linux-x86_64")
+    name = "harness-v0.1.0-linux-x86_64.tar.gz"
+    sums = "#{sha256_hex(tar)}  #{name}\n"
+    sig = sign_bytes!(tmp_dir, key_good, "linux_err_sums", sums)
+
+    routes = %{
+      "/SHA256SUMS" => sums,
+      "/SHA256SUMS.sig" => sig,
+      "/#{name}" => tar
+    }
+
+    {port, stop_server} = start_loopback_http!(routes)
+    on_exit(stop_server)
+
+    # 1. Unsafe quote character in data_dir rejected before writing unit file
+    assert_raise Mix.Error, ~r/unsupported characters/, fn ->
+      Mix.Tasks.H.Setup.run([
+        "--release-url",
+        "http://127.0.0.1:#{port}",
+        "--target",
+        "linux-x86_64",
+        "--prefix",
+        Path.join(tmp_dir, "p1"),
+        "--bin-dir",
+        Path.join(tmp_dir, "b1"),
+        "--data-dir",
+        Path.join(tmp_dir, "bad\"dir"),
+        "--service",
+        "--signer-pubkey",
+        good_pub
+      ])
+    end
+
+    # 2. Non-zero systemctl exit code with invalid UTF-8 bytes in output is sanitized cleanly
+    fake_bin = Path.join(tmp_dir, "bad_sc_bin")
+    File.mkdir_p!(fake_bin)
+    fake_sc = Path.join(fake_bin, "systemctl")
+    File.write!(fake_sc, <<"#!/bin/sh\nprintf 'unit failed ", 0xFF, "'\nexit 2\n">>)
+    File.chmod!(fake_sc, 0o755)
+
+    old_path = System.get_env("PATH")
+    old_xdg = System.get_env("XDG_CONFIG_HOME")
+    System.put_env("PATH", "#{fake_bin}:#{old_path}")
+    System.put_env("XDG_CONFIG_HOME", Path.join(tmp_dir, "xdg_err"))
+
+    on_exit(fn ->
+      System.put_env("PATH", old_path)
+
+      if old_xdg,
+        do: System.put_env("XDG_CONFIG_HOME", old_xdg),
+        else: System.delete_env("XDG_CONFIG_HOME")
+    end)
+
+    assert_raise Mix.Error, ~r/systemctl --user daemon-reload exited 2: unit failed/, fn ->
+      Mix.Tasks.H.Setup.run([
+        "--release-url",
+        "http://127.0.0.1:#{port}",
+        "--target",
+        "linux-x86_64",
+        "--prefix",
+        Path.join(tmp_dir, "p2"),
+        "--bin-dir",
+        Path.join(tmp_dir, "b2"),
+        "--data-dir",
+        Path.join(tmp_dir, "d2"),
+        "--service",
+        "--signer-pubkey",
+        good_pub
+      ])
+    end
+  end
+
   defp build_fixture_tarball!(tmp_dir, version, target) do
     stage = Path.join(tmp_dir, "fixture-#{version}-#{target}")
     root_name = "harness-v#{version}-#{target}"

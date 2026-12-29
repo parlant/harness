@@ -100,10 +100,23 @@ defmodule H.ExecutionEnv.Host.FileSystem do
         args: ["fs", "ls", path]
       ])
 
+    os_pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, pid} -> pid
+        _ -> nil
+      end
+
     deadline = System.monotonic_time(:millisecond) + @timeout_ms
 
     try do
-      receive_output(port, <<>>, deadline)
+      case receive_output(port, <<>>, deadline) do
+        {:error, reason} = err when reason in [:timeout, :file_too_large] ->
+          kill_os_pid(os_pid)
+          err
+
+        other ->
+          other
+      end
     after
       safe_close_port(port)
       flush_port_messages(port)
@@ -112,6 +125,21 @@ defmodule H.ExecutionEnv.Host.FileSystem do
     ArgumentError -> {:error, :eio}
     ErlangError -> {:error, :eio}
   end
+
+  defp kill_os_pid(os_pid) when is_integer(os_pid) and os_pid > 0 do
+    case System.find_executable("kill") do
+      exe when is_binary(exe) ->
+        _ = System.cmd(exe, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+        :ok
+
+      nil ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp kill_os_pid(_), do: :ok
 
   defp safe_close_port(port) do
     if Port.info(port) != nil, do: Port.close(port)

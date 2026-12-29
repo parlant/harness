@@ -482,6 +482,196 @@ defmodule H.RemoteAgent.HTTPTest do
     |> Enum.map_join("", fn %{"data_b64" => b64} -> Base.decode64!(b64) end)
   end
 
+  describe "HTTP supervisor boundaries, token redaction, agent_down 503 parity, and malformed wire handling" do
+    test "validates HTTP supervisor options and omits plaintext bearer token from supervisor state" do
+      for bad_opts <- [
+            [token: ""],
+            [token: "   "],
+            [token: 123],
+            [token: "valid-secret", ip: nil],
+            [token: "valid-secret", port: -1],
+            [token: "valid-secret", port: 70_000],
+            [token: "valid-secret", env: :invalid_env]
+          ] do
+        assert_raise ArgumentError, fn -> RemoteAgent.HTTP.init(bad_opts) end
+      end
+
+      secret = "ultra-secret-remote-bearer-token-777"
+
+      sup =
+        start_supervised!(
+          {RemoteAgent.HTTP,
+           token: %H.Credentials.Redacted{value: secret}, port: 0, id: "redacted-http"},
+          id: :redacted_http_sup
+        )
+
+      refute inspect(:sys.get_state(sup)) =~ secret
+      refute inspect(:sys.get_status(sup)) =~ secret
+      url = RemoteAgent.HTTP.endpoint_url(sup)
+      client = RemoteAgent.Client.new(url, token: %H.Credentials.Redacted{value: secret})
+      assert %{id: "redacted-http"} = RemoteAgent.descriptor(client)
+    end
+
+    test "returns 503 agent_down across GET and POST routes when ETS agent handle is empty and round-trips to {:agent_down, _}" do
+      token = "router-down-token"
+      table = :ets.new(:empty_remote_agent_table, [:set, :public])
+
+      router_opts = [
+        agent: {:ets, table},
+        token_digest: :crypto.hash(:sha256, token)
+      ]
+
+      listener =
+        start_supervised!(
+          {Bandit,
+           plug: {H.RemoteAgent.HTTP.Router, router_opts},
+           ip: {127, 0, 0, 1},
+           port: 0,
+           startup_log: false},
+          id: :down_router_bandit
+        )
+
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(listener)
+      url = "http://127.0.0.1:#{port}"
+      client = RemoteAgent.Client.new(url, token: token)
+
+      assert {:error, {:agent_down, _}} = RemoteAgent.Client.fetch_descriptor(client)
+      assert {:error, {:agent_down, _}} = RemoteAgent.bind_cwd(client, "/tmp")
+      assert {:error, {:agent_down, _}} = RemoteAgent.resolve_path(client, "a.txt")
+      assert {:error, {:agent_down, _}} = RemoteAgent.read_file_bytes(client, "a.txt")
+      assert {:error, {:agent_down, _}} = RemoteAgent.write_file(client, "a.txt", "hi")
+      assert {:error, {:agent_down, _}} = RemoteAgent.exec(client, {:shell, "echo hi"})
+    end
+
+    test "rejects malformed HTTP requests, bad fences, and auto-fence JSON encoding on /v1/exec/fences",
+         %{url: url, token: token} do
+      auth = [{"authorization", "Bearer #{token}"}]
+
+      # Bad auth headers -> 401
+      for hdrs <- [
+            [],
+            [{"authorization", "Basic abc"}],
+            [{"authorization", "Bearer"}],
+            [{"authorization", "Bearer    "}]
+          ] do
+        assert Req.get!("#{url}/v1/descriptor", headers: hdrs, retry: false).status == 401
+      end
+
+      # Case-insensitive Bearer scheme succeeds
+      assert Req.get!("#{url}/v1/descriptor",
+               headers: [{"authorization", "bEaReR #{token}"}],
+               retry: false
+             ).status == 200
+
+      # Wrong Content-Type -> 415; malformed JSON -> 400; unknown route -> 404
+      assert Req.post!("#{url}/v1/fs/resolve_path",
+               headers: [{"content-type", "text/plain"} | auth],
+               body: ~s({"path":"a"}),
+               retry: false
+             ).status == 415
+
+      assert Req.post!("#{url}/v1/fs/resolve_path",
+               headers: [{"content-type", "application/json"} | auth],
+               body: "{broken",
+               retry: false
+             ).status == 400
+
+      assert Req.get!("#{url}/v1/unknown", headers: auth, retry: false).status == 404
+
+      # Invalid payloads / malformed fence types -> 422
+      for {path, payload} <- [
+            {"/v1/fs/resolve_path", %{"path" => 123}},
+            {"/v1/fs/write_file", %{"path" => "a.txt", "content_b64" => "!!!not_base64!!!"}},
+            {"/v1/fs/write_file", %{"path" => "a.txt"}},
+            {"/v1/exec/renew",
+             %{
+               "fence" => %{
+                 "session_id" => "s",
+                 "incarnation" => "bad",
+                 "task_id" => 1,
+                 "attempt_id" => 1
+               },
+               "lease_ms" => 1000
+             }},
+            {"/v1/exec/stream", %{"command" => %{"type" => "argv", "argv" => []}}}
+          ] do
+        assert Req.post!("#{url}#{path}", headers: auth, json: payload, retry: false).status ==
+                 422
+      end
+
+      # Auto-fence (POST /v1/exec/stream without "fence") encodes cleanly in GET /v1/exec/fences!
+      parent = self()
+
+      stream_task =
+        Task.async(fn ->
+          Req.post!("#{url}/v1/exec/stream",
+            headers: auth,
+            json: %{"command" => %{"type" => "shell", "command" => "echo ready; sleep 0.15"}},
+            into: fn {:data, chunk}, acc ->
+              if chunk =~ "output", do: send(parent, :auto_stream_started)
+              {:cont, acc}
+            end,
+            retry: false
+          )
+        end)
+
+      assert_receive :auto_stream_started, 2_000
+      fences_resp = Req.get!("#{url}/v1/exec/fences", headers: auth, retry: false)
+      assert fences_resp.status == 200
+      assert is_list(fences_resp.body["fences"])
+      _ = Task.await(stream_task, 3_000)
+    end
+
+    test "Client handles malformed server JSON, invalid base64, and invalid NDJSON frames without crashing" do
+      token = "mock-token"
+
+      stub_plug = fn conn, _opts ->
+        conn = Plug.Conn.put_resp_content_type(conn, "application/json")
+
+        case conn.request_path do
+          "/v1/fs/bind_cwd" ->
+            Plug.Conn.send_resp(conn, 200, ~s({"unexpected":1}))
+
+          "/v1/fs/read_lines" ->
+            Plug.Conn.send_resp(conn, 200, ~s({"unexpected":1}))
+
+          "/v1/fs/read_bytes" ->
+            Plug.Conn.send_resp(conn, 200, ~s({"content_b64":"***bad***"}))
+
+          "/v1/fs/list_dir" ->
+            Plug.Conn.send_resp(conn, 200, ~s({"entries":["not_a_map"]}))
+
+          "/v1/exec/stream" ->
+            conn = Plug.Conn.send_chunked(conn, 200)
+
+            {:ok, conn} =
+              Plug.Conn.chunk(
+                conn,
+                ~s({"type":"result","result":{"exit_code":0,"output_b64":"***bad***"}}\n)
+              )
+
+            conn
+        end
+      end
+
+      listener =
+        start_supervised!(
+          {Bandit, plug: stub_plug, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
+          id: :malformed_wire_bandit
+        )
+
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(listener)
+      client = RemoteAgent.Client.new("http://127.0.0.1:#{port}", token: token)
+
+      assert {:error, :invalid_response} = RemoteAgent.bind_cwd(client, "/tmp")
+      assert {:error, :invalid_response} = RemoteAgent.read_file_lines(client, "a.txt")
+      assert {:error, :invalid_base64} = RemoteAgent.read_file_bytes(client, "a.txt")
+      assert {:error, :invalid_response} = RemoteAgent.list_dir(client, ".")
+      assert {:error, :invalid_base64} = RemoteAgent.exec(client, {:shell, "echo hi"})
+      assert {:error, :invalid_command} = RemoteAgent.exec(client, {:argv, []})
+    end
+  end
+
   defp wait_until(fun, timeout_ms) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
     do_wait_until(fun, deadline)

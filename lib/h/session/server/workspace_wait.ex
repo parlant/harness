@@ -44,7 +44,7 @@ defmodule H.Session.Server.WorkspaceWait do
 
         task = state.tasks[wait.task_id]
 
-        if (not state.storage_failed and not State.draining?(state) and task) &&
+        if not state.storage_failed and not State.draining?(state) and not is_nil(task) and
              task.status == "pending" do
           effect = if task.kind == "user_shell", do: :spawn_user_shell, else: :spawn_tool
           {[{effect, cid, task.id}], state}

@@ -232,4 +232,180 @@ defmodule H.HarnessTest do
       assert overrides["instructions"] == "at 25th parent hop\n\nleaf"
     end
   end
+
+  describe "apply_prepare_context/4 and safe_project_response/3 boundaries and unhappy paths" do
+    defmodule EdgeHarness do
+      @behaviour H.Harness
+
+      @impl true
+      def id, do: "edge"
+
+      @impl true
+      def descriptor, do: %{id: "edge", name: "Edge", description: "Edge test harness"}
+
+      @impl true
+      def tools(_opts \\ []), do: []
+
+      @impl true
+      def bootstrap_agent(_env, overrides \\ %{}, _opts \\ []), do: {:ok, overrides}
+
+      @impl true
+      def prepare_context(%{mode: :ok_exact_budget}, _opts) do
+        {:ok,
+         %{
+           prepend_system: [String.duplicate("a", 16_384)],
+           append_system: [String.duplicate("b", 8_192)],
+           ephemeral_context: [String.duplicate("c", 8_192)]
+         }}
+      end
+
+      def prepare_context(%{mode: :over_budget}, _opts) do
+        {:ok,
+         %{
+           prepend_system: [String.duplicate("a", 16_384)],
+           append_system: [String.duplicate("b", 16_385)]
+         }}
+      end
+
+      def prepare_context(%{mode: {:return, val}}, _opts), do: val
+      def prepare_context(%{mode: :raise_secret}, _opts), do: raise("leaked Bearer sk-secret-999")
+      def prepare_context(%{mode: :throw_val}, _opts), do: throw(:bad_hook)
+
+      def prepare_context(%{mode: {:hang_trap_exit, parent}}, _opts) do
+        Process.flag(:trap_exit, true)
+        send(parent, {:callback_started, self()})
+
+        receive do
+          :never -> {:ok, %{}}
+        end
+      end
+
+      @impl true
+      def project_response(%{mode: :raise}, _scope), do: raise("boom")
+      def project_response(%{mode: :bad}, _scope), do: {:ok, %{bad_pid: self()}}
+
+      def project_response(%{mode: :oversized}, _scope),
+        do: {:ok, %{"blob" => String.duplicate("x", 5_000)}}
+
+      def project_response(%{mode: :ok}, _scope), do: {:ok, %{"tag" => "clean", "n" => 42}}
+    end
+
+    test "enforces exact 32 KiB budget, preserves system message blocks, and rejects malformed contributions" do
+      base_req = %{
+        messages: [
+          %{
+            role: "system",
+            content: [
+              %{type: "text", text: "Base rule"},
+              %{type: "cache_hint", ttl: "5m"}
+            ]
+          },
+          %{role: "user", content: [%{type: "text", text: "Hi"}]}
+        ]
+      }
+
+      assert {:ok, prepared} =
+               Harness.apply_prepare_context(
+                 EdgeHarness,
+                 %{mode: :ok_exact_budget},
+                 base_req,
+                 []
+               )
+
+      [sys_msg, ephem_msg, user_msg] = prepared.messages
+      assert sys_msg.role == "system"
+
+      assert [%{type: "text", text: merged_sys}, %{type: "cache_hint", ttl: "5m"}] =
+               sys_msg.content
+
+      assert merged_sys =~ "Base rule"
+      assert ephem_msg.role == "user"
+      assert user_msg.role == "user"
+
+      # 32,769 bytes fails closed with context_budget_exceeded
+      assert {:error,
+              %{code: "context_preparation_failed", retryable: false, message: budget_msg}} =
+               Harness.apply_prepare_context(EdgeHarness, %{mode: :over_budget}, base_req, [])
+
+      assert budget_msg =~ "32 KiB"
+
+      # Also handles binary content on leading system message without crashing
+      bin_sys_req = %{messages: [%{role: "system", content: "Binary system"}]}
+
+      assert {:ok, %{messages: [%{content: [%{text: bin_merged}]}]}} =
+               Harness.apply_prepare_context(
+                 EdgeHarness,
+                 %{mode: {:return, {:ok, %{append_system: ["Extra"]}}}},
+                 bin_sys_req,
+                 []
+               )
+
+      assert bin_merged == "Binary system\n\nExtra"
+
+      # Malformed contribution shapes fail closed
+      for bad <- [
+            :not_a_tuple,
+            {:ok, :not_a_map},
+            {:ok, %{unknown_key: ["x"]}},
+            {:ok, %{prepend_system: [123]}},
+            {:ok, %{prepend_system: [<<0xFF>>]}}
+          ] do
+        assert {:error, %{code: "context_preparation_failed", retryable: false}} =
+                 Harness.apply_prepare_context(EdgeHarness, %{mode: {:return, bad}}, base_req, [])
+      end
+    end
+
+    test "redacts secrets on callback crash, kills trap_exit callbacks on timeout and caller death, and isolates project_response" do
+      base_req = %{messages: []}
+
+      assert {:error, %{code: "context_preparation_failed", message: msg}} =
+               Harness.apply_prepare_context(EdgeHarness, %{mode: :raise_secret}, base_req, [])
+
+      refute msg =~ "sk-secret-999"
+
+      assert {:error, %{code: "context_preparation_failed"}} =
+               Harness.apply_prepare_context(EdgeHarness, %{mode: :throw_val}, base_req, [])
+
+      # Trapping callback is killed promptly on normal timeout
+      assert {:error, %{code: "context_preparation_failed", message: timeout_msg}} =
+               Harness.apply_prepare_context(
+                 EdgeHarness,
+                 %{mode: {:hang_trap_exit, self()}},
+                 base_req,
+                 prepare_context_timeout_ms: 30
+               )
+
+      assert timeout_msg =~ "timed out"
+      assert_receive {:callback_started, cb_pid}
+      cb_mon = Process.monitor(cb_pid)
+      assert_receive {:DOWN, ^cb_mon, :process, ^cb_pid, _}, 500
+
+      # Trapping callback is also killed promptly when caller process dies mid-hook
+      parent = self()
+
+      caller =
+        spawn(fn ->
+          _ =
+            Harness.apply_prepare_context(
+              EdgeHarness,
+              %{mode: {:hang_trap_exit, parent}},
+              base_req,
+              prepare_context_timeout_ms: 5_000
+            )
+        end)
+
+      assert_receive {:callback_started, cb_pid2}
+      cb_mon2 = Process.monitor(cb_pid2)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^cb_mon2, :process, ^cb_pid2, _}, 500
+
+      # safe_project_response fails open to :ignore on raise, runtime handles, or >4 KiB payloads
+      assert Harness.safe_project_response(EdgeHarness, %{mode: :raise}, %{}) == :ignore
+      assert Harness.safe_project_response(EdgeHarness, %{mode: :bad}, %{}) == :ignore
+      assert Harness.safe_project_response(EdgeHarness, %{mode: :oversized}, %{}) == :ignore
+
+      assert Harness.safe_project_response(EdgeHarness, %{mode: :ok}, %{}) ==
+               {:ok, %{"tag" => "clean", "n" => 42}}
+    end
+  end
 end

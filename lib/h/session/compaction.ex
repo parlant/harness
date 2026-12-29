@@ -105,49 +105,63 @@ defmodule H.Session.Compaction do
   def auto_boundary(_, _, _, _, _, _, _), do: nil
 
   defp estimated_json_bytes_exceed?(term, max_bytes) do
-    estimate_json_bytes(term, max_bytes + 1) <= 0
+    rem = estimate_json_bytes(term, max_bytes + 1, :fast)
+
+    cond do
+      rem <= 0 ->
+        true
+
+      (max_bytes + 1 - rem) * 6 <= max_bytes ->
+        false
+
+      true ->
+        estimate_json_bytes(term, max_bytes + 1, :exact) <= 0
+    end
   end
 
-  defp estimate_json_bytes(_term, remaining) when remaining <= 0, do: 0
-  defp estimate_json_bytes(nil, remaining), do: remaining - 4
-  defp estimate_json_bytes(true, remaining), do: remaining - 4
-  defp estimate_json_bytes(false, remaining), do: remaining - 5
+  defp estimate_json_bytes(_term, remaining, _mode) when remaining <= 0, do: 0
+  defp estimate_json_bytes(nil, remaining, _mode), do: remaining - 4
+  defp estimate_json_bytes(true, remaining, _mode), do: remaining - 4
+  defp estimate_json_bytes(false, remaining, _mode), do: remaining - 5
 
-  defp estimate_json_bytes(atom, remaining) when is_atom(atom),
-    do: remaining - (byte_size(Atom.to_string(atom)) + 2)
+  defp estimate_json_bytes(atom, remaining, mode) when is_atom(atom),
+    do: estimate_json_bytes(Atom.to_string(atom), remaining, mode)
 
-  defp estimate_json_bytes(bin, remaining) when is_binary(bin),
+  defp estimate_json_bytes(bin, remaining, :fast) when is_binary(bin),
     do: remaining - (byte_size(bin) + 2)
 
-  defp estimate_json_bytes(num, remaining) when is_integer(num),
+  defp estimate_json_bytes(bin, remaining, :exact) when is_binary(bin),
+    do: json_escaped_binary_bytes(bin, remaining - 2)
+
+  defp estimate_json_bytes(num, remaining, _mode) when is_integer(num),
     do: remaining - integer_decimal_bytes(num)
 
-  defp estimate_json_bytes(num, remaining) when is_float(num),
+  defp estimate_json_bytes(num, remaining, _mode) when is_float(num),
     do: remaining - byte_size(Float.to_string(num))
 
-  defp estimate_json_bytes(list, remaining) when is_list(list) do
+  defp estimate_json_bytes(list, remaining, mode) when is_list(list) do
     case list do
       [] ->
         remaining - 2
 
       [first | rest] ->
-        rem1 = estimate_json_bytes(first, remaining - 2)
+        rem1 = estimate_json_bytes(first, remaining - 2, mode)
 
         Enum.reduce_while(rest, rem1, fn item, acc ->
           if acc <= 0 do
             {:halt, 0}
           else
-            {:cont, estimate_json_bytes(item, acc - 1)}
+            {:cont, estimate_json_bytes(item, acc - 1, mode)}
           end
         end)
     end
   end
 
-  defp estimate_json_bytes(%_{} = struct, remaining) do
-    estimate_json_bytes(Map.from_struct(struct), remaining)
+  defp estimate_json_bytes(%_{} = struct, remaining, mode) do
+    estimate_json_bytes(Map.from_struct(struct), remaining, mode)
   end
 
-  defp estimate_json_bytes(map, remaining) when is_map(map) do
+  defp estimate_json_bytes(map, remaining, mode) when is_map(map) do
     if map_size(map) == 0 do
       remaining - 2
     else
@@ -157,12 +171,12 @@ defmodule H.Session.Compaction do
             {:halt, {0, false}}
           else
             comma = if first?, do: 0, else: 1
-            after_k = estimate_json_bytes(k, acc - comma - 1)
+            after_k = estimate_json_key_bytes(k, acc - comma - 1, mode)
 
             if after_k <= 0 do
               {:halt, {0, false}}
             else
-              {:cont, {estimate_json_bytes(v, after_k), false}}
+              {:cont, {estimate_json_bytes(v, after_k, mode), false}}
             end
           end
         end)
@@ -171,7 +185,32 @@ defmodule H.Session.Compaction do
     end
   end
 
-  defp estimate_json_bytes(_other, remaining), do: remaining - 4
+  defp estimate_json_bytes(_other, remaining, _mode), do: remaining - 4
+
+  defp estimate_json_key_bytes(k, remaining, mode) when is_binary(k) or is_atom(k),
+    do: estimate_json_bytes(k, remaining, mode)
+
+  defp estimate_json_key_bytes(k, remaining, _mode) when is_integer(k),
+    do: remaining - (integer_decimal_bytes(k) + 2)
+
+  defp estimate_json_key_bytes(k, remaining, mode),
+    do: estimate_json_bytes(to_string(k), remaining, mode)
+
+  defp json_escaped_binary_bytes(<<>>, remaining), do: remaining
+  defp json_escaped_binary_bytes(_bin, remaining) when remaining <= 0, do: 0
+
+  defp json_escaped_binary_bytes(<<c, rest::binary>>, remaining)
+       when c in [?", ?\\, ?\b, ?\f, ?\n, ?\r, ?\t] do
+    json_escaped_binary_bytes(rest, remaining - 2)
+  end
+
+  defp json_escaped_binary_bytes(<<c, rest::binary>>, remaining) when c < 0x20 do
+    json_escaped_binary_bytes(rest, remaining - 6)
+  end
+
+  defp json_escaped_binary_bytes(<<_c, rest::binary>>, remaining) do
+    json_escaped_binary_bytes(rest, remaining - 1)
+  end
 
   defp integer_decimal_bytes(0), do: 1
   defp integer_decimal_bytes(n) when n < 0, do: 1 + positive_decimal_bytes(-n)

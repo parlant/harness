@@ -226,8 +226,15 @@ defmodule H.Harness do
         {:error, {:crashed, reason}}
     after
       timeout_ms ->
+        send(pid, {:cancel_prepare_context, ref})
+
+        receive do
+          {:DOWN, ^mon, :process, ^pid, _reason} -> :ok
+        after
+          25 -> Process.exit(pid, :kill)
+        end
+
         Process.demonitor(mon, [:flush])
-        Process.exit(pid, :kill)
         {:error, :timeout}
     end
   end
@@ -270,6 +277,11 @@ defmodule H.Harness do
         send(caller, {:prepare_context_done, ref, {:error, {:crashed, reason}}})
 
       {:DOWN, ^caller_mon, :process, ^caller, _reason} ->
+        Process.exit(child, :kill)
+        :ok
+
+      {:cancel_prepare_context, ^ref} ->
+        Process.demonitor(caller_mon, [:flush])
         Process.exit(child, :kill)
         :ok
     end
@@ -380,18 +392,19 @@ defmodule H.Harness do
 
     case messages do
       [%{role: "system", content: content} = first | rest] ->
-        existing =
-          content
-          |> Enum.flat_map(fn
-            %{type: "text", text: t} when is_binary(t) and t != "" -> [t]
-            _ -> []
-          end)
+        {existing_text, other_blocks} = split_system_content(content)
 
         parts =
-          ([prepend_text | existing] ++ [append_text])
+          ([prepend_text | existing_text] ++ [append_text])
           |> Enum.reject(&(&1 == ""))
 
-        updated_first = %{first | content: [%{type: "text", text: Enum.join(parts, "\n\n")}]}
+        text_blocks =
+          case parts do
+            [] -> []
+            _ -> [%{type: "text", text: Enum.join(parts, "\n\n")}]
+          end
+
+        updated_first = %{first | content: text_blocks ++ other_blocks}
         [updated_first | rest]
 
       other ->
@@ -404,6 +417,28 @@ defmodule H.Harness do
         end
     end
   end
+
+  defp split_system_content(content) when is_binary(content) do
+    if content == "", do: {[], []}, else: {[content], []}
+  end
+
+  defp split_system_content(content) when is_list(content) do
+    {texts_rev, others_rev} =
+      Enum.reduce(content, {[], []}, fn
+        %{type: "text", text: t}, {texts, others} when is_binary(t) and t != "" ->
+          {[t | texts], others}
+
+        %{type: "text"}, acc ->
+          acc
+
+        block, {texts, others} ->
+          {texts, [block | others]}
+      end)
+
+    {Enum.reverse(texts_rev), Enum.reverse(others_rev)}
+  end
+
+  defp split_system_content(_other), do: {[], []}
 
   defp context_preparation_error(reason) do
     detail =

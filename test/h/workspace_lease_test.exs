@@ -262,4 +262,110 @@ defmodule H.WorkspaceLeaseTest do
       assert :ok = WorkspaceLease.acquire(server, {"host", "/workspace/app"}, {:conv, 4}, self())
     end
   end
+
+  describe "guard boundaries, safe_* fallbacks, and file_review holder priority" do
+    test "rejects relative, empty, or malformed workspace keys and non-pid holders", %{
+      server: server
+    } do
+      for bad_key <- [
+            "",
+            "relative/dir",
+            {"host", "relative"},
+            {"remote", ""},
+            {"remote", "rel"},
+            {"", "/abs"},
+            123,
+            nil
+          ] do
+        assert_raise FunctionClauseError, fn ->
+          WorkspaceLease.acquire(server, bad_key, {:conv, 1}, self())
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          WorkspaceLease.acquire_or_wait(server, bad_key, {:conv, 1}, self(), make_ref())
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          WorkspaceLease.release(server, bad_key, {:conv, 1})
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          WorkspaceLease.stop_holder(server, bad_key, {:conv, 1}, make_ref(), "lease-1")
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          WorkspaceLease.current?(server, bad_key, {:conv, 1}, "lease-1")
+        end
+
+        assert {:error, :stale_wait} =
+                 WorkspaceLease.safe_stop_holder(
+                   server,
+                   bad_key,
+                   {:conv, 1},
+                   make_ref(),
+                   "lease-1"
+                 )
+
+        refute WorkspaceLease.safe_current?(server, bad_key, {:conv, 1}, "lease-1")
+      end
+
+      non_pid = Process.get(:non_pid_fixture, :not_a_pid)
+
+      assert_raise FunctionClauseError, fn ->
+        WorkspaceLease.acquire(server, "/abs/path", {:conv, 1}, non_pid)
+      end
+    end
+
+    test "safe_* and acquire_or_wait_or_unmanaged handle nil and stopped servers cleanly" do
+      dead_pid = spawn(fn -> :ok end)
+      ref = Process.monitor(dead_pid)
+      assert_receive {:DOWN, ^ref, :process, ^dead_pid, _}
+
+      for target <- [nil, dead_pid, :unregistered_workspace_lease_server] do
+        assert {:error, :workspace_unavailable} =
+                 WorkspaceLease.safe_acquire(target, "/tmp/work", {:c, 1}, self())
+
+        assert :ok = WorkspaceLease.safe_release(target, "/tmp/work", {:c, 1})
+
+        assert {:error, :stale_wait} =
+                 WorkspaceLease.safe_stop_holder(target, "/tmp/work", {:c, 1}, make_ref(), "l1")
+
+        refute WorkspaceLease.safe_current?(target, "/tmp/work", {:c, 1}, "l1")
+
+        assert :unmanaged =
+                 WorkspaceLease.acquire_or_wait_or_unmanaged(
+                   target,
+                   "/tmp/work",
+                   {:c, 1},
+                   self(),
+                   make_ref()
+                 )
+      end
+    end
+
+    test "current?/4 tracks active lease_id and stop_holder does not message :file_review holders",
+         %{server: server} do
+      cwd = "/tmp/work/review-repo"
+      review_holder = {"s1", :file_review, make_ref()}
+      :ok = WorkspaceLease.acquire(server, cwd, review_holder, self())
+
+      waiter_token = make_ref()
+
+      {:waiting, ^review_holder, lease_id} =
+        WorkspaceLease.acquire_or_wait(server, cwd, {"s2", 1}, self(), waiter_token)
+
+      assert WorkspaceLease.current?(server, cwd, review_holder, lease_id)
+      refute WorkspaceLease.current?(server, cwd, {"other", 1}, lease_id)
+
+      # stop_holder prioritizes waiter without sending {:stop_workspace_holder, ...} to :file_review
+      assert :ok =
+               WorkspaceLease.stop_holder(server, cwd, {"s2", 1}, waiter_token, lease_id)
+
+      refute_receive {:stop_workspace_holder, _, _, _}, 0
+
+      :ok = WorkspaceLease.release(server, cwd, review_holder)
+      assert_receive {:workspace_lease_granted, ^waiter_token}
+      refute WorkspaceLease.current?(server, cwd, review_holder, lease_id)
+    end
+  end
 end

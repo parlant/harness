@@ -61,10 +61,11 @@ defmodule HWeb.Auth do
   def return_to("/" <> rest = target) do
     # Browsers strip control characters and treat backslashes as URL separators.
     # Reject them rather than allowing a local path to become a network URL.
-    if not String.starts_with?(rest, "/") and
+    if String.valid?(target) and
+         not String.starts_with?(rest, "/") and
          not String.contains?(target, ["\\", "/%09"]) and
          not Regex.match?(~r/[\x00-\x20\x7f]/, target) and
-         URI.parse(target).path not in ["/login", "/login/link", "/logout"] do
+         normalized_return_path(target) not in ["/login", "/login/link", "/logout"] do
       target
     else
       "/"
@@ -72,6 +73,14 @@ defmodule HWeb.Auth do
   end
 
   def return_to(_), do: "/"
+
+  defp normalized_return_path(target) do
+    case URI.parse(target).path do
+      nil -> ""
+      "/" -> "/"
+      path -> String.trim_trailing(path, "/")
+    end
+  end
 
   @doc "Verifies a browser session token against `H.Auth`'s ETS table or the HTTP backend."
   @spec verify_session_token(term()) :: boolean()

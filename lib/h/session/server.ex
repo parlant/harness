@@ -128,6 +128,12 @@ defmodule H.Session.Server do
   @spec idle?(GenServer.server(), timeout()) :: boolean()
   def idle?(server, timeout \\ 5_000) do
     GenServer.call(server, :idle, timeout) == true
+  catch
+    :exit, {:noproc, _} -> true
+    :exit, {:normal, _} -> true
+    :exit, {:shutdown, _} -> true
+    :exit, {{:shutdown, _}, _} -> true
+    :exit, _ -> false
   end
 
   @doc "Returns `true` when all in-flight worker attempts have settled."
@@ -602,41 +608,61 @@ defmodule H.Session.Server do
   end
 
   defp attach_context_summaries(staged_items, state) do
-    Enum.map_reduce(staged_items, state, fn staged, acc_state ->
-      Enum.reduce(staged.conv_events, {staged, acc_state}, fn {cid, ev},
-                                                              {cur_staged, cur_state} ->
-        case ev.entries do
-          [] ->
-            {cur_staged, cur_state}
+    {updated_items, summary_patches} =
+      Enum.map_reduce(staged_items, %{}, fn staged, patches ->
+        staged =
+          if is_map(staged.state_before) do
+            %{staged | state_before: apply_summary_patches(staged.state_before, patches)}
+          else
+            staged
+          end
 
-          appended ->
-            prev_summary = get_in(cur_state.docs, [cid, "summary"]) || %{}
-            next_summary = ContextSummary.build(appended, prev_summary)
+        Enum.reduce(staged.conv_events, {staged, patches}, fn {cid, ev},
+                                                              {cur_staged, cur_patches} ->
+          case ev.entries do
+            [] ->
+              {cur_staged, cur_patches}
 
-            if next_summary == prev_summary do
-              {cur_staged, cur_state}
-            else
-              next_state = State.put_doc(cur_state, cid, "summary", next_summary)
+            appended ->
+              prev_summary =
+                Map.get_lazy(cur_patches, cid, fn ->
+                  get_in(state.docs, [cid, "summary"]) || %{}
+                end)
 
-              doc_write =
-                {:put_doc, {:conversation, cid, "summary"},
-                 Document.wrap("summary", next_summary)}
+              next_summary = ContextSummary.build(appended, prev_summary)
 
-              next_ev = %{
-                ev
-                | doc_ops: Map.put(ev.doc_ops, "summary", [["replace", next_summary]])
-              }
+              if next_summary == prev_summary do
+                {cur_staged, cur_patches}
+              else
+                doc_write =
+                  {:put_doc, {:conversation, cid, "summary"},
+                   Document.wrap("summary", next_summary)}
 
-              next_staged = %{
-                cur_staged
-                | writes: cur_staged.writes ++ [doc_write],
-                  conv_events: Map.put(cur_staged.conv_events, cid, next_ev)
-              }
+                next_ev = %{
+                  ev
+                  | doc_ops: Map.put(ev.doc_ops, "summary", [["replace", next_summary]])
+                }
 
-              {next_staged, next_state}
-            end
-        end
+                next_staged = %{
+                  cur_staged
+                  | writes: cur_staged.writes ++ [doc_write],
+                    conv_events: Map.put(cur_staged.conv_events, cid, next_ev)
+                }
+
+                {next_staged, Map.put(cur_patches, cid, next_summary)}
+              end
+          end
+        end)
       end)
+
+    {updated_items, apply_summary_patches(state, summary_patches)}
+  end
+
+  defp apply_summary_patches(state, patches) when map_size(patches) == 0, do: state
+
+  defp apply_summary_patches(state, patches) do
+    Enum.reduce(patches, state, fn {cid, summary}, acc ->
+      State.put_doc(acc, cid, "summary", summary)
     end)
   end
 
@@ -682,14 +708,15 @@ defmodule H.Session.Server do
   defp run_items([], state), do: {:noreply, state}
 
   defp run_items(items, state) do
-    {staged_items, immediate_replies, post_effects, working_state, deferred_items} =
-      stage_items(items, state, [], [], [])
+    {staged_items, immediates, working_state, deferred_items} =
+      stage_items(items, state, 0, [], [])
 
     {staged_items, working_state} = attach_context_summaries(staged_items, working_state)
     batches = Enum.map(staged_items, & &1.writes)
 
     if batches == [] do
-      Enum.each(immediate_replies, fn {from, reply} -> GenServer.reply(from, reply) end)
+      reply_immediates(immediates)
+      post_effects = Enum.flat_map(immediates, & &1.effects)
       final_state = apply_effects_list(post_effects, working_state)
       State.maybe_report_catalog_runtime(state, final_state)
       {:noreply, final_state}
@@ -702,11 +729,26 @@ defmodule H.Session.Server do
         {:ok, %{stored: stored, seqs: seqs, refused: refused}, committed_store} ->
           {accepted_staged, rest_staged} = Enum.split(staged_items, stored)
 
+          {accepted_immediates, deferred_immediates} =
+            Enum.split_with(immediates, &(&1.batch_idx <= stored))
+
+          base_state =
+            case {refused, rest_staged} do
+              {nil, _} ->
+                working_state
+
+              {_, [refused_item | _]} when is_map(refused_item.state_before) ->
+                refused_item.state_before
+
+              _ ->
+                working_state
+            end
+
           state_after_accepted =
             Stream.apply_committed_batches(accepted_staged, seqs, %{
-              working_state
+              base_state
               | store: committed_store,
-                idle_resume_seq: if(stored > 0, do: nil, else: working_state.idle_resume_seq)
+                idle_resume_seq: if(stored > 0, do: nil, else: base_state.idle_resume_seq)
             })
 
           if accepted_staged != [] and is_nil(refused) do
@@ -714,9 +756,9 @@ defmodule H.Session.Server do
           end
 
           Stream.reply_committed_batches(accepted_staged, seqs)
-          Enum.each(immediate_replies, fn {from, reply} -> GenServer.reply(from, reply) end)
+          reply_immediates(accepted_immediates)
 
-          accepted_effects = Enum.flat_map(accepted_staged, & &1.effects) ++ post_effects
+          accepted_effects = interleave_effects(accepted_staged, accepted_immediates)
           state_after_effects = apply_effects_list(accepted_effects, state_after_accepted)
 
           if accepted_staged == [] or not is_nil(refused) do
@@ -739,47 +781,113 @@ defmodule H.Session.Server do
                 )
               end
 
-              remaining_items = Enum.map(remaining_staged, & &1.raw_item) ++ deferred_items
+              remaining_items =
+                interleave_remaining_items(remaining_staged, deferred_immediates, stored + 1) ++
+                  deferred_items
+
               run_items(remaining_items, state_after_effects)
           end
       end
     end
   end
 
-  defp stage_items([], state, staged_rev, replies_rev, effects_rev) do
-    {Enum.reverse(staged_rev), Enum.reverse(replies_rev), Enum.reverse(effects_rev), state, []}
+  defp reply_immediates(immediates) do
+    Enum.each(immediates, fn
+      %{reply_from: from, reply_val: val} when not is_nil(from) -> GenServer.reply(from, val)
+      _ -> :ok
+    end)
+  end
+
+  defp interleave_effects(accepted_staged, accepted_immediates) do
+    immediates_by_idx = Enum.group_by(accepted_immediates, & &1.batch_idx)
+    stored = length(accepted_staged)
+
+    batch_and_prior =
+      accepted_staged
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {staged, idx} ->
+        prior_imm =
+          immediates_by_idx
+          |> Map.get(idx, [])
+          |> Enum.flat_map(& &1.effects)
+
+        prior_imm ++ staged.effects
+      end)
+
+    trailing_imm =
+      immediates_by_idx
+      |> Map.get(stored, [])
+      |> Enum.flat_map(& &1.effects)
+
+    batch_and_prior ++ trailing_imm
+  end
+
+  defp interleave_remaining_items(remaining_staged, deferred_immediates, start_idx) do
+    immediates_by_idx = Enum.group_by(deferred_immediates, & &1.batch_idx)
+    end_idx = start_idx + length(remaining_staged)
+
+    staged_and_prior =
+      remaining_staged
+      |> Enum.with_index(start_idx)
+      |> Enum.flat_map(fn {staged, idx} ->
+        prior_imm =
+          immediates_by_idx
+          |> Map.get(idx, [])
+          |> Enum.map(& &1.raw_item)
+
+        prior_imm ++ [staged.raw_item]
+      end)
+
+    trailing_imm =
+      immediates_by_idx
+      |> Map.get(end_idx, [])
+      |> Enum.map(& &1.raw_item)
+
+    staged_and_prior ++ trailing_imm
+  end
+
+  defp stage_items([], state, _batch_idx, staged_rev, immediates_rev) do
+    {Enum.reverse(staged_rev), Enum.reverse(immediates_rev), state, []}
   end
 
   defp stage_items(
          [{:command, _from, %{request_id: req_id, args: args}} = item | rest] = all,
          state,
+         batch_idx,
          staged_rev,
-         replies_rev,
-         effects_rev
+         immediates_rev
        ) do
     if staged_request_id?(staged_rev, req_id) or
          (staged_rev != [] and Map.get(args, :expected_seq) != nil) do
-      {Enum.reverse(staged_rev), Enum.reverse(replies_rev), Enum.reverse(effects_rev), state, all}
+      {Enum.reverse(staged_rev), Enum.reverse(immediates_rev), state, all}
     else
-      stage_next_item(item, rest, state, staged_rev, replies_rev, effects_rev)
+      stage_next_item(item, rest, state, batch_idx, staged_rev, immediates_rev)
     end
   end
 
-  defp stage_items([item | rest], state, staged_rev, replies_rev, effects_rev) do
-    stage_next_item(item, rest, state, staged_rev, replies_rev, effects_rev)
+  defp stage_items([item | rest], state, batch_idx, staged_rev, immediates_rev) do
+    stage_next_item(item, rest, state, batch_idx, staged_rev, immediates_rev)
   end
 
-  defp stage_next_item(item, rest, state, staged_rev, replies_rev, effects_rev) do
+  defp stage_next_item(item, rest, state, batch_idx, staged_rev, immediates_rev) do
     case stage_single_item(item, state, staged_rev) do
       {:skip, next_state} ->
-        stage_items(rest, next_state, staged_rev, replies_rev, effects_rev)
+        stage_items(rest, next_state, batch_idx, staged_rev, immediates_rev)
 
       {:immediate, reply_from, reply_val, effects, next_state} ->
-        replies = if reply_from, do: [{reply_from, reply_val} | replies_rev], else: replies_rev
-        stage_items(rest, next_state, staged_rev, replies, Enum.reverse(effects, effects_rev))
+        imm = %{
+          batch_idx: batch_idx,
+          raw_item: item,
+          reply_from: reply_from,
+          reply_val: reply_val,
+          effects: effects
+        }
+
+        stage_items(rest, next_state, batch_idx, staged_rev, [imm | immediates_rev])
 
       {:batch, staged, next_state} ->
-        stage_items(rest, next_state, [staged | staged_rev], replies_rev, effects_rev)
+        staged = %{staged | raw_item: item, state_before: state}
+        stage_items(rest, next_state, batch_idx + 1, [staged | staged_rev], immediates_rev)
     end
   end
 
@@ -798,8 +906,7 @@ defmodule H.Session.Server do
   end
 
   defp stage_single_item({:command, from, cmd}, state, staged_rev) do
-    if state.maintenance_table &&
-         not :ets.lookup_element(state.maintenance_table, :open, 2, false) do
+    if daemon_closed?(state) do
       {:immediate, from, {:error, :daemon_draining}, [], state}
     else
       Commands.stage(from, cmd, state, staged_rev)
@@ -807,8 +914,7 @@ defmodule H.Session.Server do
   end
 
   defp stage_single_item({:deliver_signal, from, params}, state, _staged_rev) do
-    if state.maintenance_table &&
-         not :ets.lookup_element(state.maintenance_table, :open, 2, false) do
+    if daemon_closed?(state) do
       {:immediate, from, {:error, :daemon_draining}, [], state}
     else
       Signals.stage_deliver(from, params, state)
@@ -820,8 +926,7 @@ defmodule H.Session.Server do
   end
 
   defp stage_single_item({:abort_all, from, reason}, state, _staged_rev) do
-    if state.maintenance_table &&
-         not :ets.lookup_element(state.maintenance_table, :open, 2, false) do
+    if daemon_closed?(state) do
       {:immediate, from, {:error, :daemon_draining}, [], state}
     else
       Commands.stage_abort_all(from, reason, state)
@@ -829,8 +934,7 @@ defmodule H.Session.Server do
   end
 
   defp stage_single_item({:seed_entries, from, cid, entries}, state, _staged_rev) do
-    if state.maintenance_table &&
-         not :ets.lookup_element(state.maintenance_table, :open, 2, false) do
+    if daemon_closed?(state) do
       {:immediate, from, {:error, :daemon_draining}, [], state}
     else
       Commands.stage_seed_entries(from, cid, entries, state)
@@ -911,6 +1015,14 @@ defmodule H.Session.Server do
 
   defp stage_single_item({:subagent_failed, tid, reason}, state, _staged_rev) do
     Subagents.stage_failed(tid, reason, state)
+  end
+
+  defp daemon_closed?(%{maintenance_table: nil}), do: false
+
+  defp daemon_closed?(%{maintenance_table: table}) do
+    :ets.lookup_element(table, :open, 2, false) != true
+  rescue
+    ArgumentError -> true
   end
 
   # Effect execution (runs AFTER commit succeeds!)

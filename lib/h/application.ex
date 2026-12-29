@@ -22,18 +22,21 @@ defmodule H.Application do
   @doc false
   def start_instance(opts) when is_list(opts) do
     case Supervisor.start_child(H.Supervisor, {H.Daemon.Instance, opts}) do
-      {:error, {{:shutdown, {:failed_to_start_child, _, reason}}, _}} -> {:error, reason}
+      {:error, {reason, _child}} -> {:error, unwrap_start_reason(reason)}
       result -> result
     end
   end
 
+  defp unwrap_start_reason({:shutdown, {:failed_to_start_child, _, inner}}),
+    do: unwrap_start_reason(inner)
+
+  defp unwrap_start_reason(reason), do: reason
+
   @doc false
   def stop_instance do
-    case Supervisor.terminate_child(H.Supervisor, H.Daemon.Instance) do
-      :ok -> :ok
-      {:error, :not_found} -> :ok
-      {:error, :not_running} -> :ok
-    end
+    _ = Supervisor.terminate_child(H.Supervisor, H.Daemon.Instance)
+    _ = Supervisor.delete_child(H.Supervisor, H.Daemon.Instance)
+    :ok
   end
 
   @doc false

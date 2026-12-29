@@ -298,4 +298,93 @@ defmodule H.CatalogTest do
       assert :ok = Catalog.delete_session(server, "s1")
     end
   end
+
+  describe "no-op short-circuits, safe_* helpers, and archive conflicts" do
+    test "skips redundant persistence and catalog broadcasts on duplicate quarantine, set_triage, and set_archived",
+         %{
+           data_dir: data_dir,
+           table: table,
+           server: server
+         } do
+      pubsub = :"#{server}.PubSub"
+      start_supervised!({Registry, keys: :duplicate, name: pubsub})
+      {:ok, _} = Registry.register(pubsub, :catalog, nil)
+
+      start_supervised!({Catalog, data_dir: data_dir, name: server, table: table, pubsub: pubsub})
+
+      {:ok, _} = Catalog.put_session(server, %{session_id: "s1", cwd: "/tmp/s1"})
+      assert_receive {:catalog_frame, seq1, _}
+
+      # set_triage change vs duplicate no-op
+      assert {:ok, triaged} =
+               Catalog.set_triage(server, "s1", %{needs_attention: true, tags: ["bug"]})
+
+      assert_receive {:catalog_frame, seq2, _}
+      assert seq2 > seq1
+
+      assert {:ok, ^triaged} =
+               Catalog.set_triage(server, "s1", %{needs_attention: true, tags: ["bug"]})
+
+      refute_receive {:catalog_frame, _, _}, 0
+      assert Catalog.snapshot(server).seq == seq2
+
+      # set_archived change vs duplicate no-op
+      assert {:ok, archived} = Catalog.set_archived(server, "s1", true)
+      assert_receive {:catalog_frame, seq3, _}
+      assert seq3 > seq2
+
+      assert {:ok, ^archived} = Catalog.set_archived(server, "s1", true)
+      refute_receive {:catalog_frame, _, _}, 0
+      assert Catalog.snapshot(server).seq == seq3
+
+      # quarantine change vs duplicate no-op
+      assert {:ok, quarantined} = Catalog.quarantine(server, "s1", :corrupt_wal)
+      assert_receive {:catalog_frame, seq4, _}
+      assert seq4 > seq3
+
+      assert {:ok, ^quarantined} = Catalog.quarantine(server, "s1", :corrupt_wal)
+      refute_receive {:catalog_frame, _, _}, 0
+      assert Catalog.snapshot(server).seq == seq4
+    end
+
+    test "rejects unarchiving or attention triage on imported read-only archive sessions", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      start_supervised!({Catalog, data_dir: data_dir, name: server, table: table})
+
+      {:ok, _} =
+        Catalog.put_session(server, %{
+          session_id: "imp-1",
+          cwd: "/tmp/imp",
+          status: "archived",
+          archived: true,
+          archive: %{format: "pi_jsonl", path: "archives/imp-1.jsonl"}
+        })
+
+      assert {:error, {:conflict, _}} = Catalog.set_archived(server, "imp-1", false)
+
+      assert {:error, {:conflict, _}} =
+               Catalog.set_triage(server, "imp-1", %{needs_attention: true})
+
+      assert {:ok, %{tags: ["imported"]}} =
+               Catalog.set_triage(server, "imp-1", %{tags: ["imported"]})
+    end
+
+    test "safe_* wrappers tolerate nil, dead, and unregistered catalog servers" do
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+      for target <- [nil, dead, :unregistered_catalog_server] do
+        assert {:error, :catalog_unavailable} =
+                 Catalog.safe_report_runtime(target, "s1", %{active: false})
+
+        assert {:error, :catalog_unavailable} = Catalog.safe_quarantine(target, "s1", :boom)
+        assert {:error, :catalog_unavailable} = Catalog.safe_set_archived(target, "s1", false)
+        assert :ok = Catalog.safe_broadcast_live_state(target, "s1")
+      end
+    end
+  end
 end

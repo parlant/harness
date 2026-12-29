@@ -478,7 +478,7 @@ defmodule H.Provider.ReqLLM do
         {:ok, response}
         when model.provider == :openrouter or
                (model.provider == :openai_codex and not is_map_key(config, :managed_codex)) ->
-          case MetadataHandle.await(stream_resp.metadata_handle) do
+          case safe_await_metadata(stream_resp.metadata_handle) do
             %{reasoning_details: [_ | _] = details} ->
               {:ok, Map.put(response, :reasoning_details, Credentials.sanitize(details))}
 
@@ -508,6 +508,16 @@ defmodule H.Provider.ReqLLM do
       end
     end
   end
+
+  defp safe_await_metadata(handle) when is_pid(handle) do
+    MetadataHandle.await(handle, 5_000)
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
+  end
+
+  defp safe_await_metadata(_), do: nil
 
   @doc false
   def stream_close_watcher(parent, watcher_ref, stream_resp) do

@@ -60,8 +60,7 @@ defmodule Extensions.EditorHost.Broker do
   def claim_grant(grant_token, host_ref, metadata, opts \\ [])
       when is_binary(grant_token) and is_map(metadata) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
-    host_cwd_result = canonicalize_existing_dir(metadata_cwd(metadata))
-    call_broker(server, {:claim_grant, grant_token, host_ref, metadata, host_cwd_result}, 2_000)
+    call_broker(server, {:claim_grant, grant_token, host_ref, metadata}, 2_000)
   end
 
   @doc """
@@ -167,7 +166,13 @@ defmodule Extensions.EditorHost.Broker do
 
   @impl true
   def terminate(_reason, state) do
+    Enum.each(state.invocations, fn {_id, inv} ->
+      Process.cancel_timer(inv.timer_ref)
+      if inv[:caller_mon], do: Process.demonitor(inv.caller_mon, [:flush])
+    end)
+
     if is_pid(state.endpoint_pid) and Process.alive?(state.endpoint_pid) do
+      Process.unlink(state.endpoint_pid)
       Supervisor.stop(state.endpoint_pid, :normal, 1_000)
     end
 
@@ -219,11 +224,11 @@ defmodule Extensions.EditorHost.Broker do
     end
   end
 
-  def handle_call({:claim_grant, grant_token, host_ref, metadata, host_cwd_result}, _from, state) do
+  def handle_call({:claim_grant, grant_token, host_ref, metadata}, _from, state) do
     now = monotonic_ms()
 
     with {:ok, grant_id, grant} <- verify_grant_token(state.grants, grant_token, now),
-         {:ok, host_cwd} <- host_cwd_result,
+         {:ok, host_cwd} <- canonicalize_existing_dir(metadata_cwd(metadata)),
          :ok <- ensure_matching_cwd(grant.cwd, host_cwd),
          :ok <- ensure_valid_capabilities(metadata_capabilities(metadata)),
          {:ok, host_pid, dispatch_fn} <- normalize_host_ref(host_ref) do
@@ -269,7 +274,11 @@ defmodule Extensions.EditorHost.Broker do
     end
   end
 
-  def handle_call({:begin_invocation, cwd_result, args, custom_timeout_ms}, _from, state) do
+  def handle_call(
+        {:begin_invocation, cwd_result, args, custom_timeout_ms},
+        {caller_pid, _tag},
+        state
+      ) do
     with {:ok, cwd} <- cwd_result,
          {:ok, host} <- fetch_eligible_host(state.hosts, cwd),
          :ok <- ensure_capacity(host, state.max_concurrency) do
@@ -293,6 +302,7 @@ defmodule Extensions.EditorHost.Broker do
       }
 
       timer_ref = Process.send_after(self(), {:invocation_timeout, invocation_id}, timeout_ms)
+      caller_mon = Process.monitor(caller_pid)
 
       inv = %{
         id: invocation_id,
@@ -301,6 +311,7 @@ defmodule Extensions.EditorHost.Broker do
         args: args,
         deadline_mono: deadline_mono,
         timer_ref: timer_ref,
+        caller_mon: caller_mon,
         waiter: nil,
         settled: nil
       }
@@ -309,6 +320,7 @@ defmodule Extensions.EditorHost.Broker do
         state
         |> put_in([:hosts, host.cwd, :in_flight], host.in_flight + 1)
         |> put_in([:invocations, invocation_id], inv)
+        |> put_in([:monitors, caller_mon], {:caller, invocation_id})
 
       case safe_dispatch_to_host(host, payload) do
         :ok ->
@@ -446,6 +458,10 @@ defmodule Extensions.EditorHost.Broker do
       {nil, _monitors} ->
         {:noreply, state}
 
+      {{:caller, invocation_id}, monitors} ->
+        state = drop_invocation(%{state | monitors: monitors}, invocation_id)
+        {:noreply, state}
+
       {{:host, cwd, generation}, monitors} ->
         state = %{state | monitors: monitors}
 
@@ -539,7 +555,14 @@ defmodule Extensions.EditorHost.Broker do
 
       {inv, remaining} ->
         Process.cancel_timer(inv.timer_ref)
-        state = %{state | invocations: remaining}
+        if inv[:caller_mon], do: Process.demonitor(inv.caller_mon, [:flush])
+
+        monitors =
+          if inv[:caller_mon],
+            do: Map.delete(state.monitors, inv.caller_mon),
+            else: state.monitors
+
+        state = %{state | invocations: remaining, monitors: monitors}
 
         if is_nil(inv.settled) do
           decrement_host_in_flight(state, inv.cwd, inv.generation)
@@ -797,7 +820,7 @@ defmodule Extensions.EditorHost.Broker do
   defp prune_expired_grants(state, now) do
     grants =
       state.grants
-      |> Enum.reject(fn {_id, grant} -> grant.expires_at_mono <= now and not grant.claimed end)
+      |> Enum.reject(fn {_id, grant} -> grant.expires_at_mono <= now end)
       |> Map.new()
 
     %{state | grants: grants}
@@ -885,7 +908,9 @@ defmodule Extensions.EditorHost.Broker do
 
       case H.ExecutionEnv.canonical_path(env, raw_cwd) do
         {:ok, canonical} ->
-          if File.dir?(canonical), do: {:ok, canonical}, else: {:error, :enotdir}
+          if H.ExecutionEnv.Host.FileSystem.dir?(canonical),
+            do: {:ok, canonical},
+            else: {:error, :enotdir}
 
         {:error, reason} ->
           {:error, reason}

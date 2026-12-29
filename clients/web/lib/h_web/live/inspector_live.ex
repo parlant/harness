@@ -88,6 +88,11 @@ defmodule HWeb.InspectorLive do
         |> assign(recent: [], subscribed?: true)
         |> append_activity(JSON.decode!(json)["entries"], seq)
 
+      {:ok, {:replay, frames}} ->
+        Enum.reduce(frames, assign(socket, subscribed?: true), fn {seq, json}, acc ->
+          append_activity(acc, JSON.decode!(json)["appended_entries"] || [], seq)
+        end)
+
       {:error, _} ->
         assign(socket, seq: nil, recent: [], subscribed?: false)
     end

@@ -281,4 +281,159 @@ defmodule H.CredentialsTest do
       assert inspect(entry) =~ "[REDACTED]"
     end
   end
+
+  describe "async single-flight cache, clear_cache fencing, timeouts, crashes, and GenServer.stop" do
+    test "deduplicates concurrent cache-miss callers, fences clear_cache mid-flight, and redacts status" do
+      gate = make_ref()
+      parent = self()
+      calls = :atomics.new(1, [])
+
+      cache = start_supervised!({Credentials, name: nil})
+
+      fetcher = fn ->
+        :atomics.add(calls, 1, 1)
+        send(parent, {:fetcher_entered, self()})
+
+        receive do
+          {:release, ^gate, result} -> result
+        end
+      end
+
+      opts = [cache: cache, project_id: "proj-1", region: "us-central1", fetcher: fetcher]
+
+      tasks =
+        for _ <- 1..5 do
+          Task.async(fn -> Credentials.resolve(:google_vertex, opts) end)
+        end
+
+      assert_receive {:fetcher_entered, worker_pid}
+      refute_receive {:fetcher_entered, _}, 20
+
+      # Clear cache while fetch is in flight: in-flight waiters still get the result,
+      # but the cleared generation prevents poisoning the cache for subsequent callers!
+      assert :ok = Credentials.clear_cache(cache)
+      send(worker_pid, {:release, gate, {:ok, "ya29.secret-single-flight-token"}})
+
+      results = Task.await_many(tasks, 2_000)
+
+      assert Enum.all?(
+               results,
+               &match?({:ok, %{access_token: "ya29.secret-single-flight-token"}}, &1)
+             )
+
+      assert :atomics.get(calls, 1) == 1
+
+      # Because clear_cache bumped generation mid-flight, next call triggers a fresh fetch:
+      fast_opts =
+        Keyword.put(opts, :fetcher, fn ->
+          :atomics.add(calls, 1, 1)
+          {:ok, %{access_token: "ya29.second-token", expires_in: 3600}}
+        end)
+
+      assert {:ok, %{access_token: "ya29.second-token"}} =
+               Credentials.resolve(:google_vertex, fast_opts)
+
+      assert :atomics.get(calls, 1) == 2
+
+      # Cached hit does not invoke fetcher again:
+      assert {:ok, %{access_token: "ya29.second-token"}} =
+               Credentials.resolve(:google_vertex, fast_opts)
+
+      assert :atomics.get(calls, 1) == 2
+
+      # :sys.get_status redacts cached tokens and log
+      status_dump = inspect(:sys.get_status(cache))
+      refute status_dump =~ "ya29.second-token"
+      refute status_dump =~ "ya29.secret-single-flight-token"
+
+      # GenServer.stop with owned Task.Supervisor shuts down cleanly without crashing caller
+      assert :ok = GenServer.stop(cache)
+    end
+
+    test "handles worker raise, exit, kill, fetch_timeout, and malformed payloads with secret redaction" do
+      cache = start_supervised!({Credentials, name: nil, fetch_timeout_ms: 40})
+
+      base = [cache: cache, project_id: "proj-err", region: "global"]
+
+      # Raising fetcher with embedded secret
+      assert {:error, {:fetcher_crashed, msg1}} =
+               Credentials.resolve(
+                 :google_vertex,
+                 base ++
+                   [
+                     cache_key: :k1,
+                     fetcher: fn -> raise "failed with Bearer sk-secret-abc123456" end
+                   ]
+               )
+
+      refute msg1 =~ "sk-secret-abc123456"
+
+      # Abnormally killed worker (no :fetch_done message, reconciled via :DOWN)
+      parent = self()
+
+      kill_task =
+        Task.async(fn ->
+          Credentials.resolve(
+            :google_vertex,
+            base ++
+              [
+                cache_key: :k2,
+                fetcher: fn ->
+                  send(parent, {:kill_me, self()})
+
+                  receive do
+                    :never -> :ok
+                  end
+                end
+              ]
+          )
+        end)
+
+      assert_receive {:kill_me, worker_pid}
+      Process.exit(worker_pid, :kill)
+      assert {:error, {:fetcher_crashed, _}} = Task.await(kill_task, 2_000)
+
+      # Hung custom fetcher hits coordinator :fetch_timeout
+      assert {:error, :credential_fetch_timeout} =
+               Credentials.resolve(
+                 :google_vertex,
+                 base ++
+                   [
+                     cache_key: :k3,
+                     fetcher: fn ->
+                       receive do
+                         :never -> :ok
+                       end
+                     end
+                   ]
+               )
+
+      # Malformed fetcher outputs and invalid Vertex / API key inputs
+      for {idx, bad_ret, expected} <- [
+            {1, :not_a_tuple, {:error, {:invalid_fetcher_result, :not_a_tuple}}},
+            {2, {:ok, ""}, {:error, :empty_access_token}},
+            {3, {:ok, "Bearer    "}, {:error, :empty_access_token}},
+            {4, {:ok, "{not-json"}, {:error, :invalid_token_payload}},
+            {5, {:ok, ~s({"wrong":1})}, {:error, :invalid_token_payload}}
+          ] do
+        assert ^expected =
+                 Credentials.resolve(
+                   :google_vertex,
+                   base ++ [cache_key: {:bad, idx}, fetcher: fn -> bad_ret end]
+                 )
+      end
+
+      assert {:error, :invalid_vertex_project} =
+               Credentials.resolve(:google_vertex,
+                 project_id: "../escape",
+                 access_token: "tok"
+               )
+
+      assert {:error, :empty_access_token} =
+               Credentials.resolve(:google_vertex, project_id: "proj-1", access_token: "")
+
+      assert {:error, {:empty_api_key, "openai"}} =
+               Credentials.resolve(:openai, api_key: "")
+    end
+  end
 end

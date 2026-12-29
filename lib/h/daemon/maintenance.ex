@@ -21,25 +21,35 @@ defmodule H.Daemon.Maintenance do
   end
 
   def stop_if_idle(opts) do
-    with table when is_reference(table) <- opts[:maintenance_table],
-         true <- :ets.lookup_element(table, :managed, 2, false) do
+    with :ok <- ensure_managed_runtime(opts) do
       H.Daemon.Boot.stop_if_idle(10_000)
-    else
-      _ -> {:error, :shutdown_not_supported}
     end
   catch
     :exit, _ -> {:error, :daemon_unavailable}
   end
 
   def drain_and_stop(opts) do
-    with table when is_reference(table) <- opts[:maintenance_table],
-         true <- :ets.lookup_element(table, :managed, 2, false) do
+    with :ok <- ensure_managed_runtime(opts) do
       H.Daemon.Boot.begin_drain(15_000)
-    else
-      _ -> {:error, :shutdown_not_supported}
     end
   catch
     :exit, _ -> {:error, :daemon_unavailable}
+  end
+
+  defp ensure_managed_runtime(opts) do
+    case opts[:maintenance_table] do
+      table when is_reference(table) ->
+        if :ets.lookup_element(table, :managed, 2, false) == true do
+          :ok
+        else
+          {:error, :shutdown_not_supported}
+        end
+
+      _ ->
+        {:error, :shutdown_not_supported}
+    end
+  rescue
+    ArgumentError -> {:error, :daemon_unavailable}
   end
 
   def extensions_status(opts) do

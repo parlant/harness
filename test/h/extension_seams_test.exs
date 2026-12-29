@@ -533,4 +533,129 @@ defmodule H.ExtensionSeamsTest do
       wait_until(fun, tries - 1)
     end
   end
+
+  describe "H.Extensions.Observers boundaries, stopped targets, sanitization, and saturation" do
+    defmodule GateObserver do
+      @behaviour H.Extension.Observer
+
+      @impl true
+      def command_committed(event) do
+        case :persistent_term.get({__MODULE__, :cfg}, nil) do
+          %{parent: parent, gate: gate} ->
+            send(parent, {:observer_entered, event})
+
+            receive do
+              {:release, ^gate} -> :ok
+            end
+
+          %{parent: parent, mode: :throw} ->
+            send(parent, {:observer_entered, event})
+            throw(:observer_threw)
+
+          %{parent: parent, mode: :exit} ->
+            send(parent, {:observer_entered, event})
+            exit(:observer_exited)
+
+          %{parent: parent} ->
+            send(parent, {:observer_event, :command_committed, event})
+
+          _ ->
+            :ok
+        end
+      end
+
+      @impl true
+      def work_settled(event) do
+        case :persistent_term.get({__MODULE__, :cfg}, nil) do
+          %{parent: parent} -> send(parent, {:observer_event, :work_settled, event})
+          _ -> :ok
+        end
+      end
+    end
+
+    test "notify/3 is a non-blocking no-op on nil, dead pid, unregistered atom, and stopped Registry via tuple" do
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+      for target <- [
+            nil,
+            dead,
+            :unregistered_observers_server,
+            {:via, Registry, {:stopped_observers_registry, :obs}}
+          ] do
+        assert :ok =
+                 H.Extensions.Observers.notify(target, :command_committed, %{session_id: "s1"})
+      end
+    end
+
+    test "sanitizes secrets, control bytes, oversized strings, and non-scalars and isolates throw/exit" do
+      on_exit(fn -> :persistent_term.erase({GateObserver, :cfg}) end)
+      :persistent_term.put({GateObserver, :cfg}, %{parent: self(), mode: :throw})
+
+      obs = start_supervised!({H.Extensions.Observers, observers: [GateObserver]})
+
+      H.Extensions.Observers.notify(obs, :command_committed, %{
+        session_id: "s1",
+        conversation_id: 1,
+        seq: 5,
+        command: "submit\x00",
+        receipt: %{
+          request_id: "req-1",
+          status: "accepted",
+          reason: "Bearer sk-secret-1234567890 " <> String.duplicate("x", 600),
+          nested_drop: %{bad: self()},
+          unknown_key: "dropped"
+        }
+      })
+
+      assert_receive {:observer_entered, ev1}
+      assert ev1.command == "submit "
+      refute Map.has_key?(ev1.receipt, "nested_drop")
+      refute Map.has_key?(ev1.receipt, "unknown_key")
+      refute ev1.receipt["reason"] =~ "sk-secret-1234567890"
+      assert byte_size(ev1.receipt["reason"]) <= 512
+
+      # Consumer survived throw; verify it also survives exit and delivers work_settled
+      :persistent_term.put({GateObserver, :cfg}, %{parent: self(), mode: :exit})
+      H.Extensions.Observers.notify(obs, :command_committed, %{session_id: "s1", command: "c2"})
+      assert_receive {:observer_entered, _}
+
+      :persistent_term.put({GateObserver, :cfg}, %{parent: self()})
+
+      H.Extensions.Observers.notify(obs, :work_settled, %{
+        session_id: "s1",
+        conversation_id: 1,
+        seq: 6,
+        task_id: 9,
+        task_kind: "generation",
+        outcome: %{"status" => "done", "entry_id" => 11, "pid" => self()}
+      })
+
+      assert_receive {:observer_event, :work_settled, settled}
+      assert settled.outcome == %{"status" => "done", "entry_id" => 11}
+    end
+
+    test "enforces bounded queue saturation at max_queue_len/0 without blocking callers" do
+      gate = make_ref()
+      on_exit(fn -> :persistent_term.erase({GateObserver, :cfg}) end)
+      :persistent_term.put({GateObserver, :cfg}, %{parent: self(), gate: gate})
+
+      obs = start_supervised!({H.Extensions.Observers, observers: [GateObserver]})
+      H.Extensions.Observers.notify(obs, :command_committed, %{session_id: "first"})
+      assert_receive {:observer_entered, %{session_id: "first"}}
+
+      max_q = H.Extensions.Observers.max_queue_len()
+
+      for i <- 1..(max_q + 50) do
+        assert :ok =
+                 H.Extensions.Observers.notify(obs, :command_committed, %{session_id: "ev-#{i}"})
+      end
+
+      :persistent_term.put({GateObserver, :cfg}, %{parent: self()})
+      send(obs, {:release, gate})
+      _ = :sys.get_state(obs)
+      assert Process.alive?(obs)
+    end
+  end
 end

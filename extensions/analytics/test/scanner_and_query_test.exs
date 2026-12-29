@@ -578,5 +578,72 @@ defmodule Extensions.Analytics.ScannerAndQueryTest do
       assert Query.percentile([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 90) == 90
       assert Query.percentile([], 90) == nil
     end
+
+    test "handles batched continue_sync, mid-batch sync_now superseding, corrupt ETF/session files, pruning, and offline stats",
+         %{data_dir: data_dir} do
+      suffix = System.unique_integer([:positive])
+      catalog = :"analytics_batch_cat_#{suffix}"
+      table = :"analytics_batch_tbl_#{suffix}"
+      store_name = :"analytics_batch_store_#{suffix}"
+      ets_table = :"analytics_batch_ets_#{suffix}"
+
+      start_supervised!({Catalog, data_dir: data_dir, name: catalog, table: table, pubsub: nil})
+      now = System.system_time(:millisecond)
+      base_ts = now - 30_000
+
+      for id <- ["b-1", "b-2", "b-3"] do
+        build_native_session(data_dir, id, cwd: "/tmp/work/batch", base_ts: base_ts)
+        {:ok, _} = Catalog.put_session(catalog, %{session_id: id, cwd: "/tmp/work/batch"})
+      end
+
+      # Also register a catalog entry whose native session directory is missing -> increments errors without crashing
+      {:ok, _} = Catalog.put_session(catalog, %{session_id: "b-missing", cwd: "/tmp/work/batch"})
+
+      # Pre-seed a corrupt index.v1.etf file to ensure init/1 recovers cleanly to empty cache
+      state_dir = Path.join([data_dir, "extensions_state", "analytics"])
+      File.mkdir_p!(state_dir)
+      File.write!(Path.join(state_dir, "index.v1.etf"), "corrupt-not-etf-binary")
+
+      store_pid =
+        start_supervised!(
+          {Store,
+           data_dir: data_dir,
+           name: store_name,
+           table: ets_table,
+           catalog_table: table,
+           batch_size: 1,
+           sync_interval_ms: 0,
+           auto_sync: true}
+        )
+
+      # Calling sync_now immediately completes full scan and supersedes any queued {:continue_sync, old_gen}
+      assert {:ok, full_stats} = Store.sync_now(store_pid)
+      assert full_stats.total == 4
+      assert full_stats.cached == 3
+      assert full_stats.errors >= 1
+
+      # Flush mailbox to verify any stale {:continue_sync, _} message is ignored safely
+      _ = :sys.get_state(store_pid)
+      assert Store.stats(store_pid, table: ets_table).cached == 3
+
+      assert {:ok, %{session: %{session_id: "b-1"}}} =
+               Store.inspect_session("b-1",
+                 server: store_pid,
+                 table: ets_table,
+                 catalog_table: table
+               )
+
+      # Deleting a session from catalog prunes it from ETS on next sync
+      :ok = Catalog.delete_session(catalog, "b-3")
+      :ok = Catalog.delete_session(catalog, "b-missing")
+      assert {:ok, pruned_stats} = Store.sync_now(store_pid)
+      assert pruned_stats.pruned == 1
+      assert pruned_stats.cached == 2
+
+      # Offline Store returns offline_stats and {:error, :offline}
+      :ok = GenServer.stop(store_pid)
+      assert Store.stats(:nonexistent_analytics_store).status == :offline
+      assert {:error, :offline} = Store.sync_now(:nonexistent_analytics_store)
+    end
   end
 end

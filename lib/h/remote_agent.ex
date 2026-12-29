@@ -43,11 +43,13 @@ defmodule H.RemoteAgent do
   @doc "Returns the plain JSON-safe environment descriptor (`id`, `kind: \"remote\"`, `cwd`)."
   @spec descriptor(server()) :: descriptor()
   def descriptor(%Client{} = client), do: Client.descriptor(client)
+  def descriptor(nil), do: exit({:noproc, {__MODULE__, :descriptor, [nil]}})
   def descriptor(agent), do: GenServer.call(agent, :descriptor)
 
   @doc "Returns the agent's canonical base working directory."
   @spec cwd(server()) :: String.t()
   def cwd(%Client{} = client), do: Client.cwd(client)
+  def cwd(nil), do: exit({:noproc, {__MODULE__, :cwd, [nil]}})
   def cwd(agent), do: GenServer.call(agent, :cwd)
 
   @doc "Remotely resolves `path` and verifies that it exists as a directory."
@@ -239,6 +241,7 @@ defmodule H.RemoteAgent do
   @doc "Returns the list of currently active execution fences on this agent."
   @spec active_fences(server()) :: [fence()]
   def active_fences(%Client{} = client), do: Client.active_fences(client)
+  def active_fences(nil), do: exit({:noproc, {__MODULE__, :active_fences, [nil]}})
   def active_fences(agent), do: GenServer.call(agent, :active_fences)
 
   # --- GenServer callbacks ---
@@ -280,6 +283,7 @@ defmodule H.RemoteAgent do
       task_sup: task_sup,
       owned_task_sup?: owned_task_sup?,
       active_ops: %{},
+      fs_workers: %{},
       worker_to_fence: %{},
       caller_monitors: %{},
       seen_fences: MapSet.new(),
@@ -316,14 +320,20 @@ defmodule H.RemoteAgent do
              :list_dir,
              :list_files
            ] do
-    {:ok, _pid} =
+    op_ref = make_ref()
+    agent_pid = self()
+
+    {:ok, worker_pid} =
       Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_fs_worker, [
-        from,
+        agent_pid,
+        op_ref,
         state.env,
-        fs_op
+        %H.Credentials.Redacted{value: fs_op}
       ])
 
-    {:noreply, state}
+    mon = Process.monitor(worker_pid)
+    entry = %{from: from, pid: worker_pid, op_ref: op_ref}
+    {:noreply, %{state | fs_workers: Map.put(state.fs_workers, mon, entry)}}
   end
 
   def handle_call({:start_exec, caller_pid, command, opts}, _from, state) do
@@ -346,18 +356,20 @@ defmodule H.RemoteAgent do
           :on_output
         ])
         |> Keyword.put(:abort_ref, host_abort_ref)
-        |> Keyword.put(:on_output, fn chunk ->
-          send(caller_pid, {:remote_exec_output, op_ref, chunk})
-        end)
+
+      exec_spec = %{
+        agent_pid: agent_pid,
+        caller_pid: caller_pid,
+        op_ref: op_ref,
+        fence: fence,
+        target_env: target_env,
+        command: command,
+        host_opts: host_opts
+      }
 
       {:ok, worker_pid} =
         Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_exec_worker, [
-          agent_pid,
-          op_ref,
-          fence,
-          target_env,
-          command,
-          host_opts
+          %H.Credentials.Redacted{value: exec_spec}
         ])
 
       worker_mon = Process.monitor(worker_pid)
@@ -422,6 +434,18 @@ defmodule H.RemoteAgent do
   end
 
   @impl true
+  def handle_info({:remote_fs_done, op_ref, reply}, state) do
+    case Enum.find(state.fs_workers, fn {_mon, entry} -> entry.op_ref == op_ref end) do
+      {mon, %{from: from}} ->
+        Process.demonitor(mon, [:flush])
+        GenServer.reply(from, reply)
+        {:noreply, %{state | fs_workers: Map.delete(state.fs_workers, mon)}}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:remote_worker_done, op_ref, fence, result}, state) do
     case Map.get(state.active_ops, fence) do
       %{op_ref: ^op_ref} = op ->
@@ -459,6 +483,11 @@ defmodule H.RemoteAgent do
             {:noreply, %{state | active_ops: Map.put(state.active_ops, fence, updated_op)}}
         end
 
+      Map.has_key?(state.fs_workers, ref) ->
+        {%{from: from}, fs_workers} = Map.pop!(state.fs_workers, ref)
+        GenServer.reply(from, {:error, {:worker_crashed, reason}})
+        {:noreply, %{state | fs_workers: fs_workers}}
+
       Map.has_key?(state.worker_to_fence, ref) ->
         {fence, worker_to_fence} = Map.pop!(state.worker_to_fence, ref)
         state = %{state | worker_to_fence: worker_to_fence}
@@ -476,8 +505,20 @@ defmodule H.RemoteAgent do
     end
   end
 
+  def handle_info({:EXIT, sup, reason}, %{owned_task_sup?: true, task_sup: sup} = state) do
+    {:stop, {:task_supervisor_down, reason}, state}
+  end
+
+  def handle_info(_msg, state), do: {:noreply, state}
+
   @impl true
   def terminate(reason, state) do
+    Enum.each(state.fs_workers, fn {mon, %{from: from, pid: pid}} ->
+      Process.demonitor(mon, [:flush])
+      Process.exit(pid, :kill)
+      GenServer.reply(from, {:error, {:agent_down, reason}})
+    end)
+
     Enum.each(state.active_ops, fn {_fence, op} ->
       cancel_timer_safely(op.lease_timer_ref)
       Process.demonitor(op.caller_mon, [:flush])
@@ -496,7 +537,13 @@ defmodule H.RemoteAgent do
     end)
 
     if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
-      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      Process.unlink(state.task_sup)
+
+      try do
+        Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      catch
+        :exit, _ -> Process.exit(state.task_sup, :kill)
+      end
     end
 
     :ok
@@ -505,15 +552,36 @@ defmodule H.RemoteAgent do
   end
 
   @doc false
-  def run_exec_worker(agent_pid, op_ref, fence, target_env, command, host_opts) do
-    result = ExecutionEnv.exec(target_env, command, host_opts)
+  def run_exec_worker(%H.Credentials.Redacted{value: spec}), do: run_exec_worker(spec)
+
+  def run_exec_worker(%{
+        agent_pid: agent_pid,
+        caller_pid: caller_pid,
+        op_ref: op_ref,
+        fence: fence,
+        target_env: target_env,
+        command: command,
+        host_opts: host_opts
+      }) do
+    Process.flag(:sensitive, true)
+
+    opts =
+      Keyword.put(host_opts, :on_output, fn chunk ->
+        send(caller_pid, {:remote_exec_output, op_ref, chunk})
+      end)
+
+    result = ExecutionEnv.exec(target_env, command, opts)
     send(agent_pid, {:remote_worker_done, op_ref, fence, result})
   end
 
   @doc false
-  def run_fs_worker(from, base_env, fs_op) do
+  def run_fs_worker(agent_pid, op_ref, base_env, %H.Credentials.Redacted{value: fs_op}),
+    do: run_fs_worker(agent_pid, op_ref, base_env, fs_op)
+
+  def run_fs_worker(agent_pid, op_ref, base_env, fs_op) do
+    Process.flag(:sensitive, true)
     reply = execute_fs_op(base_env, fs_op)
-    GenServer.reply(from, reply)
+    send(agent_pid, {:remote_fs_done, op_ref, reply})
   end
 
   defp execute_fs_op(base_env, {:resolve_path, path, opts}) do
@@ -623,7 +691,10 @@ defmodule H.RemoteAgent do
     call_agent(agent, {:abort, fence}, :infinity)
   end
 
-  defp call_agent(agent, request, timeout \\ 5_000) do
+  defp call_agent(agent, request, timeout \\ 5_000)
+  defp call_agent(nil, _request, _timeout), do: {:error, {:agent_down, :noproc}}
+
+  defp call_agent(agent, request, timeout) do
     GenServer.call(agent, request, timeout)
   catch
     :exit, reason -> {:error, {:agent_down, reason}}
@@ -672,116 +743,143 @@ defmodule H.RemoteAgent do
   defp validate_lease_ms(_), do: {:error, :invalid_lease_ms}
 
   defp allocate_and_validate_fence(opts, state) do
-    session_id = Keyword.get(opts, :session_id)
-    incarnation = Keyword.get(opts, :incarnation)
-    task_id = Keyword.get(opts, :task_id)
-    attempt_id = Keyword.get(opts, :attempt_id)
+    raw_session = Keyword.get(opts, :session_id)
+    raw_inc = Keyword.get(opts, :incarnation)
+    raw_task = Keyword.get(opts, :task_id)
+    raw_attempt = Keyword.get(opts, :attempt_id)
 
-    explicit_fence? =
-      not is_nil(session_id) and not is_nil(incarnation) and not is_nil(task_id) and
-        not is_nil(attempt_id)
+    auto_attempt? = is_nil(raw_attempt)
+    seq = state.next_auto_seq
+    session_id = raw_session || "anon"
+    incarnation = raw_inc || 0
+    task_id = raw_task || 0
+    attempt_id = if auto_attempt?, do: "auto-#{seq}", else: raw_attempt
+    fence = {session_id, incarnation, task_id, attempt_id}
 
-    if explicit_fence? do
-      fence = {session_id, incarnation, task_id, attempt_id}
+    cond do
+      Map.has_key?(state.active_ops, fence) ->
+        {:error, :stale_fence}
 
-      cond do
-        Map.has_key?(state.active_ops, fence) ->
-          {:error, :stale_fence}
+      not auto_attempt? and MapSet.member?(state.seen_fences, fence) ->
+        {:error, :stale_fence}
 
-        MapSet.member?(state.seen_fences, fence) ->
-          {:error, :stale_fence}
+      is_integer(incarnation) and
+          incarnation < Map.get(state.session_incarnations, session_id, incarnation) ->
+        {:error, :stale_fence}
 
-        is_integer(incarnation) and
-            incarnation < Map.get(state.session_incarnations, session_id, incarnation) ->
-          {:error, :stale_fence}
+      not auto_attempt? and is_integer(attempt_id) and
+          attempt_id <= Map.get(state.task_attempts, {session_id, incarnation, task_id}, -1) ->
+        {:error, :stale_fence}
 
-        is_integer(attempt_id) and
-            attempt_id <= Map.get(state.task_attempts, {session_id, incarnation, task_id}, -1) ->
-          {:error, :stale_fence}
+      true ->
+        {seen_fences, task_attempts} =
+          maybe_prune_prior_incarnations(state, session_id, incarnation)
 
-        true ->
-          prev_inc = Map.get(state.session_incarnations, session_id)
+        session_incarnations =
+          if not is_nil(raw_session) and is_integer(incarnation) do
+            Map.update(state.session_incarnations, session_id, incarnation, &max(&1, incarnation))
+          else
+            state.session_incarnations
+          end
 
-          {seen_fences, task_attempts} =
-            if is_integer(incarnation) and is_integer(prev_inc) and incarnation > prev_inc do
-              pruned_seen =
-                state.seen_fences
-                |> Enum.reject(fn
-                  {^session_id, inc, _tid, _aid} when is_integer(inc) and inc < incarnation ->
-                    true
+        {seen_fences, task_attempts} =
+          record_attempt_fence(
+            seen_fences,
+            task_attempts,
+            fence,
+            session_id,
+            incarnation,
+            task_id,
+            attempt_id,
+            auto_attempt?
+          )
 
-                  _ ->
-                    false
-                end)
-                |> MapSet.new()
+        next_state = %{
+          state
+          | seen_fences: seen_fences,
+            session_incarnations: session_incarnations,
+            task_attempts: task_attempts,
+            next_auto_seq: if(auto_attempt?, do: seq + 1, else: seq)
+        }
 
-              pruned_attempts =
-                Map.reject(state.task_attempts, fn
-                  {{^session_id, inc, _tid}, _aid} when is_integer(inc) and inc < incarnation ->
-                    true
-
-                  _ ->
-                    false
-                end)
-
-              {pruned_seen, pruned_attempts}
-            else
-              {state.seen_fences, state.task_attempts}
-            end
-
-          session_incarnations =
-            if is_integer(incarnation) do
-              Map.update(
-                state.session_incarnations,
-                session_id,
-                incarnation,
-                &max(&1, incarnation)
-              )
-            else
-              state.session_incarnations
-            end
-
-          task_attempts =
-            if is_integer(attempt_id) do
-              Map.update(
-                task_attempts,
-                {session_id, incarnation, task_id},
-                attempt_id,
-                &max(&1, attempt_id)
-              )
-            else
-              task_attempts
-            end
-
-          next_state = %{
-            state
-            | seen_fences: MapSet.put(seen_fences, fence),
-              session_incarnations: session_incarnations,
-              task_attempts: task_attempts
-          }
-
-          {:ok, fence, next_state}
-      end
-    else
-      eff_session = session_id || "anon"
-      eff_inc = incarnation || 0
-      eff_task = task_id || 0
-      seq = state.next_auto_seq
-      eff_attempt = attempt_id || {:auto, seq}
-      fence = {eff_session, eff_inc, eff_task, eff_attempt}
-
-      cond do
-        is_integer(eff_inc) and
-            eff_inc < Map.get(state.session_incarnations, eff_session, eff_inc) ->
-          {:error, :stale_fence}
-
-        Map.has_key?(state.active_ops, fence) ->
-          {:error, :stale_fence}
-
-        true ->
-          {:ok, fence, %{state | next_auto_seq: seq + 1}}
-      end
+        {:ok, fence, next_state}
     end
+  end
+
+  defp maybe_prune_prior_incarnations(state, session_id, incarnation)
+       when is_integer(incarnation) do
+    case Map.get(state.session_incarnations, session_id) do
+      prev_inc when is_integer(prev_inc) and incarnation > prev_inc ->
+        pruned_seen =
+          state.seen_fences
+          |> Enum.reject(fn
+            {^session_id, inc, _tid, _aid} when is_integer(inc) and inc < incarnation -> true
+            _ -> false
+          end)
+          |> MapSet.new()
+
+        pruned_attempts =
+          Map.reject(state.task_attempts, fn
+            {{^session_id, inc, _tid}, _aid} when is_integer(inc) and inc < incarnation -> true
+            _ -> false
+          end)
+
+        {pruned_seen, pruned_attempts}
+
+      _ ->
+        {state.seen_fences, state.task_attempts}
+    end
+  end
+
+  defp maybe_prune_prior_incarnations(state, _session_id, _incarnation),
+    do: {state.seen_fences, state.task_attempts}
+
+  defp record_attempt_fence(
+         seen_fences,
+         task_attempts,
+         _fence,
+         _session_id,
+         _incarnation,
+         _task_id,
+         _attempt_id,
+         true
+       ) do
+    {seen_fences, task_attempts}
+  end
+
+  defp record_attempt_fence(
+         seen_fences,
+         task_attempts,
+         _fence,
+         session_id,
+         incarnation,
+         task_id,
+         attempt_id,
+         false
+       )
+       when is_integer(incarnation) and is_integer(attempt_id) do
+    updated_attempts =
+      Map.update(
+        task_attempts,
+        {session_id, incarnation, task_id},
+        attempt_id,
+        &max(&1, attempt_id)
+      )
+
+    {seen_fences, updated_attempts}
+  end
+
+  defp record_attempt_fence(
+         seen_fences,
+         task_attempts,
+         fence,
+         _session_id,
+         _incarnation,
+         _task_id,
+         _attempt_id,
+         false
+       ) do
+    {MapSet.put(seen_fences, fence), task_attempts}
   end
 
   # --- Operation lifecycle helpers ---

@@ -7,9 +7,10 @@ const assetsDir = fileURLToPath(new URL('.', import.meta.url));
 const tailwindBin = fileURLToPath(new URL('./node_modules/.bin/tailwindcss', import.meta.url));
 const cssIn = fileURLToPath(new URL('./css/app.css', import.meta.url));
 const cssOut = fileURLToPath(new URL('../priv/static/app.css', import.meta.url));
+const cssArgs = ['-i', cssIn, '-o', cssOut, '--minify'];
 
 function buildCss() {
-  execFileSync(tailwindBin, ['-i', cssIn, '-o', cssOut, '--minify'], {
+  execFileSync(tailwindBin, cssArgs, {
     cwd: assetsDir,
     stdio: 'inherit',
   });
@@ -67,7 +68,7 @@ if (watching) {
   // Phoenix owns this process. Closing its stdin (including when the BEAM
   // exits) shuts down both Tailwind and esbuild rather than leaving orphans.
   const compiler = await context(options);
-  const tailwind = spawn(process.execPath, [tailwindBin, '-i', cssIn, '-o', cssOut, '--watch'], {
+  const tailwind = spawn(process.execPath, [tailwindBin, ...cssArgs, '--watch'], {
     cwd: assetsDir, stdio: ['pipe', 'inherit', 'inherit']
   });
   let stopping = false;

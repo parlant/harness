@@ -688,6 +688,9 @@ defmodule HSetup.Installer do
 
         {:error, :timeout} ->
           {:error, "hi #{Enum.join(args, " ")} timed out"}
+
+        {:error, {:spawn_failed, reason}} ->
+          {:error, "hi #{Enum.join(args, " ")} failed to start (#{inspect(reason)})"}
       end
     end
   end
@@ -755,9 +758,14 @@ defmodule HSetup.Installer do
 
           {:error, :timeout} ->
             {:error, "systemctl #{Enum.join(args, " ")} timed out"}
+
+          {:error, {:spawn_failed, reason}} ->
+            {:error, "systemctl #{Enum.join(args, " ")} failed to start (#{inspect(reason)})"}
         end
     end
   end
+
+  @max_cmd_output_bytes 262_144
 
   defp run_cmd_bounded(exe, args, env, timeout_ms \\ 60_000) do
     env_opts =
@@ -775,35 +783,87 @@ defmodule HSetup.Installer do
         env: env_opts
       ])
 
+    os_pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, pid} -> pid
+        _ -> nil
+      end
+
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
     try do
-      collect_cmd_port(port, [], deadline)
-    after
-      if Port.info(port) != nil do
-        try do
-          Port.close(port)
-        catch
-          :error, :badarg -> :ok
-        end
+      case collect_cmd_port(port, [], 0, deadline) do
+        {:error, :timeout} = err ->
+          kill_cmd_os_pid(os_pid)
+          err
+
+        other ->
+          other
       end
+    after
+      safe_close_cmd_port(port)
+      flush_cmd_port_messages(port)
     end
+  rescue
+    e in ErlangError -> {:error, {:spawn_failed, e.original}}
+    ArgumentError -> {:error, {:spawn_failed, :badarg}}
   end
 
-  defp collect_cmd_port(port, acc, deadline) do
+  defp collect_cmd_port(port, acc, bytes, deadline) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
       {^port, {:data, chunk}} ->
-        collect_cmd_port(port, [chunk | acc], deadline)
+        if bytes < @max_cmd_output_bytes do
+          take = min(byte_size(chunk), @max_cmd_output_bytes - bytes)
+          part = binary_part(chunk, 0, take)
+          collect_cmd_port(port, [part | acc], bytes + take, deadline)
+        else
+          collect_cmd_port(port, acc, bytes, deadline)
+        end
 
       {^port, {:exit_status, status}} ->
-        {:ok, IO.iodata_to_binary(Enum.reverse(acc)), status}
+        out =
+          acc
+          |> Enum.reverse()
+          |> IO.iodata_to_binary()
+          |> String.replace_invalid()
+
+        {:ok, out, status}
     after
       remaining ->
         {:error, :timeout}
     end
   end
+
+  defp safe_close_cmd_port(port) do
+    if Port.info(port) != nil, do: Port.close(port)
+  catch
+    :error, :badarg -> :ok
+  end
+
+  defp flush_cmd_port_messages(port) do
+    receive do
+      {^port, _} -> flush_cmd_port_messages(port)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp kill_cmd_os_pid(os_pid) when is_integer(os_pid) and os_pid > 0 do
+    case System.find_executable("kill") do
+      exe when is_binary(exe) ->
+        _ = System.cmd(exe, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+        :ok
+
+      nil ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp kill_cmd_os_pid(_), do: :ok
 
   defp with_temp_dir(fun) do
     base = System.tmp_dir!()

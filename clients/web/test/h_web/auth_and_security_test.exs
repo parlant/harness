@@ -246,6 +246,41 @@ defmodule HWeb.AuthAndSecurityTest do
 
       assert allowed.halted == false
     end
+
+    test "HWeb.Auth validates malformed/non-UTF-8 return_to paths and non-binary auth inputs" do
+      for bad_target <- [
+            nil,
+            "",
+            123,
+            "relative/path",
+            "//evil.example",
+            "/\\evil",
+            "/%09evil",
+            "/ok\nheader:injected",
+            <<"/", 0xFF, 0xFE>>,
+            "/login",
+            "/login/",
+            "/login?next=/inbox",
+            "/login/link",
+            "/login/link/",
+            "/logout",
+            "/logout/"
+          ] do
+        assert HWeb.Auth.return_to(bad_target) == "/"
+        assert HWeb.Auth.login_path(bad_target) == "/login"
+      end
+
+      assert HWeb.Auth.return_to("/sessions/abc?tab=files") == "/sessions/abc?tab=files"
+
+      refute HWeb.Auth.verify_session_token(nil)
+      refute HWeb.Auth.verify_session_token("")
+      refute HWeb.Auth.verify_session_token(123)
+      assert {:error, :unauthorized} = HWeb.Auth.create_browser_session(nil)
+      assert {:error, :unauthorized} = HWeb.Auth.create_browser_session(123)
+      assert {:error, :unauthorized} = HWeb.Auth.redeem_sign_in_code(nil)
+      assert {:error, :unauthorized} = HWeb.Auth.redeem_sign_in_code("")
+      assert {:error, :unauthorized} = HWeb.Auth.redeem_sign_in_code(123)
+    end
   end
 
   defp login_next(conn, status) do

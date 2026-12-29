@@ -123,6 +123,33 @@ defmodule H.StoreLockTest do
       assert Process.alive?(pid)
       assert :ok = GenServer.stop(pid)
     end
+
+    test "returns {:error, :store_locked} without crashing caller when fresh .claim directory contends past timeout",
+         %{data_dir: data_dir} do
+      File.mkdir_p!(data_dir)
+      claim_dir = Path.join(data_dir, ".claim")
+      File.mkdir!(claim_dir)
+
+      assert {:error, :store_locked} = StoreLock.start_link(data_dir: data_dir)
+      assert File.dir?(claim_dir)
+    end
+
+    test "accept_loop survives transient accept errors and exits cleanly when listen_socket closes" do
+      {:ok, listen_sock} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, {_ip, port}} = :inet.sockname(listen_sock)
+      acceptor = :proc_lib.spawn_link(StoreLock, :accept_loop, [listen_sock])
+      mon = Process.monitor(acceptor)
+
+      # Multiple probes connect and are drained promptly
+      for _ <- 1..5 do
+        {:ok, conn} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 500)
+        :gen_tcp.close(conn)
+      end
+
+      assert Process.alive?(acceptor)
+      :gen_tcp.close(listen_sock)
+      assert_receive {:DOWN, ^mon, :process, ^acceptor, :normal}, 1_000
+    end
   end
 
   defp await_locked_pid(port) do

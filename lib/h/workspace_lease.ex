@@ -19,8 +19,7 @@ defmodule H.WorkspaceLease do
   defguardp is_valid_workspace_key(key)
             when is_absolute_cwd(key) or
                    (is_tuple(key) and tuple_size(key) == 2 and is_binary(elem(key, 0)) and
-                      elem(key, 0) != "" and is_binary(elem(key, 1)) and
-                      (elem(key, 0) != "host" or is_absolute_cwd(elem(key, 1))))
+                      elem(key, 0) != "" and is_absolute_cwd(elem(key, 1)))
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
@@ -86,7 +85,8 @@ defmodule H.WorkspaceLease do
   end
 
   @doc "Requests cancellation by the current owner; never forcibly clears a live lease."
-  def stop_holder(server, workspace_key, holder_key, token, lease_id) do
+  def stop_holder(server, workspace_key, holder_key, token, lease_id)
+      when is_valid_workspace_key(workspace_key) do
     GenServer.call(
       server,
       {:stop_holder, normalize_workspace_key(workspace_key), holder_key, token, lease_id}
@@ -97,13 +97,18 @@ defmodule H.WorkspaceLease do
   def safe_stop_holder(nil, _workspace_key, _holder_key, _token, _lease_id),
     do: {:error, :stale_wait}
 
-  def safe_stop_holder(server, workspace_key, holder_key, token, lease_id) do
+  def safe_stop_holder(server, workspace_key, holder_key, token, lease_id)
+      when is_valid_workspace_key(workspace_key) do
     stop_holder(server, workspace_key, holder_key, token, lease_id)
   catch
     :exit, _ -> {:error, :stale_wait}
   end
 
-  def current?(server, workspace_key, holder_key, lease_id) do
+  def safe_stop_holder(_server, _workspace_key, _holder_key, _token, _lease_id),
+    do: {:error, :stale_wait}
+
+  def current?(server, workspace_key, holder_key, lease_id)
+      when is_valid_workspace_key(workspace_key) do
     GenServer.call(
       server,
       {:current?, normalize_workspace_key(workspace_key), holder_key, lease_id}
@@ -113,11 +118,14 @@ defmodule H.WorkspaceLease do
   @doc false
   def safe_current?(nil, _workspace_key, _holder_key, _lease_id), do: false
 
-  def safe_current?(server, workspace_key, holder_key, lease_id) do
+  def safe_current?(server, workspace_key, holder_key, lease_id)
+      when is_valid_workspace_key(workspace_key) do
     current?(server, workspace_key, holder_key, lease_id) == true
   catch
     :exit, _ -> false
   end
+
+  def safe_current?(_server, _workspace_key, _holder_key, _lease_id), do: false
 
   @spec release(server(), workspace_key(), holder_key()) :: :ok
   def release(server \\ __MODULE__, workspace_key, holder_key)

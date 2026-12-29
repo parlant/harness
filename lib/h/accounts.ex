@@ -63,6 +63,7 @@ defmodule H.Accounts do
   end
 
   @doc "Returns whether managed credentials are configured without refreshing anything."
+  def configured?(nil), do: false
   def configured?(server) when is_pid(server), do: call(server, :configured) != false
 
   def configured?(server) when is_atom(server) do
@@ -72,6 +73,8 @@ defmodule H.Accounts do
       :undefined -> true
       table -> :ets.lookup_element(table, :configured, 2, true)
     end
+  rescue
+    ArgumentError -> true
   end
 
   @doc false
@@ -328,6 +331,7 @@ defmodule H.Accounts do
     status
     |> Map.replace(:state, :redacted)
     |> Map.replace(:message, :redacted)
+    |> Map.replace(:reason, :redacted)
     |> Map.replace(:log, [])
   end
 
@@ -917,9 +921,23 @@ defmodule H.Accounts do
   end
 
   @doc false
-  def run_worker(owner, key, fence, mod, fun, args) do
+  def run_worker(owner, key, fence, mod, fun, %H.Credentials.Redacted{value: args}) do
+    run_worker(owner, key, fence, mod, fun, args)
+  end
+
+  def run_worker(owner, key, fence, mod, fun, args) when is_list(args) do
     Process.flag(:sensitive, true)
-    send(owner, {:done, key, fence, apply(mod, fun, args)})
+
+    result =
+      try do
+        apply(mod, fun, args)
+      rescue
+        _ -> {:error, :worker_crashed}
+      catch
+        _, _ -> {:error, :worker_crashed}
+      end
+
+    send(owner, {:done, key, fence, result})
   end
 
   defp launch(task_sup, key, mod, fun, args) do
@@ -933,7 +951,7 @@ defmodule H.Accounts do
         fence,
         mod,
         fun,
-        args
+        %H.Credentials.Redacted{value: args}
       ])
 
     monitor = Process.monitor(pid)
@@ -973,7 +991,13 @@ defmodule H.Accounts do
     end
 
     if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
-      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      Process.unlink(state.task_sup)
+
+      try do
+        Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      catch
+        :exit, _ -> Process.exit(state.task_sup, :kill)
+      end
     end
 
     :ok

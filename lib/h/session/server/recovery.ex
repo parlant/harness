@@ -408,10 +408,8 @@ defmodule H.Session.Server.Recovery do
               "Compaction exceeded restart limit"
             )
           else
-            state.docs[cid]["live"]
-            |> Map.delete("run")
-            |> Map.delete("generation")
-            |> Map.delete("tools")
+            (state.docs[cid]["live"] || %{})
+            |> Map.drop(["run", "generation", "tools", "approvals", "workspace_wait"])
             |> Map.put("run_failure", %{"reason" => "restart_limit"})
           end
 
@@ -651,9 +649,7 @@ defmodule H.Session.Server.Recovery do
 
       next_live =
         live
-        |> Map.delete("run")
-        |> Map.delete("generation")
-        |> Map.delete("tools")
+        |> Map.drop(["run", "generation", "tools", "approvals", "workspace_wait"])
         |> Map.put("run_failure", %{"reason" => "interrupted"})
 
       state =

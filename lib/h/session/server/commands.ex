@@ -1606,7 +1606,7 @@ defmodule H.Session.Server.Commands do
       next_doc_ops =
         prev_ev.doc_ops
         |> Map.put("live", [["replace", next_live]])
-        |> Map.put("inbox", inbox_ops)
+        |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
       next_staged = %{
         staged

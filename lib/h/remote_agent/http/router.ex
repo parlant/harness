@@ -548,7 +548,9 @@ defmodule H.RemoteAgent.HTTP.Router do
          "task_id" => tid,
          "attempt_id" => aid
        })
-       when not is_nil(sid) and not is_nil(inc) and not is_nil(tid) and not is_nil(aid) do
+       when is_binary(sid) and sid != "" and is_integer(inc) and inc >= 0 and
+              (is_integer(tid) or (is_binary(tid) and tid != "")) and
+              (is_integer(aid) or (is_binary(aid) and aid != "")) do
     {:ok, {sid, inc, tid, aid}}
   end
 
@@ -592,11 +594,6 @@ defmodule H.RemoteAgent.HTTP.Router do
   defp send_agent_error(conn, {:bad_request, msg}),
     do: send_json(conn, 422, %{"error" => "bad_request", "detail" => msg})
 
-  defp send_agent_error(conn, reason)
-       when reason in [:invalid_lease_ms, :invalid_command, :einval, :enotdir, :eisdir, :eloop] do
-    send_json(conn, 422, %{"error" => Atom.to_string(reason)})
-  end
-
   defp send_agent_error(conn, reason) when is_atom(reason) do
     send_json(conn, 422, %{"error" => Atom.to_string(reason)})
   end
@@ -605,13 +602,18 @@ defmodule H.RemoteAgent.HTTP.Router do
     send_json(conn, 503, %{"error" => "agent_down"})
   end
 
+  defp send_agent_error(conn, {:worker_crashed, _reason}) do
+    send_json(conn, 500, %{"error" => "worker_crashed"})
+  end
+
   defp send_agent_error(conn, reason) do
     send_json(conn, 422, %{"error" => encode_reason(reason)})
   end
 
   defp encode_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp encode_reason({:agent_down, _}), do: "agent_down"
-  defp encode_reason(other), do: inspect(other)
+  defp encode_reason({:worker_crashed, _}), do: "worker_crashed"
+  defp encode_reason(_other), do: "internal_error"
 
   defp send_json(conn, status, payload) do
     conn

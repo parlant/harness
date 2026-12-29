@@ -148,16 +148,131 @@ defmodule H.AuthTest do
   end
 
   describe "allowed_origin?/3" do
-    test "accepts strict loopback HTTP origins" do
+    test "accepts strict loopback HTTP origins and custom bind_address" do
       assert Auth.allowed_origin?("http://127.0.0.1:4000", 4000)
       assert Auth.allowed_origin?("http://[::1]:4000", 4000)
       refute Auth.allowed_origin?("http://localhost:4000", 4000)
       assert Auth.allowed_origin?("http://localhost:4000", 4000, allow_localhost: true)
 
+      assert Auth.allowed_origin?("http://192.168.1.25:4000", 4000,
+               bind_address: {192, 168, 1, 25}
+             )
+
+      refute Auth.allowed_origin?("http://127.0.0.1:4000", 4000, bind_address: {192, 168, 1, 25})
+
       refute Auth.allowed_origin?("https://127.0.0.1:4000", 4000)
       refute Auth.allowed_origin?("http://127.0.0.1:4001", 4000)
       refute Auth.allowed_origin?("http://evil.example:4000", 4000)
+      refute Auth.allowed_origin?("http://127.0.0.1:0", 0)
+      refute Auth.allowed_origin?("http://127.0.0.1:-1", -1)
+      refute Auth.allowed_origin?(123, 4000)
       refute Auth.allowed_origin?(nil, 4000)
+    end
+  end
+
+  describe "boundaries, unavailability, eviction, and redaction" do
+    test "returns :auth_unavailable or false when ETS table or GenServer is absent", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      missing_table = :"#{table}_missing"
+      missing_server = :"#{server}.Missing"
+
+      refute Auth.verify_bearer("anything", missing_table)
+      refute Auth.verify_cookie("anything", missing_table)
+
+      assert {:error, :auth_unavailable} =
+               Auth.create_browser_session("token", missing_server, missing_table)
+
+      assert {:error, :auth_unavailable} =
+               Auth.create_sign_in_code("token", missing_server, missing_table)
+
+      assert {:error, :auth_unavailable} =
+               Auth.redeem_sign_in_code("code", missing_server, missing_table)
+
+      # When ETS table exists with owner token but GenServer is nil/dead:
+      pid = start_supervised!({Auth, data_dir: data_dir, name: server, table: table})
+      token = Auth.owner_token(table)
+      assert {:error, :auth_unavailable} = Auth.create_browser_session(token, nil, table)
+      assert {:error, :auth_unavailable} = Auth.create_sign_in_code(token, nil, table)
+      assert {:error, :auth_unavailable} = Auth.redeem_sign_in_code("some-code", nil, table)
+      assert is_pid(pid)
+    end
+
+    test "evicts oldest cookies past 64 and oldest sign-in codes past 32", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      start_supervised!({Auth, data_dir: data_dir, name: server, table: table})
+      token = Auth.owner_token(table)
+
+      cookies =
+        for _ <- 1..65 do
+          {:ok, cookie} = Auth.create_browser_session(token, server, table)
+          cookie
+        end
+
+      [first_cookie | kept_cookies] = cookies
+      refute Auth.verify_cookie(first_cookie, table)
+      assert Enum.all?(kept_cookies, &Auth.verify_cookie(&1, table))
+
+      codes =
+        for _ <- 1..33 do
+          {:ok, code} = Auth.create_sign_in_code(token, server, table)
+          code
+        end
+
+      [first_code, second_code | _] = codes
+      assert {:error, :unauthorized} = Auth.redeem_sign_in_code(first_code, server, table)
+      assert {:ok, _} = Auth.redeem_sign_in_code(second_code, server, table)
+    end
+
+    test "regenerates blank auth.token file and tightens 0644 permissions to 0600", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      File.mkdir_p!(data_dir)
+      token_path = Path.join(data_dir, "auth.token")
+      File.write!(token_path, "   \n")
+      File.chmod!(token_path, 0o644)
+
+      start_supervised!({Auth, data_dir: data_dir, name: server, table: table})
+      token = Auth.owner_token(table)
+      assert is_binary(token) and String.trim(token) != ""
+      {:ok, stat} = File.stat(token_path)
+      assert Bitwise.band(stat.mode, 0o777) == 0o600
+    end
+
+    test "redacts state, message, reason, and log in format_status/1", %{
+      data_dir: data_dir,
+      table: table,
+      server: server
+    } do
+      pid = start_supervised!({Auth, data_dir: data_dir, name: server, table: table})
+      token = Auth.owner_token(table)
+      {:ok, cookie} = Auth.create_browser_session(token, server, table)
+
+      sys_status = inspect(:sys.get_status(pid))
+      refute sys_status =~ token
+      refute sys_status =~ cookie
+
+      crash_status =
+        Auth.format_status(%{
+          state: %{secret: token},
+          message: {:secret_msg, cookie},
+          reason: {:badmatch, token},
+          log: [token]
+        })
+
+      assert crash_status == %{
+               state: :redacted,
+               message: :redacted,
+               reason: :redacted,
+               log: []
+             }
     end
   end
 end

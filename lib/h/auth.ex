@@ -86,18 +86,21 @@ defmodule H.Auth do
         table \\ @default_table,
         ttl_ms \\ @default_sign_in_code_ttl_ms
       )
-      when is_integer(ttl_ms) and ttl_ms > 0 do
-    if is_binary(owner_token_candidate) do
-      with {:ok, stored} <- fetch_owner_token(table) do
-        if Plug.Crypto.secure_compare(owner_token_candidate, stored) do
-          call_auth(server, {:create_sign_in_code, ttl_ms})
-        else
-          {:error, :unauthorized}
-        end
+
+  def create_sign_in_code(owner_token_candidate, server, table, ttl_ms)
+      when is_binary(owner_token_candidate) and is_integer(ttl_ms) and ttl_ms > 0 do
+    with {:ok, stored} <- fetch_owner_token(table) do
+      if Plug.Crypto.secure_compare(owner_token_candidate, stored) do
+        call_auth(server, {:create_sign_in_code, ttl_ms})
+      else
+        {:error, :unauthorized}
       end
-    else
-      {:error, :unauthorized}
     end
+  end
+
+  def create_sign_in_code(_owner_token_candidate, _server, _table, ttl_ms)
+      when is_integer(ttl_ms) and ttl_ms > 0 do
+    {:error, :unauthorized}
   end
 
   @doc """
@@ -198,6 +201,7 @@ defmodule H.Auth do
     status
     |> Map.replace(:state, :redacted)
     |> Map.replace(:message, :redacted)
+    |> Map.replace(:reason, :redacted)
     |> Map.replace(:log, [])
   end
 

@@ -602,4 +602,120 @@ defmodule H.Session.CompactionTest do
       assert result2.kept_from_id == u3.id
     end
   end
+
+  describe "auto_boundary/7 and validate_limits!/1 boundaries and escaped JSON byte estimation" do
+    test "validate_limits!/1 rejects malformed maps, bad scopes, and non-positive thresholds" do
+      for bad <- [
+            nil,
+            [],
+            %{:default => 0},
+            %{:default => -5},
+            %{:default => 1.5},
+            %{{:cwd, ""} => 100},
+            %{{:cwd, "/repo", ""} => 100},
+            %{{:model, ""} => 100},
+            %{{:provider, ""} => 100},
+            %{{:bogus, "x"} => 100}
+          ] do
+        assert_raise ArgumentError, fn -> Compaction.validate_limits!(bad) end
+      end
+
+      valid = %{:default => :off, {:cwd, "/repo"} => 500, {:model, "fake:chat"} => 1_000}
+      assert Compaction.validate_limits!(valid) == valid
+    end
+
+    test "auto_boundary/7 handles exact 4*limit boundary, heavy JSON escaping, UTF-8, structs, and nothing_to_compact" do
+      entries = [
+        entry(1, "user", %{"text" => "Turn 1 old context"}),
+        entry(2, "assistant", %{"text" => "Turn 1 old answer"}),
+        entry(3, "user", %{"text" => "Turn 2 recent prompt"})
+      ]
+
+      base_req = %{
+        model: "fake:chat",
+        messages: [%{role: "user", content: [%{type: "text", text: "hello"}]}],
+        tools: []
+      }
+
+      exact_bytes =
+        base_req
+        |> Map.take([:messages, :tools])
+        |> JSON.encode_to_iodata!()
+        |> IO.iodata_length()
+
+      # When 4 * limit >= exact_bytes, returns nil; when 4 * limit < exact_bytes, triggers cut!
+      high_limit = div(exact_bytes, 4) + 1
+
+      assert Compaction.auto_boundary(
+               entries,
+               base_req,
+               "/repo",
+               %{default: high_limit},
+               10,
+               Fake
+             ) == nil
+
+      low_limit = max(1, div(exact_bytes - 1, 4))
+
+      assert Compaction.auto_boundary(
+               entries,
+               base_req,
+               "/repo",
+               %{default: low_limit},
+               10,
+               Fake
+             ) == 3
+
+      # Heavy JSON escaping (quotes, backslashes, newlines, control chars \u0000) expands serialized
+      # JSON well past raw byte_size(bin); exact mode must catch the expansion and trigger cut!
+      escaped_text = String.duplicate("\"\\\n\t" <> <<0, 1>>, 30)
+
+      escaped_req = %{
+        model: "fake:chat",
+        messages: [
+          %{
+            role: "user",
+            content: [%{type: "text", text: escaped_text <> " — UTF-8 🚀 日本語"}],
+            meta: %{1 => true, 2 => false, 3 => nil, 4 => -42, 5 => 3.14, 6 => %{}}
+          }
+        ],
+        tools: []
+      }
+
+      raw_unescaped_approx = byte_size(escaped_text) + 120
+
+      escaped_actual =
+        escaped_req
+        |> Map.take([:messages, :tools])
+        |> JSON.encode_to_iodata!()
+        |> IO.iodata_length()
+
+      assert escaped_actual > raw_unescaped_approx + 150
+      mid_limit = div(raw_unescaped_approx + 40, 4)
+      assert 4 * mid_limit < escaped_actual
+
+      assert Compaction.auto_boundary(
+               entries,
+               escaped_req,
+               "/repo",
+               %{default: mid_limit},
+               10,
+               Fake
+             ) == 3
+
+      # Exceeds threshold but nothing to compact (single user entry) -> nil
+      assert Compaction.auto_boundary(
+               [hd(entries)],
+               escaped_req,
+               "/repo",
+               %{default: 5},
+               10,
+               Fake
+             ) == nil
+
+      # Missing model -> nil
+      assert Compaction.auto_boundary(entries, %{messages: []}, "/repo", %{default: 1}, 10, Fake) ==
+               nil
+    end
+  end
 end

@@ -484,4 +484,80 @@ defmodule Extensions.MultiCodexTest do
     assert MultiCodex.status(sources).allow_credits == false
     assert MultiCodex.order("openai_codex:gpt-5", sources) == []
   end
+
+  test "recovers from unlinked probe worker crash, resets discard_probe? after in-flight rate_limited probe, and rejects invalid valid_ms" do
+    dir =
+      Path.join(System.tmp_dir!(), "h-multicodex-edge-#{System.unique_integer([:positive])}")
+
+    File.mkdir!(dir)
+    File.chmod!(dir, 0o700)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    sources = ~w(first second)
+    {:ok, vault, _} = H.Accounts.Vault.open(dir, sources)
+
+    for source <- sources do
+      :ok =
+        H.Accounts.Vault.write(vault, source, %{
+          "account_id" => source,
+          "subject" => "sub-#{source}",
+          "access_token" => "access-#{source}",
+          "refresh_token" => "refresh-#{source}",
+          "expires_at_ms" => System.system_time(:millisecond) + 120_000
+        })
+    end
+
+    accounts =
+      start_supervised!(
+        {H.Accounts,
+         sources: sources, data_dir: dir, http: fn _ -> flunk("unexpected authentication") end}
+      )
+
+    gate = make_ref()
+    parent = self()
+    cycle = :atomics.new(1, [])
+    :atomics.put(cycle, 1, 1)
+
+    fetch = fn %{account_id: source} ->
+      case {:atomics.get(cycle, 1), source} do
+        {1, "first"} ->
+          # Crash unlinked worker without delivering {:observed, ...}
+          Process.exit(self(), :kill)
+
+        {1, "second"} ->
+          send(parent, {:second_probed, 1})
+          # Invalid non-positive valid_ms (0) must be ignored rather than cached
+          {:ok, {:quota, 90}, 0}
+
+        {2, "first"} ->
+          send(parent, {:first_gated, self()})
+
+          receive do
+            {:release, ^gate} -> {:ok, {:quota, 80}, 30_000}
+          end
+
+        {2, "second"} ->
+          send(parent, {:second_probed, 2})
+          {:ok, {:quota, 70}, 30_000}
+      end
+    end
+
+    start_supervised!(
+      {MultiCodex,
+       sources: sources, accounts: accounts, poll_ms: 50, allow_credits: false, fetch: fetch}
+    )
+
+    assert_receive {:second_probed, 1}, 1_000
+    assert MultiCodex.order("openai_codex:gpt-5", sources) == []
+
+    # Advance to cycle 2: while "first" probe is in-flight, send :rate_limited rejection.
+    # "first"'s pre-rejection probe is discarded, while "second" (probed AFTER rejection) IS kept!
+    :atomics.put(cycle, 1, 2)
+    assert_receive {:first_gated, first_worker}, 1_000
+    assert :ok = MultiCodex.rejected("openai_codex:gpt-5", "first", :rate_limited)
+    send(first_worker, {:release, gate})
+
+    assert_receive {:second_probed, 2}, 1_000
+    assert_order(sources, ["second"])
+  end
 end

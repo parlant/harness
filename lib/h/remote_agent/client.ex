@@ -171,7 +171,8 @@ defmodule H.RemoteAgent.Client do
     payload = put_optional_cwd(%{"path" => path}, opts)
 
     case post_json(client, "/v1/fs/bind_cwd", payload) do
-      {:ok, %{"cwd" => resolved}} -> {:ok, resolved}
+      {:ok, %{"cwd" => resolved}} when is_binary(resolved) -> {:ok, resolved}
+      {:ok, _} -> {:error, :invalid_response}
       {:error, _} = err -> err
     end
   end
@@ -183,7 +184,8 @@ defmodule H.RemoteAgent.Client do
     payload = put_optional_cwd(%{"path" => path}, opts)
 
     case post_json(client, "/v1/fs/resolve_path", payload) do
-      {:ok, %{"path" => resolved}} -> {:ok, resolved}
+      {:ok, %{"path" => resolved}} when is_binary(resolved) -> {:ok, resolved}
+      {:ok, _} -> {:error, :invalid_response}
       {:error, _} = err -> err
     end
   end
@@ -195,7 +197,8 @@ defmodule H.RemoteAgent.Client do
     payload = put_optional_cwd(%{"path" => path}, opts)
 
     case post_json(client, "/v1/fs/canonical_path", payload) do
-      {:ok, %{"path" => resolved}} -> {:ok, resolved}
+      {:ok, %{"path" => resolved}} when is_binary(resolved) -> {:ok, resolved}
+      {:ok, _} -> {:error, :invalid_response}
       {:error, _} = err -> err
     end
   end
@@ -213,15 +216,18 @@ defmodule H.RemoteAgent.Client do
       |> maybe_put_opt("no_follow", Keyword.get(opts, :no_follow))
 
     case post_json(client, "/v1/fs/read_lines", payload) do
-      {:ok, data} ->
+      {:ok, %{"lines" => lines} = data} when is_list(lines) ->
         {:ok,
          %{
-           lines: Map.get(data, "lines", []),
+           lines: lines,
            start_line: Map.get(data, "start_line"),
            total_lines_read: Map.get(data, "total_lines_read"),
            has_more: Map.get(data, "has_more", false),
            truncated_by_bytes: Map.get(data, "truncated_by_bytes", false)
          }}
+
+      {:ok, _} ->
+        {:error, :invalid_response}
 
       {:error, _} = err ->
         err
@@ -244,6 +250,9 @@ defmodule H.RemoteAgent.Client do
           {:ok, bytes} -> {:ok, bytes}
           :error -> {:error, :invalid_base64}
         end
+
+      {:ok, _} ->
+        {:error, :invalid_response}
 
       {:error, _} = err ->
         err
@@ -312,11 +321,18 @@ defmodule H.RemoteAgent.Client do
 
     case post_json(client, "/v1/fs/list_dir", payload) do
       {:ok, %{"entries" => entries} = data} when is_list(entries) ->
-        {:ok,
-         %{
-           entries: Enum.map(entries, &decode_list_dir_entry/1),
-           next_cursor: Map.get(data, "next_cursor")
-         }}
+        if Enum.all?(entries, &is_map/1) do
+          {:ok,
+           %{
+             entries: Enum.map(entries, &decode_list_dir_entry/1),
+             next_cursor: Map.get(data, "next_cursor")
+           }}
+        else
+          {:error, :invalid_response}
+        end
+
+      {:ok, _} ->
+        {:error, :invalid_response}
 
       {:error, _} = err ->
         err
@@ -344,11 +360,18 @@ defmodule H.RemoteAgent.Client do
 
     case post_json(client, "/v1/fs/list_files", payload) do
       {:ok, %{"entries" => entries} = data} when is_list(entries) ->
-        {:ok,
-         %{
-           entries: Enum.map(entries, &decode_list_files_entry/1),
-           truncated: Map.get(data, "truncated", false) == true
-         }}
+        if Enum.all?(entries, &is_map/1) do
+          {:ok,
+           %{
+             entries: Enum.map(entries, &decode_list_files_entry/1),
+             truncated: Map.get(data, "truncated", false) == true
+           }}
+        else
+          {:error, :invalid_response}
+        end
+
+      {:ok, _} ->
+        {:error, :invalid_response}
 
       {:error, _} = err ->
         err
@@ -424,7 +447,11 @@ defmodule H.RemoteAgent.Client do
   def active_fences(%__MODULE__{} = client) do
     case get_json(client, "/v1/exec/fences") do
       {:ok, %{"fences" => fences}} when is_list(fences) ->
-        Enum.map(fences, &decode_fence/1)
+        if Enum.all?(fences, &valid_wire_fence?/1) do
+          Enum.map(fences, &decode_fence/1)
+        else
+          exit({:invalid_fences_response, fences})
+        end
 
       {:ok, other} ->
         exit({:invalid_fences_response, other})
@@ -464,7 +491,13 @@ defmodule H.RemoteAgent.Client do
         end
 
       {:ok, %Req.Response{status: status, body: %Req.Response.Async{} = async} = resp} ->
-        body = collect_async_body(resp, async, "")
+        body =
+          try do
+            collect_async_body(resp, async, "")
+          after
+            Req.cancel_async_response(resp)
+          end
+
         decode_http_error(status, body)
 
       {:ok, %Req.Response{status: status, body: body}} ->
@@ -624,13 +657,13 @@ defmodule H.RemoteAgent.Client do
               end
 
             {:ok, %{"type" => "result", "result" => res_map}} when is_map(res_map) ->
-              {:done, {:ok, decode_exec_result(res_map)}}
+              {:done, decode_exec_result(res_map)}
 
             {:ok, %{"type" => "error", "error" => err_payload}} ->
-              {:done, {:error, decode_exec_error(err_payload)}}
+              {:done, decode_exec_error(err_payload)}
 
-            {:ok, _other} ->
-              consume_ndjson_lines(rest, on_output)
+            {:ok, other} ->
+              {:done, {:error, {:invalid_stream_frame, other}}}
 
             {:error, reason} ->
               {:done, {:error, {:invalid_stream_frame, reason}}}
@@ -791,6 +824,16 @@ defmodule H.RemoteAgent.Client do
     }
   end
 
+  defp valid_wire_fence?(%{
+         "session_id" => _,
+         "incarnation" => _,
+         "task_id" => _,
+         "attempt_id" => _
+       }),
+       do: true
+
+  defp valid_wire_fence?(_), do: false
+
   defp decode_fence(%{
          "session_id" => session_id,
          "incarnation" => incarnation,
@@ -842,44 +885,51 @@ defmodule H.RemoteAgent.Client do
   end
 
   defp decode_exec_result(map) when is_map(map) do
-    output =
-      case map do
-        %{"output_b64" => b64} when is_binary(b64) -> Base.decode64!(b64)
-        %{"output" => out} when is_binary(out) -> out
-        _ -> ""
-      end
-
-    %{
-      exit_code: map["exit_code"],
-      output: output,
-      truncated: map["truncated"] == true,
-      skipped_bytes: map["skipped_bytes"] || 0,
-      full_output_path: map["full_output_path"]
-    }
+    with {:ok, output} <- decode_optional_output(map) do
+      {:ok,
+       %{
+         exit_code: map["exit_code"],
+         output: output,
+         truncated: map["truncated"] == true,
+         skipped_bytes: map["skipped_bytes"] || 0,
+         full_output_path: map["full_output_path"]
+       }}
+    end
   end
 
   defp decode_exec_error(%{"reason" => reason} = err) when is_map(err) do
     if Map.has_key?(err, "output_b64") or Map.has_key?(err, "output") do
-      output =
-        case err do
-          %{"output_b64" => b64} when is_binary(b64) -> Base.decode64!(b64)
-          %{"output" => out} when is_binary(out) -> out
-          _ -> ""
-        end
+      case decode_optional_output(err) do
+        {:ok, output} ->
+          {:error,
+           %{
+             reason: decode_reason(reason),
+             output: output,
+             truncated: err["truncated"] == true,
+             skipped_bytes: err["skipped_bytes"] || 0,
+             full_output_path: err["full_output_path"]
+           }}
 
-      %{
-        reason: decode_reason(reason),
-        output: output,
-        truncated: err["truncated"] == true,
-        skipped_bytes: err["skipped_bytes"] || 0,
-        full_output_path: err["full_output_path"]
-      }
+        {:error, _} = decode_err ->
+          decode_err
+      end
     else
-      decode_reason(reason)
+      {:error, decode_reason(reason)}
     end
   end
 
-  defp decode_exec_error(other), do: decode_reason(other)
+  defp decode_exec_error(other), do: {:error, decode_reason(other)}
+
+  defp decode_optional_output(%{"output_b64" => b64}) when is_binary(b64) do
+    case Base.decode64(b64) do
+      {:ok, bytes} -> {:ok, bytes}
+      :error -> {:error, :invalid_base64}
+    end
+  end
+
+  defp decode_optional_output(%{"output_b64" => _}), do: {:error, :invalid_base64}
+  defp decode_optional_output(%{"output" => out}) when is_binary(out), do: {:ok, out}
+  defp decode_optional_output(_), do: {:ok, ""}
 
   defp decode_http_error(status, body) when is_binary(body) do
     case JSON.decode(body) do
@@ -890,6 +940,10 @@ defmodule H.RemoteAgent.Client do
 
   defp decode_http_error(401, %{"error" => "unauthorized"}) do
     {:error, :unauthorized}
+  end
+
+  defp decode_http_error(503, %{"error" => "agent_down"}) do
+    {:error, {:agent_down, :remote_agent_down}}
   end
 
   defp decode_http_error(_status, %{"error" => reason} = body) when is_binary(reason) do
@@ -921,6 +975,11 @@ defmodule H.RemoteAgent.Client do
     "enotdir" => :enotdir,
     "eisdir" => :eisdir,
     "eacces" => :eacces,
+    "eperm" => :eperm,
+    "eio" => :eio,
+    "enospc" => :enospc,
+    "erofs" => :erofs,
+    "emfile" => :emfile,
     "eexist" => :eexist,
     "eloop" => :eloop,
     "symlink_not_followed" => :symlink_not_followed,
@@ -946,6 +1005,9 @@ defmodule H.RemoteAgent.Client do
     "unauthorized" => :unauthorized,
     "bad_request" => :bad_request
   }
+
+  defp decode_reason("agent_down"), do: {:agent_down, :remote_agent_down}
+  defp decode_reason("worker_crashed"), do: {:worker_crashed, :remote_worker_crashed}
 
   defp decode_reason(reason) when is_binary(reason) do
     Map.get(@known_reasons, reason, reason)

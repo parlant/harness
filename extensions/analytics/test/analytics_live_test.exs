@@ -161,9 +161,10 @@ defmodule Extensions.Analytics.LiveTest do
   end
 
   test "redirects unauthenticated /ext/analytics to /login", %{conn: conn} do
+    expected = HWeb.Auth.login_path("/ext/analytics")
     resp_conn = get(conn, "/ext/analytics")
-    assert redirected_to(resp_conn) == "/login"
-    assert {:error, {:redirect, %{to: "/login"}}} = live(conn, "/ext/analytics")
+    assert redirected_to(resp_conn) == expected
+    assert {:error, {:redirect, %{to: ^expected}}} = live(conn, "/ext/analytics")
   end
 
   test "renders analytics dashboard, Vega-Lite specs, KPIs, and static assets", %{

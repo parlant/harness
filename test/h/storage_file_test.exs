@@ -446,4 +446,47 @@ defmodule H.Storage.FileTest do
     assert length(inner.doc_histories[{:conversation, 1, "agent"}]) == 2
     :ok = Storage.close(store)
   end
+
+  test "iodata WAL framing handles UTF-8, task/session docs, retire_doc, and open_read_only leaves torn tail untouched on disk" do
+    dir = unique_dir()
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    {:ok, store} = Storage.open(H.Storage.File, dir: dir, snapshot_every: 100, sync: :none)
+    {:ok, e1, store} = Storage.mint_id(store)
+
+    {:ok, %{seqs: [1, 2]}, store} =
+      Storage.commit(store, [
+        [
+          {:append_entry,
+           %{id: e1, conversation_id: 1, kind: "user", data: %{"text" => "Hello 🚀 日本語"}}},
+          {:put_doc, {:session, "meta_ext"}, %{"v" => 1}},
+          {:put_doc, {:task, 7, "output"}, %{"chunk" => "abc"}}
+        ],
+        [
+          {:retire_doc, {:task, 7, "output"}}
+        ]
+      ])
+
+    :ok = Storage.close(store)
+
+    log_path = Path.join(dir, "commit.log")
+    valid_bytes = File.read!(log_path)
+    corrupted_bytes = valid_bytes <> <<0x48, 0x4C, 0x4F, 0x47, 1, 0, 0, 0, 50, "torn">>
+    File.write!(log_path, corrupted_bytes)
+
+    # open_read_only recovers seq 2 without truncating commit.log on disk!
+    assert {:ok, ro_store} = H.Storage.File.open_read_only(dir: dir)
+    assert {:ok, %{seq: 2}, ro_store} = Storage.read_bootstrap(ro_store)
+    assert {:ok, nil, ro_store} = Storage.get_doc(ro_store, {:task, 7, "output"})
+    assert {:ok, %{"v" => 1}, ro_store} = Storage.get_doc(ro_store, {:session, "meta_ext"})
+    :ok = Storage.close(ro_store)
+    assert File.read!(log_path) == corrupted_bytes
+
+    # Normal writable open truncates the torn tail back to valid_bytes
+    {:ok, rw_store} = Storage.open(H.Storage.File, dir: dir, snapshot_every: 100, sync: :none)
+    assert {:ok, %{seq: 2}, rw_store} = Storage.read_bootstrap(rw_store)
+    :ok = Storage.close(rw_store)
+    assert File.read!(log_path) == valid_bytes
+  end
 end

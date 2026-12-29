@@ -507,5 +507,45 @@ defmodule H.HTTP.AuthTest do
                json: %{}
              ).status == 422
     end
+
+    test "returns 503 auth unavailable on auth endpoints when H.Auth is unavailable", %{
+      token: token,
+      router_opts: router_opts
+    } do
+      down_opts =
+        router_opts
+        |> Keyword.put(:auth_server, :nonexistent_auth_server)
+        |> Keyword.put(:auth_table, :nonexistent_auth_table)
+
+      down_req =
+        Req.new(
+          base_url: "http://127.0.0.1:4000",
+          plug: {Router, down_opts},
+          headers: [{"host", "127.0.0.1:4000"}],
+          retry: false
+        )
+
+      s1 = Req.post!(down_req, url: "/api/v1/auth/session", json: %{"token" => token})
+      assert s1.status == 503
+      assert s1.body == %{"error" => "auth unavailable"}
+
+      s2 =
+        Req.post!(down_req,
+          url: "/api/v1/auth/sign-in-link",
+          headers: [{"authorization", "Bearer #{token}"}]
+        )
+
+      assert s2.status == 503
+      assert s2.body == %{"error" => "auth unavailable"}
+
+      s3 =
+        Req.post!(down_req,
+          url: "/api/v1/auth/sign-in-link/redeem",
+          json: %{"code" => "some-code"}
+        )
+
+      assert s3.status == 503
+      assert s3.body == %{"error" => "auth unavailable"}
+    end
   end
 end

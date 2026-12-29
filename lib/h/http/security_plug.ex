@@ -111,6 +111,9 @@ defmodule H.HTTP.SecurityPlug do
 
         {:error, :unauthorized} ->
           send_json_halt(conn, 401, %{"error" => "invalid token"})
+
+        {:error, :auth_unavailable} ->
+          send_json_halt(conn, 503, %{"error" => "auth unavailable"})
       end
     else
       {:error, status, msg} -> send_json_halt(conn, status, %{"error" => msg})
@@ -133,6 +136,9 @@ defmodule H.HTTP.SecurityPlug do
 
           {:error, :unauthorized} ->
             send_json_halt(conn, 401, %{"error" => "unauthorized"})
+
+          {:error, :auth_unavailable} ->
+            send_json_halt(conn, 503, %{"error" => "auth unavailable"})
         end
 
       :error ->
@@ -164,6 +170,9 @@ defmodule H.HTTP.SecurityPlug do
 
         {:error, :unauthorized} ->
           send_json_halt(conn, 401, %{"error" => "invalid or expired sign-in code"})
+
+        {:error, :auth_unavailable} ->
+          send_json_halt(conn, 503, %{"error" => "auth unavailable"})
       end
     else
       {:error, status, msg} -> send_json_halt(conn, status, %{"error" => msg})

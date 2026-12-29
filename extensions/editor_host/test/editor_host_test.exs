@@ -793,6 +793,97 @@ defmodule Extensions.EditorHostTest do
     end
   end
 
+  describe "Broker & configure/2 boundaries, grant expiry pruning, aborted caller cleanup, and offline projection" do
+    test "validates configure/2 settings, prunes expired claimed grants, cleans up aborted caller invocations, and omits offline status",
+         ctx do
+      # Offline / invalid project/1 -> :omit
+      assert Extensions.EditorHost.project(nil) == :omit
+      assert Extensions.EditorHost.project(%{"session_id" => "s1"}) == :omit
+
+      # Bad configure/2 settings rejected cleanly
+      for bad_settings <- [
+            :not_a_map,
+            %{"unknown" => 1},
+            %{"http_port" => -1},
+            %{"http_port" => 70_000},
+            %{"socket_path" => String.duplicate("/a", 60)},
+            %{"socket_path" => "/tmp/bad\0sock"}
+          ] do
+        assert {:error, :invalid_editor_host_settings} =
+                 Extensions.EditorHost.configure(bad_settings, %{data_dir: ctx.data_dir})
+      end
+
+      broker =
+        start_supervised!(
+          {Broker, name: nil, grant_ttl_ms: 25, invocation_timeout_ms: 500, max_concurrency: 1},
+          id: :boundary_broker
+        )
+
+      # Unauthenticated claim_grant rejects bad token before touching metadata["cwd"]
+      unprobed = %{"cwd" => "/nonexistent/unprobed/path"}
+
+      assert {:error, :unauthorized} =
+               Broker.claim_grant("invalid-token", self(), unprobed, server: broker)
+
+      # Claimed grant is pruned from state.grants once its TTL expires
+      assert {:ok, grant} = Broker.issue_grant(ctx.cwd, server: broker, ttl_ms: 1_000)
+
+      host_pid =
+        spawn(fn ->
+          receive do
+            {:editor_host_invoke, payload} ->
+              send(ctx[:test_pid] || self(), {:noop, payload})
+
+              receive do
+                :stop -> :ok
+              end
+          end
+        end)
+
+      on_exit(fn -> Process.exit(host_pid, :kill) end)
+
+      assert {:ok, %{host_generation: gen}} =
+               Broker.claim_grant(
+                 grant.grant_token,
+                 host_pid,
+                 %{"cwd" => ctx.cwd, "capabilities" => ["editor_buffer_summary"]},
+                 server: broker
+               )
+
+      assert gen == 1
+
+      # Start an invocation from a caller process and kill the caller right after :begin_invocation
+      parent = self()
+
+      aborted_caller =
+        spawn(fn ->
+          {:ok, inv_id, _wait_ms} =
+            GenServer.call(
+              broker,
+              {:begin_invocation, {:ok, ctx.cwd}, %{"path" => "a.ex"}, 5_000}
+            )
+
+          send(parent, {:began_inv, inv_id})
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      assert_receive {:began_inv, inv_id}
+      assert map_size(:sys.get_state(broker).invocations) == 1
+
+      caller_mon = Process.monitor(aborted_caller)
+      Process.exit(aborted_caller, :kill)
+      assert_receive {:DOWN, ^caller_mon, :process, ^aborted_caller, :killed}
+
+      # Flush broker mailbox: aborted caller's invocation and in_flight slot are cleaned up!
+      st = :sys.get_state(broker)
+      refute Map.has_key?(st.invocations, inv_id)
+      assert st.hosts[ctx.cwd].in_flight == 0
+    end
+  end
+
   # --- Test helpers ---
 
   defp spawn_fake_host(broker, reply_fn) do

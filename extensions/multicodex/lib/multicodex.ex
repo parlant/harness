@@ -238,8 +238,18 @@ defmodule Extensions.MultiCodex do
 
   def handle_call({:rejected, _source, :rate_limited}, _from, state) do
     # Unknown scope: don't mark just this alias exhausted and route around it.
-    # A fresh observation cycle (not this response) can re-admit accounts.
-    {:reply, :ok, %{state | cache: %{}, discard_probe?: true}}
+    # Discard any pre-rejection in-flight probe and schedule a fresh cycle.
+    next_state =
+      if is_nil(state.job) and state.next == [] do
+        if state.tick_timer, do: Process.cancel_timer(state.tick_timer)
+        delay = min(state.poll_ms, 5_000)
+        timer = Process.send_after(self(), :tick, delay)
+        %{state | cache: %{}, discard_probe?: false, tick_timer: timer}
+      else
+        %{state | cache: %{}, discard_probe?: true}
+      end
+
+    {:reply, :ok, next_state}
   end
 
   def handle_call({:rejected, source, :invalid_token}, _from, state) do
@@ -268,13 +278,13 @@ defmodule Extensions.MultiCodex do
 
     {cache, probe_errors, eligible_now?} =
       case {state.discard_probe?, observation} do
-        {false, {:ok, capacity, valid_ms}} ->
+        {false, {:ok, capacity, valid_ms}} when is_integer(valid_ms) and valid_ms > 0 ->
           entry = {now_mono + min(valid_ms, 2 * state.poll_ms), capacity, nil}
 
           {Map.put(state.cache, job.source, entry), Map.delete(state.probe_errors, job.source),
            eligible_source?(job.source, capacity, state, now_mono)}
 
-        {false, {:ok, capacity, valid_ms, meta}} ->
+        {false, {:ok, capacity, valid_ms, meta}} when is_integer(valid_ms) and valid_ms > 0 ->
           reset_at_ms =
             case meta do
               %{reset_ms: ms} when is_integer(ms) and ms > 0 -> now_sys + ms
@@ -296,7 +306,14 @@ defmodule Extensions.MultiCodex do
 
     if eligible_now?, do: broadcast_available(state)
 
-    {:noreply, probe_next(%{state | job: nil, cache: cache, probe_errors: probe_errors})}
+    {:noreply,
+     probe_next(%{
+       state
+       | job: nil,
+         discard_probe?: false,
+         cache: cache,
+         probe_errors: probe_errors
+     })}
   end
 
   def handle_info({:probe_timeout, ref}, %{job: %{ref: ref} = job} = state) do
@@ -311,6 +328,7 @@ defmodule Extensions.MultiCodex do
      probe_next(%{
        state
        | job: nil,
+         discard_probe?: false,
          cache: Map.delete(state.cache, job.source),
          probe_errors: Map.delete(state.probe_errors, job.source)
      })}

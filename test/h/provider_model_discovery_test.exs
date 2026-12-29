@@ -279,8 +279,38 @@ defmodule H.ProviderModelDiscoveryTest do
   test "keeps metadata bounded and ignores a malformed disk cache", ctx do
     file = Path.join(ctx.dir, "provider-model-cache.json")
     File.write!(file, ~s({"version":1,"providers":{"openrouter":{"model":{"context":-1}}}}))
-    start_supervised!({ModelDiscovery, data_dir: ctx.dir, name: ctx.name})
+    pid = start_supervised!({ModelDiscovery, data_dir: ctx.dir, name: ctx.name})
     assert ModelDiscovery.snapshot(ctx.name) == {%{}, %{}}
+    assert ModelDiscovery.snapshot(:nonexistent_model_discovery_table) == {%{}, %{}}
+    assert :ok = GenServer.stop(pid)
+  end
+
+  test "recovers when async fetch worker crashes and stops owned Task.Supervisor cleanly", ctx do
+    calls = :atomics.new(1, [])
+
+    fetch = fn
+      :openai, _ ->
+        case :atomics.add_get(calls, 1, 1) do
+          1 -> Process.exit(self(), :kill)
+          _ -> {:ok, [%{"id" => "gpt-6.99-after-crash", "context" => 256_000}]}
+        end
+
+      _, _ ->
+        {:error, :not_configured}
+    end
+
+    pid =
+      start_supervised!(
+        {ModelDiscovery,
+         data_dir: ctx.dir, name: ctx.name, fetch: fetch, auto: true, refresh_interval_ms: 20}
+      )
+
+    eventually(fn ->
+      {discovered, _} = ModelDiscovery.snapshot(ctx.name)
+      get_in(discovered, [:openai, "gpt-6.99-after-crash", "context"]) == 256_000
+    end)
+
+    assert :ok = GenServer.stop(pid)
   end
 
   defp eventually(fun, left \\ 100)

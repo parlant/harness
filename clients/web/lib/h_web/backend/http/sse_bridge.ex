@@ -69,6 +69,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
           subscribe(topic, cfg, subscriber_pid, last_event_id, attempts - 1)
 
         :exit, {:timeout, _} ->
+          GenServer.cast(bridge_pid, {:unsubscribe, subscriber_pid})
           {:error, :daemon_unavailable}
 
         :exit, _ ->
@@ -139,14 +140,18 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
           cfg: cfg,
           resp: nil,
           ref: nil,
+          initial_timer: nil,
+          open_error: nil,
           buffer: "",
           subscribers: %{},
           snapshot: nil,
           snapshot_seq: nil,
+          ring_base_seq: nil,
           last_seq: nil,
           ring: [],
           subagent_wait_frame: nil,
-          waiting_initials: []
+          waiting_initials: [],
+          pending_fresh_initials: %{}
         }
 
         {:ok, state, {:continue, :open_stream}}
@@ -160,18 +165,28 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   def handle_continue(:open_stream, state) do
     case open_stream(state) do
       {:ok, next_state} ->
-        {:noreply, next_state}
+        timer =
+          Process.send_after(
+            self(),
+            :initial_snapshot_timeout,
+            state.cfg.subscribe_timeout_ms
+          )
+
+        {:noreply, %{next_state | initial_timer: timer}}
 
       {:error, reason} ->
         Registry.unregister(state.cfg.sse_registry, state.reg_key)
-        state = fail_waiting_initials(state, reason)
-        {:stop, :normal, state}
+        state = fail_waiting_initials(%{state | open_error: reason}, reason)
+        send(self(), :stop_after_open_error)
+        {:noreply, state}
     end
   end
 
   @impl true
   def terminate(_reason, state) do
-    _ = fail_waiting_initials(state, :daemon_unavailable)
+    state = cancel_initial_timer(state)
+    state = fail_waiting_initials(state, :daemon_unavailable)
+    _ = fail_pending_fresh_initials(state, :daemon_unavailable)
 
     if state.resp do
       Req.cancel_async_response(state.resp)
@@ -181,6 +196,15 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   @impl true
+  def handle_call(
+        {:subscribe, _subscriber_pid, _last_event_id},
+        _from,
+        %{open_error: reason} = state
+      )
+      when not is_nil(reason) do
+    {:reply, {:error, reason}, state}
+  end
+
   def handle_call({:subscribe, subscriber_pid, last_event_id}, from, state) do
     state = add_subscriber(state, subscriber_pid)
 
@@ -190,16 +214,15 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
         {:reply, {:ok, payload}, state}
 
       {:async_fresh, parsed_last, fallback} ->
-        start_fresh_initial_worker(
-          self(),
-          from,
-          subscriber_pid,
-          last_event_id,
-          state.cfg,
-          state.topic,
-          parsed_last,
-          fallback
-        )
+        state =
+          start_fresh_initial_worker(
+            state,
+            from,
+            subscriber_pid,
+            last_event_id,
+            parsed_last,
+            fallback
+          )
 
         {:noreply, state}
 
@@ -222,31 +245,71 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   @impl true
-  def handle_info({:DOWN, mon_ref, :process, pid, _reason}, state) do
-    if Map.get(state.subscribers, pid) == mon_ref do
-      state = %{state | subscribers: Map.delete(state.subscribers, pid)}
+  def handle_info(:stop_after_open_error, state) do
+    {:stop, :normal, state}
+  end
 
-      if map_size(state.subscribers) == 0 do
-        Registry.unregister(state.cfg.sse_registry, state.reg_key)
-        {:stop, :normal, state}
-      else
+  def handle_info(:initial_snapshot_timeout, %{snapshot: nil} = state) do
+    Registry.unregister(state.cfg.sse_registry, state.reg_key)
+    state = fail_waiting_initials(%{state | initial_timer: nil}, :daemon_unavailable)
+    {:stop, :normal, state}
+  end
+
+  def handle_info(:initial_snapshot_timeout, state) do
+    {:noreply, %{state | initial_timer: nil}}
+  end
+
+  def handle_info({:DOWN, mon_ref, :process, pid, _reason}, state) do
+    cond do
+      Map.get(state.subscribers, pid) == mon_ref ->
+        state =
+          %{state | subscribers: Map.delete(state.subscribers, pid)}
+          |> prune_waiting_initials_for(pid)
+
+        if map_size(state.subscribers) == 0 do
+          Registry.unregister(state.cfg.sse_registry, state.reg_key)
+          {:stop, :normal, state}
+        else
+          {:noreply, state}
+        end
+
+      Map.has_key?(state.pending_fresh_initials, mon_ref) ->
+        {entry, pending} = Map.pop!(state.pending_fresh_initials, mon_ref)
+
+        if Map.has_key?(state.subscribers, entry.subscriber_pid) do
+          send_current_subagent_waits(
+            state,
+            entry.subscriber_pid,
+            entry.fallback,
+            entry.last_event_id
+          )
+        end
+
+        GenServer.reply(entry.from, {:ok, entry.fallback})
+        {:noreply, %{state | pending_fresh_initials: pending}}
+
+      true ->
         {:noreply, state}
-      end
-    else
-      {:noreply, state}
     end
   end
 
-  def handle_info(
-        {:fresh_initial_done, from, subscriber_pid, last_event_id, payload},
-        state
-      ) do
-    if Map.has_key?(state.subscribers, subscriber_pid) do
-      send_current_subagent_waits(state, subscriber_pid, payload, last_event_id)
-    end
+  def handle_info({:fresh_initial_done, op_ref, payload}, state) do
+    case Enum.find(state.pending_fresh_initials, fn {_mon, entry} -> entry.op_ref == op_ref end) do
+      {mon_ref, entry} ->
+        Process.demonitor(mon_ref, [:flush])
 
-    GenServer.reply(from, {:ok, payload})
-    {:noreply, state}
+        if Map.has_key?(state.subscribers, entry.subscriber_pid) do
+          send_current_subagent_waits(state, entry.subscriber_pid, payload, entry.last_event_id)
+        end
+
+        GenServer.reply(entry.from, {:ok, payload})
+
+        {:noreply,
+         %{state | pending_fresh_initials: Map.delete(state.pending_fresh_initials, mon_ref)}}
+
+      nil ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({ref, _} = msg, %{ref: ref, resp: resp} = state) when not is_nil(resp) do
@@ -338,14 +401,17 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
       %{event: "snapshot", id: id_str, data: bin} when is_binary(bin) and bin != "" ->
         seq = parse_int(id_str) || 0
 
-        state = %{
+        state =
           state
-          | snapshot: bin,
+          |> cancel_initial_timer()
+          |> Map.merge(%{
+            snapshot: bin,
             snapshot_seq: seq,
+            ring_base_seq: seq,
             last_seq: seq,
             ring: [],
             subagent_wait_frame: nil
-        }
+          })
 
         maybe_reply_waiting_initial(state)
 
@@ -357,9 +423,24 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
       %{event: "commit", id: id_str, data: bin} when is_binary(bin) and bin != "" ->
         seq = parse_int(id_str) || (state.last_seq || 0) + 1
-        ring = [{seq, bin} | Enum.take(state.ring, 63)]
+        {kept, evicted} = Enum.split(state.ring, 63)
+        ring = [{seq, bin} | kept]
+
+        ring_base_seq =
+          case evicted do
+            [{evicted_seq, _} | _] -> max(state.ring_base_seq || 0, evicted_seq)
+            [] -> state.ring_base_seq || state.snapshot_seq || 0
+          end
+
         broadcast(state, {:commit_frame, seq, bin})
-        %{state | last_seq: seq, ring: ring, subagent_wait_frame: nil}
+
+        %{
+          state
+          | last_seq: seq,
+            ring: ring,
+            ring_base_seq: ring_base_seq,
+            subagent_wait_frame: nil
+        }
 
       %{event: "ephemeral", data: bin} when is_binary(bin) and bin != "" ->
         broadcast(state, {:ephemeral_frame, bin})
@@ -385,6 +466,23 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
+  defp cancel_initial_timer(%{initial_timer: nil} = state), do: state
+
+  defp cancel_initial_timer(%{initial_timer: timer} = state) do
+    Process.cancel_timer(timer)
+    %{state | initial_timer: nil}
+  end
+
+  defp fail_pending_fresh_initials(%{pending_fresh_initials: pending} = state, reason) do
+    Enum.each(pending, fn {mon_ref, %{pid: pid, from: from}} ->
+      Process.demonitor(mon_ref, [:flush])
+      Process.exit(pid, :kill)
+      GenServer.reply(from, {:error, reason})
+    end)
+
+    %{state | pending_fresh_initials: %{}}
+  end
+
   defp fail_waiting_initials(%{waiting_initials: []} = state, _reason), do: state
 
   defp fail_waiting_initials(%{waiting_initials: waiters} = state, reason) do
@@ -398,36 +496,36 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   defp maybe_reply_waiting_initial(%{waiting_initials: []} = state), do: state
 
   defp maybe_reply_waiting_initial(%{waiting_initials: waiters} = state) do
-    still_waiting =
+    {still_waiting, next_state} =
       waiters
       |> Enum.reverse()
-      |> Enum.reduce([], fn {from, pid, last_event_id} = waiter, acc ->
-        case initial_payload(state, last_event_id) do
+      |> Enum.reduce({[], %{state | waiting_initials: []}}, fn {from, pid, last_event_id} = waiter,
+                                                               {acc, cur_state} ->
+        case initial_payload(cur_state, last_event_id) do
           {:ready, payload} ->
-            send_current_subagent_waits(state, pid, payload, last_event_id)
+            send_current_subagent_waits(cur_state, pid, payload, last_event_id)
             GenServer.reply(from, {:ok, payload})
-            acc
+            {acc, cur_state}
 
           {:async_fresh, parsed_last, fallback} ->
-            start_fresh_initial_worker(
-              self(),
-              from,
-              pid,
-              last_event_id,
-              state.cfg,
-              state.topic,
-              parsed_last,
-              fallback
-            )
+            next_cur =
+              start_fresh_initial_worker(
+                cur_state,
+                from,
+                pid,
+                last_event_id,
+                parsed_last,
+                fallback
+              )
 
-            acc
+            {acc, next_cur}
 
           :wait ->
-            [waiter | acc]
+            {[waiter | acc], cur_state}
         end
       end)
 
-    %{state | waiting_initials: still_waiting}
+    %{next_state | waiting_initials: still_waiting}
   end
 
   defp send_current_subagent_waits(%{subagent_wait_frame: {seq, bin}}, pid, initial, cursor) do
@@ -462,13 +560,20 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   defp initial_payload(
-         %{snapshot: bin, snapshot_seq: snap_seq, last_seq: last_seq, ring: ring},
+         %{
+           snapshot: bin,
+           snapshot_seq: snap_seq,
+           ring_base_seq: ring_base_seq,
+           last_seq: last_seq,
+           ring: ring
+         },
          last_event_id
        ) do
     parsed_last = parse_int(last_event_id)
+    min_replay_seq = ring_base_seq || snap_seq
 
     cond do
-      is_integer(parsed_last) and parsed_last >= snap_seq and parsed_last <= last_seq ->
+      is_integer(parsed_last) and parsed_last >= min_replay_seq and parsed_last <= last_seq ->
         missed =
           ring
           |> Enum.reverse()
@@ -488,57 +593,57 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   defp start_fresh_initial_worker(
-         bridge_pid,
+         state,
          from,
          subscriber_pid,
          last_event_id,
-         cfg,
-         topic,
          parsed_last,
          fallback
        ) do
-    args = [bridge_pid, from, subscriber_pid, last_event_id, cfg, topic, parsed_last, fallback]
+    op_ref = make_ref()
+    args = [self(), op_ref, state.cfg, state.topic, parsed_last, fallback]
+    {pid, mon_ref} = spawn_fresh_initial_worker(args)
 
-    try do
-      if Process.whereis(HWeb.TaskSupervisor) != nil do
-        case Task.Supervisor.start_child(
-               HWeb.TaskSupervisor,
-               __MODULE__,
-               :run_fresh_initial,
-               args
-             ) do
-          {:ok, _pid} -> :ok
-          _ -> :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
-        end
-      else
-        :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
+    entry = %{
+      op_ref: op_ref,
+      pid: pid,
+      from: from,
+      subscriber_pid: subscriber_pid,
+      last_event_id: last_event_id,
+      fallback: fallback
+    }
+
+    %{state | pending_fresh_initials: Map.put(state.pending_fresh_initials, mon_ref, entry)}
+  end
+
+  defp spawn_fresh_initial_worker(args) do
+    if Process.whereis(HWeb.TaskSupervisor) != nil do
+      case Task.Supervisor.start_child(
+             HWeb.TaskSupervisor,
+             __MODULE__,
+             :run_fresh_initial,
+             args
+           ) do
+        {:ok, pid} -> {pid, Process.monitor(pid)}
+        _ -> :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [:monitor])
       end
-    catch
-      :exit, _ ->
-        :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [])
+    else
+      :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [:monitor])
     end
-
-    :ok
+  catch
+    :exit, _ ->
+      :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [:monitor])
   end
 
   @doc false
-  def run_fresh_initial(
-        bridge_pid,
-        from,
-        subscriber_pid,
-        last_event_id,
-        cfg,
-        topic,
-        parsed_last,
-        fallback
-      ) do
+  def run_fresh_initial(bridge_pid, op_ref, cfg, topic, parsed_last, fallback) do
     payload =
       case fetch_fresh_initial(cfg, topic, parsed_last) do
         {:ok, fresh} -> fresh
         :error -> fallback
       end
 
-    send(bridge_pid, {:fresh_initial_done, from, subscriber_pid, last_event_id, payload})
+    send(bridge_pid, {:fresh_initial_done, op_ref, payload})
   end
 
   defp fetch_fresh_initial(cfg, topic, last_event_id) do
@@ -631,12 +736,21 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   defp drop_subscriber(state, pid) do
     case Map.pop(state.subscribers, pid) do
       {nil, _} ->
-        state
+        prune_waiting_initials_for(state, pid)
 
       {ref, rest} ->
         Process.demonitor(ref, [:flush])
-        %{state | subscribers: rest}
+        prune_waiting_initials_for(%{state | subscribers: rest}, pid)
     end
+  end
+
+  defp prune_waiting_initials_for(%{waiting_initials: []} = state, _pid), do: state
+
+  defp prune_waiting_initials_for(%{waiting_initials: waiters} = state, pid) do
+    filtered =
+      Enum.reject(waiters, fn {_from, waiter_pid, _last_event_id} -> waiter_pid == pid end)
+
+    %{state | waiting_initials: filtered}
   end
 
   defp stream_path(:catalog), do: "/api/v1/sessions/events"

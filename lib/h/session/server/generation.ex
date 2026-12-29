@@ -180,7 +180,7 @@ defmodule H.Session.Server.Generation do
                     state.task_sup,
                     __MODULE__,
                     :run_compaction_worker,
-                    [worker_spec]
+                    [%H.Credentials.Redacted{value: worker_spec}]
                   )
 
                 ref = Process.monitor(worker_pid)
@@ -207,7 +207,7 @@ defmodule H.Session.Server.Generation do
 
   def stage_done(tid, attempt_id, {:generation_result, gen_result}, state) do
     {worker, workers} = Map.pop(state.workers, attempt_id)
-    Process.demonitor(worker.monitor_ref, [:flush])
+    if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
     state = %{state | workers: workers}
 
     case Map.get(state.tasks, tid) do
@@ -220,7 +220,11 @@ defmodule H.Session.Server.Generation do
       gen_task ->
         now = System.system_time(:millisecond)
         cid = gen_task.checkpoint["conversation_id"]
-        duration_ms = if is_integer(worker.started_at), do: max(now - worker.started_at, 0)
+
+        duration_ms =
+          if not is_nil(worker) and is_integer(worker.started_at),
+            do: max(now - worker.started_at, 0)
+
         state = Stream.clear_ephemeral_for_conv(state, cid)
 
         case gen_result do
@@ -767,7 +771,7 @@ defmodule H.Session.Server.Generation do
             state.task_sup,
             __MODULE__,
             :run_generation_worker,
-            [worker_spec]
+            [%H.Credentials.Redacted{value: worker_spec}]
           )
 
         ref = Process.monitor(worker_pid)
@@ -1473,6 +1477,9 @@ defmodule H.Session.Server.Generation do
   end
 
   @doc false
+  def run_compaction_worker(%H.Credentials.Redacted{value: spec}),
+    do: run_compaction_worker(spec)
+
   def run_compaction_worker(%{
         server_pid: server_pid,
         inc: inc,
@@ -1488,6 +1495,8 @@ defmodule H.Session.Server.Generation do
         harness_id: harness_id,
         harness_opts: harness_opts
       }) do
+    Process.flag(:sensitive, true)
+
     res =
       with {:ok, harness_mod} <- resolve_harness_mod(harness_id, harness_opts),
            req =
@@ -1525,6 +1534,9 @@ defmodule H.Session.Server.Generation do
   end
 
   @doc false
+  def run_generation_worker(%H.Credentials.Redacted{value: spec}),
+    do: run_generation_worker(spec)
+
   def run_generation_worker(%{
         server_pid: server_pid,
         inc: inc,
@@ -1539,6 +1551,8 @@ defmodule H.Session.Server.Generation do
         harness_id: harness_id,
         harness_opts: harness_opts
       }) do
+    Process.flag(:sensitive, true)
+
     emit = fn ev ->
       send(server_pid, {:gen_chunk, inc, gen_task_id, attempt_id, cid, ev})
     end

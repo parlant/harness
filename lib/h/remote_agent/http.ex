@@ -42,6 +42,9 @@ defmodule H.RemoteAgent.HTTP do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
     {name, init_opts} = Keyword.pop(opts, :name)
+    {raw_token, init_opts} = Keyword.pop(init_opts, :token)
+    token_digest = :crypto.hash(:sha256, validate_token!(raw_token))
+    init_opts = Keyword.put(init_opts, :token_digest, token_digest)
     gen_opts = if name, do: [name: name], else: []
     Supervisor.start_link(__MODULE__, init_opts, gen_opts)
   end
@@ -98,8 +101,14 @@ defmodule H.RemoteAgent.HTTP do
 
   @impl true
   def init(opts) do
-    token = validate_token!(Keyword.get(opts, :token))
-    token_digest = :crypto.hash(:sha256, token)
+    token_digest =
+      case Keyword.get(opts, :token_digest) do
+        digest when is_binary(digest) and byte_size(digest) == 32 ->
+          digest
+
+        _ ->
+          :crypto.hash(:sha256, validate_token!(Keyword.get(opts, :token)))
+      end
 
     env =
       case Keyword.get(opts, :env) do
@@ -121,8 +130,14 @@ defmodule H.RemoteAgent.HTTP do
     port = Keyword.get(opts, :port, if(is_binary(socket_path) and is_nil(ip), do: nil, else: 0))
     startup_log = Keyword.get(opts, :startup_log, false)
 
-    if is_nil(port) and not (is_binary(socket_path) and socket_path != "") do
-      raise ArgumentError, "expected at least one of :port (TCP) or :socket_path (Unix socket)"
+    validate_port!(port)
+
+    tcp_enabled? = not is_nil(ip) and is_integer(port)
+    unix_enabled? = is_binary(socket_path) and socket_path != ""
+
+    if not tcp_enabled? and not unix_enabled? do
+      raise ArgumentError,
+            "expected at least one of :port (TCP with :ip) or :socket_path (Unix socket)"
     end
 
     agent_ref =
@@ -203,6 +218,7 @@ defmodule H.RemoteAgent.HTTP do
           {:ok, pid}
 
         {:error, reason} ->
+          Process.unlink(pid)
           Supervisor.stop(pid)
           {:error, reason}
       end
@@ -235,7 +251,14 @@ defmodule H.RemoteAgent.HTTP do
     end
   end
 
-  # Each HTTP supervisor owns its own local Registry.
+  defp validate_port!(nil), do: :ok
+  defp validate_port!(port) when is_integer(port) and port >= 0 and port <= 65_535, do: :ok
+
+  defp validate_port!(other) do
+    raise ArgumentError, "expected :port to be nil or 0..65535, got: #{inspect(other)}"
+  end
+
+  defp validate_token!(%H.Credentials.Redacted{value: value}), do: validate_token!(value)
 
   defp validate_token!(token) when is_binary(token) do
     trimmed = String.trim(token)
@@ -247,7 +270,7 @@ defmodule H.RemoteAgent.HTTP do
     end
   end
 
-  defp validate_token!(other) do
-    raise ArgumentError, "expected non-empty :token string, got: #{inspect(other)}"
+  defp validate_token!(_other) do
+    raise ArgumentError, "expected non-empty :token string"
   end
 end

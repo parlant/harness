@@ -125,6 +125,10 @@ defmodule H.Extensions.Observers do
 
   defp resolve_target({:via, _, _} = via) do
     GenServer.whereis(via)
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _ -> nil
   end
 
   defp resolve_target(_), do: nil
@@ -150,24 +154,29 @@ defmodule H.Extensions.Observers do
     }
   end
 
+  @receipt_fields [
+    :version,
+    :request_id,
+    :conversation_id,
+    :submission_id,
+    :status,
+    :reason,
+    :seq
+  ]
+
+  @outcome_fields [
+    :status,
+    :reason,
+    :entry_id,
+    :answer_entry_id,
+    :is_error,
+    :diagnostic,
+    :kept_from_id
+  ]
+
   defp sanitize_receipt(receipt) when is_map(receipt) do
     receipt
-    |> take_keys([
-      :version,
-      "version",
-      :request_id,
-      "request_id",
-      :conversation_id,
-      "conversation_id",
-      :submission_id,
-      "submission_id",
-      :status,
-      "status",
-      :reason,
-      "reason",
-      :seq,
-      "seq"
-    ])
+    |> H.Schema.extract_fields(@receipt_fields)
     |> sanitize_map()
   end
 
@@ -175,40 +184,16 @@ defmodule H.Extensions.Observers do
 
   defp sanitize_outcome(outcome) when is_map(outcome) do
     outcome
-    |> take_keys([
-      :status,
-      "status",
-      :reason,
-      "reason",
-      :entry_id,
-      "entry_id",
-      :answer_entry_id,
-      "answer_entry_id",
-      :is_error,
-      "is_error",
-      :diagnostic,
-      "diagnostic",
-      :kept_from_id,
-      "kept_from_id"
-    ])
+    |> H.Schema.extract_fields(@outcome_fields)
     |> sanitize_map()
   end
 
   defp sanitize_outcome(_), do: %{}
 
-  defp take_keys(map, keys) do
-    Enum.reduce(keys, %{}, fn k, acc ->
-      case Map.fetch(map, k) do
-        {:ok, val} -> Map.put(acc, to_string(k), val)
-        :error -> acc
-      end
-    end)
-  end
-
   defp sanitize_map(map) do
     Enum.reduce(map, %{}, fn {k, v}, acc ->
       case sanitize_scalar(v) do
-        {:ok, clean} -> Map.put(acc, k, clean)
+        {:ok, clean} -> Map.put(acc, Atom.to_string(k), clean)
         :drop -> acc
       end
     end)

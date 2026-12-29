@@ -280,7 +280,7 @@ defmodule H.Session.UserShell do
                         state.task_sup,
                         __MODULE__,
                         :run_shell_worker,
-                        [worker_spec]
+                        [%H.Credentials.Redacted{value: worker_spec}]
                       )
 
                     ref = Process.monitor(worker_pid)
@@ -307,6 +307,9 @@ defmodule H.Session.UserShell do
   end
 
   @doc false
+  def run_shell_worker(%H.Credentials.Redacted{value: spec}),
+    do: run_shell_worker(spec)
+
   def run_shell_worker(%{
         server_pid: server_pid,
         inc: inc,
@@ -316,6 +319,7 @@ defmodule H.Session.UserShell do
         command: command,
         exec_opts: exec_opts
       }) do
+    Process.flag(:sensitive, true)
     Process.flag(:trap_exit, true)
     t0 = System.monotonic_time(:millisecond)
     res = ExecutionEnv.exec(env, {:shell, command}, exec_opts)
@@ -619,7 +623,10 @@ defmodule H.Session.UserShell do
     sub_ids = shell_task.checkpoint["submission_ids"] || []
     {sub_writes, state} = Submissions.settle(sub_ids, :unanswered, "interrupted", state, now)
 
-    next_live = Map.delete(live, "user_shell")
+    next_live =
+      live
+      |> Map.delete("user_shell")
+      |> Map.delete("workspace_wait")
 
     state =
       state

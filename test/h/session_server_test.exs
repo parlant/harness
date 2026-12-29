@@ -429,7 +429,7 @@ defmodule H.SessionServerTest do
             {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "never"}]}},
             {:reply, [], %{content: [%{type: "text", text: "Recovered after shutdown exit"}]}}
           ],
-          retry_base_ms: 5
+          retry_backoff_ms: 5
         )
 
       {:ok, _} = Daemon.create_session(%{"session_id" => "s-down-shutdown", "cwd" => cwd}, opts)
@@ -672,6 +672,209 @@ defmodule H.SessionServerTest do
       end)
 
       assert {:error, {:quarantined, _}} = Daemon.get_session_detail("s-ioerr", opts)
+    end
+  end
+
+  describe "worker/timer fencing, coordinator probes, secret-redacted crash logs, and storage refusal rollback" do
+    test "drops mismatched worker/timer fences, answers probes on dead/live pids, and redacts MFA crash args" do
+      gate = make_ref()
+      test_pid = self()
+
+      %{opts: opts, cwd: cwd, fake: _default_fake} = start_isolated_env([], retry_limit: 0)
+
+      fake =
+        start_supervised!(
+          {Fake,
+           script: [
+             {:gate, [], test_pid, gate, %{content: [%{type: "text", text: "Fenced reply"}]}},
+             fn _req, _emit -> raise "provider exploded" end
+           ]},
+          id: :fenced_fake
+        )
+
+      opts =
+        Keyword.put(opts, :provider_config, %{
+          server: fake,
+          credentials: %{api_key: "sk-super-secret-mfa-key-999"}
+        })
+
+      {:ok, _} = Daemon.create_session(%{"session_id" => "s-fence", "cwd" => cwd}, opts)
+      {:ok, _} = Daemon.subscribe_conversation("s-fence", "1", self(), nil, opts)
+
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 "s-fence",
+                 cmd("f1", "submit", "1", %{"type" => "input", "content" => "Check fences"}),
+                 opts
+               )
+
+      assert_receive {:gate_entered, ^gate, worker_pid}
+      [{server_pid, _}] = Registry.lookup(opts[:registry], {:session, "s-fence"})
+
+      # Live probes while worker is active
+      refute H.Session.Server.idle?(server_pid)
+      refute H.Session.Server.drained?(server_pid)
+      assert H.Session.Server.active_worker_count(server_pid) == 1
+      assert H.Session.Server.max_worker_remaining_ms(server_pid) > 0
+
+      state = :sys.get_state(server_pid)
+      [{attempt_id, worker}] = Map.to_list(state.workers)
+      inc = state.incarnation
+      tid = worker.task_id
+
+      # Send forged/stale worker & timer messages with mismatched incarnation, task_id, conv_id, or token
+      send(
+        server_pid,
+        {:gen_chunk, inc + 1, tid, attempt_id, 1, {:text_delta, "BAD_INC"}}
+      )
+
+      send(
+        server_pid,
+        {:gen_chunk, inc, tid + 999, attempt_id, 1, {:text_delta, "BAD_TID"}}
+      )
+
+      send(
+        server_pid,
+        {:gen_chunk, inc, tid, attempt_id, 999, {:text_delta, "BAD_CID"}}
+      )
+
+      send(
+        server_pid,
+        {:worker_done, inc, tid + 999, attempt_id,
+         {:generation_result, {:ok, %{content: [%{type: "text", text: "FORGED"}]}}}}
+      )
+
+      send(server_pid, {:wake_task, tid, make_ref()})
+      send(server_pid, {:emit_ephemeral, 1, make_ref()})
+      send(server_pid, {:flush_live, 1, make_ref()})
+      _ = :sys.get_state(server_pid)
+
+      # Active worker must still be untouched!
+      assert H.Session.Server.active_worker_count(server_pid) == 1
+
+      send(worker_pid, {:release, gate})
+
+      wait_until(fn ->
+        case Daemon.scan_entries("s-fence", "1", %{"order" => "asc"}, opts) do
+          {:ok, %{items: items}} ->
+            Enum.any?(items, &(inspect(&1.data) =~ "Fenced reply"))
+
+          _ ->
+            false
+        end
+      end)
+
+      assert H.Session.Server.idle?(server_pid)
+      assert H.Session.Server.drained?(server_pid)
+      assert H.Session.Server.active_worker_count(server_pid) == 0
+
+      # Second turn raises inside worker: Logger output must NOT contain secret API key!
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, _} =
+                   Daemon.execute_command(
+                     "s-fence",
+                     cmd("f2", "submit", "1", %{"type" => "input", "content" => "Crash worker"}),
+                     opts
+                   )
+
+          wait_until(fn -> H.Session.Server.idle?(server_pid) end)
+        end)
+
+      refute log =~ "sk-super-secret-mfa-key-999"
+
+      # Dead PID probes return safe defaults without raising/exiting
+      dead = spawn(fn -> :ok end)
+      mon = Process.monitor(dead)
+      assert_receive {:DOWN, ^mon, :process, ^dead, _}
+      assert H.Session.Server.idle?(dead)
+      assert H.Session.Server.drained?(dead)
+      assert H.Session.Server.active_worker_count(dead) == 0
+      assert H.Session.Server.max_worker_remaining_ms(dead) == 0
+    end
+
+    defmodule RefusingSecondBatchStorage do
+      @behaviour H.Storage
+
+      @impl true
+      def open(opts), do: H.Storage.Memory.open(opts)
+      @impl true
+      def close(s), do: H.Storage.Memory.close(s)
+      @impl true
+      def mint_id(s), do: H.Storage.Memory.mint_id(s)
+      @impl true
+      def read_bootstrap(s), do: H.Storage.Memory.read_bootstrap(s)
+      @impl true
+      def get_submission(s, r), do: H.Storage.Memory.get_submission(s, r)
+      @impl true
+      def get_entry(s, id), do: H.Storage.Memory.get_entry(s, id)
+      @impl true
+      def get_doc(s, addr, opts), do: H.Storage.Memory.get_doc(s, addr, opts)
+      @impl true
+      def scan_entries(s, q), do: H.Storage.Memory.scan_entries(s, q)
+      @impl true
+      def list_entries(s), do: H.Storage.Memory.list_entries(s)
+
+      @impl true
+      def commit(s, [b1, _refused | _rest]) do
+        {:ok, %{seqs: [seq]}, next_s} = H.Storage.Memory.commit(s, [b1])
+        {:ok, %{stored: 1, seqs: [seq], refused: {1, {:unique_request_id, "forced"}}}, next_s}
+      end
+
+      def commit(s, batches), do: H.Storage.Memory.commit(s, batches)
+    end
+
+    test "rolls back unaccepted optimistic working_state mutations when Storage.commit refuses mid-batch" do
+      %{opts: base_opts, cwd: cwd} = start_isolated_env()
+      opts = Keyword.put(base_opts, :storage_mod, RefusingSecondBatchStorage)
+      {:ok, _} = Daemon.create_session(%{"session_id" => "s-refuse", "cwd" => cwd}, opts)
+      [{server_pid, _}] = Registry.lookup(opts[:registry], {:session, "s-refuse"})
+
+      # Suspend coordinator while queueing 3 write commands so drain_mailbox stages all 3 in one Storage.commit!
+      :sys.suspend(server_pid)
+
+      t1 =
+        Task.async(fn ->
+          Daemon.execute_command(
+            "s-refuse",
+            cmd("r1", "submit", "1", %{"type" => "write", "content" => "First"}),
+            opts
+          )
+        end)
+
+      t2 =
+        Task.async(fn ->
+          Daemon.execute_command(
+            "s-refuse",
+            cmd("r2", "submit", "1", %{"type" => "write", "content" => "Second-refused"}),
+            opts
+          )
+        end)
+
+      t3 =
+        Task.async(fn ->
+          Daemon.execute_command(
+            "s-refuse",
+            cmd("r3", "submit", "1", %{"type" => "write", "content" => "Third"}),
+            opts
+          )
+        end)
+
+      # Give the 3 tasks a moment to enqueue their GenServer calls in server_pid's mailbox
+      wait_until(fn ->
+        {:message_queue_len, len} = Process.info(server_pid, :message_queue_len)
+        len >= 3
+      end)
+
+      :sys.resume(server_pid)
+
+      assert {:ok, %{status: "done"}} = Task.await(t1, 2_000)
+      assert {:error, {:unique_request_id, "forced"}} = Task.await(t2, 2_000)
+      assert {:ok, %{status: "done"}} = Task.await(t3, 2_000)
+
+      {:ok, %{items: items}} = Daemon.scan_entries("s-refuse", "1", %{"order" => "asc"}, opts)
+      texts = Enum.map(items, fn e -> hd(e.data["content"])["text"] end)
+      assert texts == ["First", "Third"]
     end
   end
 end

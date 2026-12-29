@@ -314,6 +314,92 @@ defmodule H.Daemon.ReviewTest do
     end
   end
 
+  describe "save/5" do
+    test "saves matching revision under workspace lease and rejects stale, binary, oversized, symlink, or contended edits",
+         %{dir: dir} do
+      lease = :"H.ReviewTest.Lease.#{System.unique_integer([:positive])}"
+      start_supervised!({H.WorkspaceLease, name: lease})
+
+      {:ok, canonical_dir} = H.ExecutionEnv.canonical_path(Host.new(dir), ".")
+      file_path = Path.join(canonical_dir, "editable.txt")
+      File.write!(file_path, "v1\n")
+      File.ln_s!("editable.txt", Path.join(canonical_dir, "alias.txt"))
+      File.mkdir_p!(Path.join(canonical_dir, ".git"))
+      File.write!(Path.join(canonical_dir, ".git/config"), "[core]\n")
+
+      workspace = %{
+        env: Host.new(canonical_dir),
+        env_id: "host",
+        cwd: canonical_dir
+      }
+
+      lease_spec = {lease, {"rev-sess", :file_review, make_ref()}}
+      {:ok, %{revision: rev1}} = Review.read(workspace, "editable.txt", :working)
+
+      assert {:ok, rev2} =
+               Review.save(workspace, "editable.txt", rev1, "v2\n", lease_spec)
+
+      assert rev2 != rev1
+      assert File.read!(file_path) == "v2\n"
+
+      # Stale revision rejected without clobbering file
+      assert {:error, :file_changed} =
+               Review.save(workspace, "editable.txt", rev1, "clobber\n", lease_spec)
+
+      assert File.read!(file_path) == "v2\n"
+
+      # Binary/NUL bytes and > 512 KiB rejected
+      assert {:error, :not_text} =
+               Review.save(workspace, "editable.txt", rev2, <<"bad", 0, "bytes">>, lease_spec)
+
+      assert {:error, :invalid_edit} =
+               Review.save(
+                 workspace,
+                 "editable.txt",
+                 rev2,
+                 String.duplicate("a", 524_289),
+                 lease_spec
+               )
+
+      assert {:error, :invalid_edit} = Review.save(%{}, "editable.txt", rev2, "v3\n", lease_spec)
+
+      # Symlink and .git paths rejected
+      assert {:error, :symlink_not_followed} =
+               Review.save(workspace, "alias.txt", rev2, "nope", lease_spec)
+
+      assert {:error, :invalid_path} =
+               Review.save(workspace, ".git/config", rev2, "nope", lease_spec)
+
+      # Contended workspace lease returns :workspace_busy
+      holder =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      on_exit(fn -> Process.exit(holder, :kill) end)
+      :ok = H.WorkspaceLease.acquire(lease, {"host", canonical_dir}, {"other", 1}, holder)
+
+      assert {:error, :workspace_busy} =
+               Review.save(workspace, "editable.txt", rev2, "v3\n", lease_spec)
+
+      :ok = H.WorkspaceLease.release(lease, {"host", canonical_dir}, {"other", 1})
+
+      # Missing/stopped lease server returns :workspace_unavailable
+      unavail_spec = {:nonexistent_review_lease, {"rev-sess", :file_review, make_ref()}}
+
+      assert {:error, :workspace_unavailable} =
+               Review.save(workspace, "editable.txt", rev2, "v3\n", unavail_spec)
+
+      # Deleted file before save returns :file_changed
+      File.rm!(file_path)
+
+      assert {:error, :file_changed} =
+               Review.save(workspace, "editable.txt", rev2, "v3\n", lease_spec)
+    end
+  end
+
   defp git(dir, args) do
     assert {output, 0} =
              System.cmd(

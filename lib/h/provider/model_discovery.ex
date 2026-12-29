@@ -54,6 +54,7 @@ defmodule H.Provider.ModelDiscovery do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
     dir = Keyword.fetch!(opts, :data_dir)
     name = Keyword.get(opts, :name, __MODULE__)
     table = :ets.new(name, [:set, :named_table, :protected, read_concurrency: true])
@@ -155,6 +156,10 @@ defmodule H.Provider.ModelDiscovery do
     end
   end
 
+  def handle_info({:EXIT, sup, reason}, %{owned_task_sup?: true, task_sup: sup} = state) do
+    {:stop, {:task_supervisor_down, reason}, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
@@ -168,7 +173,13 @@ defmodule H.Provider.ModelDiscovery do
     end
 
     if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
-      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      Process.unlink(state.task_sup)
+
+      try do
+        Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      catch
+        :exit, _ -> Process.exit(state.task_sup, :kill)
+      end
     end
 
     :ok

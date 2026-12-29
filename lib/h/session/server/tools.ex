@@ -217,7 +217,7 @@ defmodule H.Session.Server.Tools do
             state.task_sup,
             __MODULE__,
             :run_tool_worker,
-            [worker_spec]
+            [%H.Credentials.Redacted{value: worker_spec}]
           )
 
         ref = Process.monitor(worker_pid)
@@ -239,6 +239,9 @@ defmodule H.Session.Server.Tools do
   end
 
   @doc false
+  def run_tool_worker(%H.Credentials.Redacted{value: spec}),
+    do: run_tool_worker(spec)
+
   def run_tool_worker(%{
         server_pid: server_pid,
         inc: inc,
@@ -249,6 +252,7 @@ defmodule H.Session.Server.Tools do
         validated_args: validated_args,
         tool_ctx: tool_ctx
       }) do
+    Process.flag(:sensitive, true)
     if abort_ref, do: Process.flag(:trap_exit, true)
     t0 = System.monotonic_time(:millisecond)
     res = tool_mod.execute(validated_args, tool_ctx)

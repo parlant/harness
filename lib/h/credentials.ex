@@ -14,6 +14,9 @@ defmodule H.Credentials do
 
   @default_ttl_ms 3_600_000
   @default_ttl_margin_ms 60_000
+  @default_fetch_timeout_ms 35_000
+  @max_waiters 64
+  @max_helper_output_bytes 65_536
 
   @provider_priority [
     :openai,
@@ -251,6 +254,7 @@ defmodule H.Credentials do
   @impl true
   def init(opts) do
     Process.flag(:sensitive, true)
+    Process.flag(:trap_exit, true)
     table = :ets.new(:h_credentials_cache, [:set, :protected])
     {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
 
@@ -262,6 +266,7 @@ defmodule H.Credentials do
       generation: 0,
       ttl_margin_ms: Keyword.get(opts, :ttl_margin_ms, @default_ttl_margin_ms),
       default_ttl_ms: Keyword.get(opts, :default_ttl_ms, @default_ttl_ms),
+      fetch_timeout_ms: Keyword.get(opts, :fetch_timeout_ms, @default_fetch_timeout_ms),
       now_fn: Keyword.get(opts, :now_fn, fn -> System.system_time(:millisecond) end)
     }
 
@@ -273,6 +278,7 @@ defmodule H.Credentials do
     status
     |> Map.replace(:state, :redacted)
     |> Map.replace(:message, :redacted)
+    |> Map.replace(:reason, :redacted)
     |> Map.replace(:log, [])
   end
 
@@ -286,6 +292,9 @@ defmodule H.Credentials do
 
       :miss ->
         case Map.get(state.in_flight, key) do
+          %{waiters: waiters} when length(waiters) >= @max_waiters ->
+            {:reply, {:error, :credentials_busy}, state}
+
           %{waiters: waiters} = job ->
             {:noreply, put_in(state.in_flight[key], %{job | waiters: [from | waiters]})}
 
@@ -299,11 +308,35 @@ defmodule H.Credentials do
                 state.task_sup,
                 __MODULE__,
                 :run_fetch_worker,
-                [owner, key, fence, gen, fetch_spec, now, state.default_ttl_ms]
+                [
+                  owner,
+                  key,
+                  fence,
+                  gen,
+                  %Redacted{value: fetch_spec},
+                  now,
+                  state.default_ttl_ms
+                ]
               )
 
             mon = Process.monitor(pid)
-            job = %{pid: pid, monitor: mon, fence: fence, generation: gen, waiters: [from]}
+
+            timer =
+              Process.send_after(
+                self(),
+                {:fetch_timeout, key, fence},
+                state.fetch_timeout_ms
+              )
+
+            job = %{
+              pid: pid,
+              monitor: mon,
+              timer: timer,
+              fence: fence,
+              generation: gen,
+              waiters: [from]
+            }
+
             {:noreply, put_in(state.in_flight[key], job)}
         end
     end
@@ -317,8 +350,9 @@ defmodule H.Credentials do
   @impl true
   def handle_info({:fetch_done, key, fence, gen, result}, state) do
     case Map.pop(state.in_flight, key) do
-      {%{fence: ^fence, monitor: mon, waiters: waiters}, in_flight} ->
+      {%{fence: ^fence, monitor: mon, timer: timer, waiters: waiters}, in_flight} ->
         Process.demonitor(mon, [:flush])
+        Process.cancel_timer(timer)
 
         reply =
           case result do
@@ -344,9 +378,23 @@ defmodule H.Credentials do
     end
   end
 
+  def handle_info({:fetch_timeout, key, fence}, state) do
+    case Map.get(state.in_flight, key) do
+      %{fence: ^fence, pid: pid, monitor: mon, waiters: waiters} ->
+        Process.demonitor(mon, [:flush])
+        Process.exit(pid, :kill)
+        Enum.each(waiters, &GenServer.reply(&1, {:error, :credential_fetch_timeout}))
+        {:noreply, %{state | in_flight: Map.delete(state.in_flight, key)}}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:DOWN, mon, :process, _pid, reason}, state) do
     case Enum.find(state.in_flight, fn {_k, job} -> job.monitor == mon end) do
-      {key, %{waiters: waiters}} ->
+      {key, %{timer: timer, waiters: waiters}} ->
+        Process.cancel_timer(timer)
         error = {:error, {:fetcher_crashed, sanitize(inspect(reason))}}
         Enum.each(waiters, &GenServer.reply(&1, error))
         {:noreply, %{state | in_flight: Map.delete(state.in_flight, key)}}
@@ -356,17 +404,28 @@ defmodule H.Credentials do
     end
   end
 
+  def handle_info({:EXIT, sup, reason}, %{owned_task_sup?: true, task_sup: sup} = state) do
+    {:stop, {:task_supervisor_down, reason}, state}
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state) do
     Enum.each(state.in_flight, fn {_key, job} ->
+      Process.cancel_timer(job.timer)
       Process.demonitor(job.monitor, [:flush])
       Process.exit(job.pid, :kill)
     end)
 
     if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
-      Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      Process.unlink(state.task_sup)
+
+      try do
+        Supervisor.stop(state.task_sup, :shutdown, 1_000)
+      catch
+        :exit, _ -> Process.exit(state.task_sup, :kill)
+      end
     end
 
     if :ets.info(state.table) != :undefined do
@@ -379,6 +438,18 @@ defmodule H.Credentials do
   end
 
   @doc false
+  def run_fetch_worker(
+        owner,
+        key,
+        fence,
+        gen,
+        %Redacted{value: fetch_spec},
+        now,
+        default_ttl_ms
+      ) do
+    run_fetch_worker(owner, key, fence, gen, fetch_spec, now, default_ttl_ms)
+  end
+
   def run_fetch_worker(owner, key, fence, gen, fetch_spec, now, default_ttl_ms) do
     Process.flag(:sensitive, true)
     result = invoke_fetch_spec(fetch_spec, now, default_ttl_ms)
@@ -648,21 +719,39 @@ defmodule H.Credentials do
         env: env_opts
       ])
 
+    os_pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, pid} -> pid
+        _ -> nil
+      end
+
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
     try do
-      collect_command_output(port, [], deadline)
+      case collect_command_output(port, [], 0, deadline) do
+        {:error, reason} = err
+        when reason in [:credential_helper_timeout, :credential_helper_output_too_large] ->
+          kill_os_pid(os_pid)
+          err
+
+        other ->
+          other
+      end
     after
       safe_close_cmd_port(port)
+      flush_cmd_port_messages(port)
     end
   end
 
-  defp collect_command_output(port, acc, deadline) do
+  defp collect_command_output(port, acc, bytes, deadline) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
-      {^port, {:data, chunk}} ->
-        collect_command_output(port, [chunk | acc], deadline)
+      {^port, {:data, chunk}} when bytes + byte_size(chunk) <= @max_helper_output_bytes ->
+        collect_command_output(port, [chunk | acc], bytes + byte_size(chunk), deadline)
+
+      {^port, {:data, _chunk}} ->
+        {:error, :credential_helper_output_too_large}
 
       {^port, {:exit_status, 0}} ->
         {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
@@ -681,19 +770,40 @@ defmodule H.Credentials do
     :error, :badarg -> :ok
   end
 
+  defp flush_cmd_port_messages(port) do
+    receive do
+      {^port, _} -> flush_cmd_port_messages(port)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp kill_os_pid(os_pid) when is_integer(os_pid) and os_pid > 0 do
+    case System.find_executable("kill") do
+      exe when is_binary(exe) ->
+        _ = System.cmd(exe, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+        :ok
+
+      nil ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp kill_os_pid(_), do: :ok
+
   defp adc_file_available?(nil), do: true
   defp adc_file_available?(path), do: File.regular?(Path.expand(path))
 
   defp parse_token_payload(%{access_token: token} = payload, now, default_ttl_ms)
        when is_binary(token) and token != "" do
-    expires_at = resolve_expires_at(payload, now, default_ttl_ms)
-    {:ok, %CacheEntry{token: strip_bearer(token), expires_at: expires_at}}
+    build_cache_entry(token, resolve_expires_at(payload, now, default_ttl_ms))
   end
 
   defp parse_token_payload(%{"access_token" => token} = payload, now, default_ttl_ms)
        when is_binary(token) and token != "" do
-    expires_at = resolve_expires_at(payload, now, default_ttl_ms)
-    {:ok, %CacheEntry{token: strip_bearer(token), expires_at: expires_at}}
+    build_cache_entry(token, resolve_expires_at(payload, now, default_ttl_ms))
   end
 
   defp parse_token_payload(raw, now, default_ttl_ms) when is_binary(raw) do
@@ -710,10 +820,7 @@ defmodule H.Credentials do
         end
 
       true ->
-        case strip_bearer(trimmed) do
-          "" -> {:error, :empty_access_token}
-          token -> {:ok, %CacheEntry{token: token, expires_at: now + default_ttl_ms}}
-        end
+        build_cache_entry(trimmed, now + default_ttl_ms)
     end
   end
 
@@ -723,23 +830,22 @@ defmodule H.Credentials do
 
   defp parse_decoded_json_token(%{"access_token" => token} = map, now, default_ttl_ms)
        when is_binary(token) and token != "" do
-    {:ok,
-     %CacheEntry{
-       token: strip_bearer(token),
-       expires_at: resolve_expires_at(map, now, default_ttl_ms)
-     }}
+    build_cache_entry(token, resolve_expires_at(map, now, default_ttl_ms))
   end
 
   defp parse_decoded_json_token(%{"token" => token} = map, now, default_ttl_ms)
        when is_binary(token) and token != "" do
-    {:ok,
-     %CacheEntry{
-       token: strip_bearer(token),
-       expires_at: resolve_expires_at(map, now, default_ttl_ms)
-     }}
+    build_cache_entry(token, resolve_expires_at(map, now, default_ttl_ms))
   end
 
   defp parse_decoded_json_token(_map, _now, _default_ttl_ms), do: {:error, :invalid_token_payload}
+
+  defp build_cache_entry(raw_token, expires_at) do
+    case strip_bearer(raw_token) do
+      "" -> {:error, :empty_access_token}
+      token -> {:ok, %CacheEntry{token: token, expires_at: expires_at}}
+    end
+  end
 
   defp resolve_expires_at(payload, now, default_ttl_ms) do
     cond do
@@ -754,9 +860,15 @@ defmodule H.Credentials do
   defp strip_bearer(token) do
     trimmed = String.trim(token)
 
-    case Regex.run(~r/^bearer\s+(.+)$/i, trimmed) do
-      [_, raw] -> String.trim(raw)
-      _ -> trimmed
+    cond do
+      String.downcase(trimmed) == "bearer" ->
+        ""
+
+      true ->
+        case Regex.run(~r/^bearer\s+(.+)$/i, trimmed) do
+          [_, raw] -> String.trim(raw)
+          _ -> trimmed
+        end
     end
   end
 

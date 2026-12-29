@@ -68,10 +68,6 @@ defmodule H.Daemon.Boot do
     GenServer.cast(__MODULE__, {:release_token, token})
   end
 
-  def release(pid) when is_pid(pid) do
-    GenServer.cast(__MODULE__, {:release, pid})
-  end
-
   @doc false
   def stop_if_idle(timeout \\ 10_000) do
     GenServer.call(__MODULE__, :stop_if_idle, timeout)
@@ -137,12 +133,6 @@ defmodule H.Daemon.Boot do
   end
 
   @impl true
-  def handle_call(:options, _from, state), do: {:reply, state.opts, state}
-
-  def handle_call(:extensions_status, _from, state) do
-    {:reply, {:ok, H.Extensions.summarize(state.ext_state)}, state}
-  end
-
   def handle_call(:status_meta, _from, state) do
     remaining =
       if state.drain_deadline do
@@ -160,21 +150,8 @@ defmodule H.Daemon.Boot do
       }}, state}
   end
 
-  def handle_call(:status, _from, state) do
-    workers = count_active_workers(state.opts)
-    timeout_ms = shutdown_timeout_ms(state)
-
-    payload = %{
-      "state" => phase_string(state.phase),
-      "active_workers" => workers,
-      "shutdown_timeout_ms" => timeout_ms
-    }
-
-    {:reply, {:ok, payload}, state}
-  end
-
   def handle_call({:admit, table}, {pid, _}, state) do
-    if table == state.opts[:maintenance_table] and :ets.lookup_element(table, :open, 2, false) do
+    if table == state.opts[:maintenance_table] and ets_open?(table) do
       token = make_ref()
       mon_ref = Process.monitor(pid)
       entry = %{pid: pid, monitor: mon_ref}
@@ -192,7 +169,7 @@ defmodule H.Daemon.Boot do
         {:reply, {:error, :shutdown_not_supported}, state}
 
       state.phase != :running or not is_nil(state.recovery_ref) or map_size(reservations) != 0 or
-          not :ets.lookup_element(table, :open, 2, false) ->
+          not ets_open?(table) ->
         {:reply, {:error, :daemon_busy}, state}
 
       true ->
@@ -239,14 +216,6 @@ defmodule H.Daemon.Boot do
     {entry, reservations} = Map.pop(state.reservations, token)
     if entry, do: Process.demonitor(entry.monitor, [:flush])
     {:noreply, maybe_finish_if_reservations_empty(%{state | reservations: reservations})}
-  end
-
-  def handle_cast({:release, pid}, state) do
-    {matching, remaining} =
-      Enum.split_with(state.reservations, fn {_token, entry} -> entry.pid == pid end)
-
-    Enum.each(matching, fn {_token, entry} -> Process.demonitor(entry.monitor, [:flush]) end)
-    {:noreply, maybe_finish_if_reservations_empty(%{state | reservations: Map.new(remaining)})}
   end
 
   @impl true
@@ -327,6 +296,8 @@ defmodule H.Daemon.Boot do
     end
 
     :ok
+  rescue
+    ArgumentError -> :ok
   catch
     :exit, _ -> :ok
   end
@@ -346,25 +317,52 @@ defmodule H.Daemon.Boot do
   end
 
   defp live_session_pids(opts) do
-    Registry.select(opts[:registry], [{{{:session, :_}, :"$1", :_}, [], [:"$1"]}])
+    case opts[:registry] do
+      nil -> []
+      registry -> Registry.select(registry, [{{{:session, :_}, :"$1", :_}, [], [:"$1"]}])
+    end
+  rescue
+    ArgumentError -> []
   catch
     :exit, _ -> []
   end
 
-  defp drained?(opts) do
-    sessions_drained? =
-      Enum.all?(live_session_pids(opts), &H.Session.Server.drained?(&1, 5_000))
+  defp ets_open?(nil), do: false
 
-    sessions_drained? and H.Accounts.drained?(opts[:accounts], 5_000)
+  defp ets_open?(table) do
+    :ets.lookup_element(table, :open, 2, false) == true
+  rescue
+    ArgumentError -> false
+  end
+
+  defp drained?(opts) do
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
+    sessions_drained? =
+      Enum.all?(live_session_pids(opts), fn pid ->
+        remaining = max(1, deadline - System.monotonic_time(:millisecond))
+        H.Session.Server.drained?(pid, remaining)
+      end)
+
+    sessions_drained? and
+      H.Accounts.drained?(opts[:accounts], max(1, deadline - System.monotonic_time(:millisecond)))
   end
 
   defp count_active_workers(opts) do
+    deadline = System.monotonic_time(:millisecond) + 2_000
+
     session_workers =
       Enum.reduce(live_session_pids(opts), 0, fn pid, acc ->
-        acc + H.Session.Server.active_worker_count(pid, 2_000)
+        remaining = max(1, deadline - System.monotonic_time(:millisecond))
+        acc + H.Session.Server.active_worker_count(pid, remaining)
       end)
 
-    account_refreshes = H.Accounts.active_refresh_count(opts[:accounts], 2_000)
+    account_refreshes =
+      H.Accounts.active_refresh_count(
+        opts[:accounts],
+        max(1, deadline - System.monotonic_time(:millisecond))
+      )
+
     session_workers + account_refreshes
   end
 
@@ -379,14 +377,19 @@ defmodule H.Daemon.Boot do
   @doc false
   def compute_shutdown_timeout_ms(opts) do
     base_floor_ms = env_or_opt_shutdown_timeout_ms(opts)
+    deadline = System.monotonic_time(:millisecond) + 2_000
 
     session_remaining_ms =
       Enum.reduce(live_session_pids(opts), 0, fn pid, acc ->
-        max(acc, H.Session.Server.max_worker_remaining_ms(pid, 2_000))
+        remaining = max(1, deadline - System.monotonic_time(:millisecond))
+        max(acc, H.Session.Server.max_worker_remaining_ms(pid, remaining))
       end)
 
     account_remaining_ms =
-      if H.Accounts.active_refresh_count(opts[:accounts], 2_000) > 0 do
+      if H.Accounts.active_refresh_count(
+           opts[:accounts],
+           max(1, deadline - System.monotonic_time(:millisecond))
+         ) > 0 do
         @account_refresh_timeout_ms
       else
         0
@@ -437,6 +440,8 @@ defmodule H.Daemon.Boot do
         opts[:accounts],
         max(1, deadline - System.monotonic_time(:millisecond))
       )
+  rescue
+    ArgumentError -> false
   catch
     :exit, _ -> false
   end

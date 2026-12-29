@@ -342,6 +342,119 @@ defmodule H.RemoteAgentTest do
     end
   end
 
+  describe "worker crash isolation, incarnation pruning, partial fences, and invalid inputs" do
+    defmodule CrashingEnv do
+      @behaviour H.ExecutionEnv
+
+      @impl true
+      def cwd(_), do: "/tmp"
+      @impl true
+      def resolve_path(_, "crash"), do: raise("fs worker boom")
+      def resolve_path(_, p), do: {:ok, Path.expand(p, "/tmp")}
+      @impl true
+      def read_file_lines(_, _, _), do: raise("read_file_lines boom")
+      @impl true
+      def read_file_bytes(_, _, _), do: {:ok, "ok"}
+      @impl true
+      def write_file(_, _, _), do: :ok
+      @impl true
+      def list_dir(_, _, _), do: {:ok, %{entries: [], next_cursor: nil}}
+      @impl true
+      def exec(_, _, _), do: raise("exec worker boom")
+    end
+
+    test "isolates FS and exec worker crashes, ignores stray messages under trap_exit, and preserves external :task_sup" do
+      ext_sup = start_supervised!({Task.Supervisor, []})
+
+      agent =
+        start_supervised!(
+          {RemoteAgent,
+           env: H.ExecutionEnv.new(CrashingEnv, %{}), id: "crash-env", task_sup: ext_sup},
+          id: :crash_env_agent
+        )
+
+      # Stray mailbox and EXIT messages from unrelated processes must not crash RemoteAgent
+      send(agent, :unexpected_message)
+      send(agent, {:EXIT, spawn(fn -> :ok end), :normal})
+
+      # Crashing FS worker returns {:error, {:worker_crashed, _}} promptly without hanging 5s
+      assert {:error, {:worker_crashed, _}} = RemoteAgent.resolve_path(agent, "crash")
+      assert {:error, {:worker_crashed, _}} = RemoteAgent.read_file_lines(agent, "any.txt")
+
+      # Agent stays healthy after FS worker crash
+      assert {:ok, "ok"} = RemoteAgent.read_file_bytes(agent, "good.txt")
+
+      # Crashing exec worker returns {:error, {:worker_crashed, _}} and clears active_fences
+      assert {:error, {:worker_crashed, _}} =
+               RemoteAgent.exec(agent, {:shell, "echo hi"},
+                 session_id: "s-crash",
+                 incarnation: 1,
+                 task_id: 1,
+                 attempt_id: 1
+               )
+
+      assert RemoteAgent.active_fences(agent) == []
+
+      # Stopping RemoteAgent leaves caller-supplied external Task.Supervisor alive
+      :ok = GenServer.stop(agent)
+      assert Process.alive?(ext_sup)
+
+      # Calling nil or stopped agent returns {:error, {:agent_down, _}}
+      assert {:error, {:agent_down, :noproc}} = RemoteAgent.read_file_bytes(nil, "a.txt")
+      assert {:error, {:agent_down, _}} = RemoteAgent.read_file_bytes(agent, "a.txt")
+    end
+
+    test "prunes prior incarnation fences, enforces partial fence monotonicity, and rejects invalid :cwd options",
+         %{agent: agent} do
+      # Invalid :cwd options rejected with :einval / :enoent
+      assert {:error, :einval} = RemoteAgent.resolve_path(agent, "x", cwd: "relative/path")
+      assert {:error, :einval} = RemoteAgent.resolve_path(agent, "x", cwd: "/tmp/bad\0null")
+      assert {:error, :einval} = RemoteAgent.resolve_path(agent, "x", cwd: 123)
+
+      # String attempt_id recorded in seen_fences, integer attempt_id recorded in task_attempts
+      assert {:ok, _} =
+               RemoteAgent.exec(agent, {:argv, ["/usr/bin/true"]},
+                 session_id: "s-prune",
+                 incarnation: 1,
+                 task_id: 1,
+                 attempt_id: "str-a1"
+               )
+
+      assert {:ok, _} =
+               RemoteAgent.exec(agent, {:argv, ["/usr/bin/true"]},
+                 session_id: "s-prune",
+                 incarnation: 1,
+                 task_id: 2,
+                 attempt_id: 1
+               )
+
+      st1 = :sys.get_state(agent)
+      assert MapSet.member?(st1.seen_fences, {"s-prune", 1, 1, "str-a1"})
+      assert Map.has_key?(st1.task_attempts, {"s-prune", 1, 2})
+
+      # Advancing to incarnation 2 prunes incarnation 1 from both seen_fences and task_attempts!
+      assert {:ok, _} =
+               RemoteAgent.exec(agent, {:argv, ["/usr/bin/true"]},
+                 session_id: "s-prune",
+                 incarnation: 2,
+                 task_id: 1,
+                 attempt_id: 1
+               )
+
+      st2 = :sys.get_state(agent)
+      refute MapSet.member?(st2.seen_fences, {"s-prune", 1, 1, "str-a1"})
+      refute Map.has_key?(st2.task_attempts, {"s-prune", 1, 2})
+
+      # Partial fence (missing :attempt_id) with stale incarnation 1 is rejected!
+      assert {:error, :stale_fence} =
+               RemoteAgent.exec(agent, {:argv, ["/usr/bin/true"]},
+                 session_id: "s-prune",
+                 incarnation: 1,
+                 task_id: 9
+               )
+    end
+  end
+
   defp receive_child_pid!(acc \\ "") do
     receive do
       {:chunk, chunk} ->
