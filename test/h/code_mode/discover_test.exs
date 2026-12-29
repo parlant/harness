@@ -4,7 +4,7 @@ defmodule H.Tools.DiscoverTest do
   alias H.CodeMode.Catalogue
   alias H.Tools.Discover
 
-  test "tool contract and schema describe the five bounded operations" do
+  test "tool contract and schema describe the six bounded operations" do
     assert Discover.name() == "discover"
     assert Discover.replay() == :safe
     refute Discover.mutating?()
@@ -15,6 +15,12 @@ defmodule H.Tools.DiscoverTest do
           %{"op" => "describe", "ids" => ["fs.read"]},
           %{"op" => "describe", "ids" => ["fs.read"], "limit" => 1},
           %{"op" => "overview", "limit" => 2},
+          %{"op" => "namespaces", "limit" => 2},
+          %{"op" => "search", "query" => "read", "include" => 2},
+          %{
+            "op" => "batch",
+            "requests" => [%{"op" => "search", "query" => "read", "include" => 1}]
+          },
           %{"op" => "namespace", "namespace" => "fs"},
           %{"op" => "search", "query" => "read", "namespace" => "fs", "cursor" => "opaque"},
           %{"op" => "batch", "requests" => [%{"op" => "overview"}]}
@@ -147,7 +153,8 @@ defmodule H.Tools.DiscoverTest do
     requests = [
       %{"op" => "overview", "limit" => 1},
       %{"op" => "namespace", "namespace" => "fs", "limit" => 1},
-      %{"op" => "search", "query" => "ｒｅａｄ", "namespace" => "fs"},
+      %{"op" => "search", "query" => "ｒｅａｄ", "namespace" => "fs", "include" => 1},
+      %{"op" => "namespaces", "limit" => 1},
       %{"op" => "describe", "ids" => ["fs.read", "fs.write"], "limit" => 1}
     ]
 
@@ -172,6 +179,65 @@ defmodule H.Tools.DiscoverTest do
         assert next["revision"] == result["revision"]
         refute next == result
       end
+    end
+  end
+
+  test "include is a strict search-only field, including inside batch" do
+    context = %{code_mode_capabilities: ["read"]}
+
+    invalid =
+      for value <- [-1, 3, 1.5, "1", nil, true] do
+        %{"op" => "search", "query" => "read", "include" => value}
+      end
+
+    invalid =
+      invalid ++
+        [
+          %{"op" => "overview", "include" => 1},
+          %{"op" => "namespaces", "include" => 1},
+          %{"op" => "namespaces", "namespace" => "fs"},
+          %{"op" => "namespace", "namespace" => "fs", "include" => 1},
+          %{"op" => "describe", "ids" => ["fs.read"], "include" => 1}
+        ]
+
+    # JSON Schema treats 1.0 as an integer; direct execute still requires the
+    # normalized integer that the schema validator returns.
+    assert {:error, %{diagnostic: "invalid_request"}} =
+             Discover.execute(%{"op" => "search", "query" => "read", "include" => 1.0}, context)
+
+    for request <- invalid, args <- [request, %{"op" => "batch", "requests" => [request]}] do
+      assert {:error, _} = H.Tool.validate_args(Discover, args)
+      assert {:error, %{diagnostic: "invalid_request"}} = Discover.execute(args, context)
+    end
+  end
+
+  test "namespaces and compact search include use only authorized metadata" do
+    context = %{code_mode_capabilities: ["read", "write"]}
+
+    assert {:ok, %{details: %{"results" => [%{"namespace" => "fs", "count" => 2}]}}} =
+             Discover.execute(%{"op" => "namespaces"}, context)
+
+    for include <- 0..2 do
+      assert {:ok, expected} =
+               Catalogue.search("file", context.code_mode_capabilities, include: include)
+
+      args = %{"op" => "search", "query" => "file", "include" => include}
+
+      assert {:ok, %{details: ^expected, content: [%{"text" => text}]}} =
+               Discover.execute(args, context)
+
+      assert byte_size(text) <= 65_536
+      contracts = Enum.filter(expected["results"], &Map.has_key?(&1, "signature"))
+      assert length(contracts) == include
+
+      for contract <- contracts do
+        assert is_binary(contract["declaration"])
+        assert is_binary(contract["result_semantics"])
+        refute Map.has_key?(contract, "input_schema")
+      end
+
+      refute text =~ "history.search"
+      refute text =~ "exec.bash"
     end
   end
 

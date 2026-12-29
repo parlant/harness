@@ -14,11 +14,12 @@ defmodule H.Tools.Discover do
 
   alias H.CodeMode.Catalogue
 
-  @operations ~w(overview namespace search describe)
+  @operations ~w(overview namespaces namespace search describe)
   @fields %{
     "overview" => ~w(op cursor limit),
+    "namespaces" => ~w(op cursor limit),
     "namespace" => ~w(op namespace cursor limit),
-    "search" => ~w(op query namespace cursor limit),
+    "search" => ~w(op query namespace cursor limit include),
     "describe" => ~w(op ids cursor limit),
     "batch" => ~w(op requests)
   }
@@ -76,6 +77,13 @@ defmodule H.Tools.Discover do
       "namespace" => Map.put(text_schema(64), "pattern", "^[a-z][a-z0-9_]*$"),
       "cursor" => text_schema(@max_cursor),
       "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 20},
+      "include" => %{
+        "type" => "integer",
+        "minimum" => 0,
+        "maximum" => 2,
+        "default" => 0,
+        "description" => "Include compact contracts for this many top search hits (0..2)."
+      },
       "ids" => %{
         "type" => "array",
         "minItems" => 1,
@@ -98,7 +106,7 @@ defmodule H.Tools.Discover do
   defp operation_branch(op, properties) do
     required =
       case op do
-        "overview" -> ["op"]
+        op when op in ["overview", "namespaces"] -> ["op"]
         "namespace" -> ["op", "namespace"]
         "search" -> ["op", "query"]
         "describe" -> ["op", "ids"]
@@ -134,7 +142,7 @@ defmodule H.Tools.Discover do
     page = [cursor: {:custom, &text(&1, @max_cursor)}, limit: {:int, min: 1, max: 20}]
 
     case op do
-      "overview" ->
+      op when op in ["overview", "namespaces"] ->
         specs ++ page
 
       "namespace" ->
@@ -144,7 +152,8 @@ defmodule H.Tools.Discover do
         specs ++
           [
             {:query, {:custom, &text(&1, 1024)}, required: true},
-            {:namespace, {:custom, &text(&1, 64)}}
+            {:namespace, {:custom, &text(&1, 64)}},
+            {:include, {:int, min: 0, max: 2}}
           ] ++ page
 
       "describe" ->
@@ -202,11 +211,14 @@ defmodule H.Tools.Discover do
   end
 
   defp dispatch(request, scope) do
-    opts = request |> Map.take([:namespace, :cursor, :limit]) |> Map.to_list()
+    opts = request |> Map.take([:namespace, :cursor, :limit, :include]) |> Map.to_list()
 
     case request.op do
       "overview" ->
         Catalogue.overview(scope, opts)
+
+      "namespaces" ->
+        Catalogue.namespaces(scope, opts)
 
       "namespace" ->
         Catalogue.namespace(request.namespace, scope, Keyword.delete(opts, :namespace))

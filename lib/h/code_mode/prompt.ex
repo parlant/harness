@@ -4,7 +4,8 @@ defmodule H.CodeMode.Prompt do
   alias H.CodeMode.Catalogue
 
   @max_bytes 16_384
-  @inventory_bytes 6_144
+  @inventory_bytes 4_096
+  @directory_bytes 4_096
   @compaction """
   Code Mode inventory is read-only context for this compaction, not an offer to execute tools.
   Preserve relevant contracts, evidence references, pending work and uncertainty in the summary.
@@ -18,7 +19,7 @@ defmodule H.CodeMode.Prompt do
   """
   @core """
   Code Mode uses explicit prepare → execute → reduce, not live tool calls from JavaScript.
-  Use discover for authorized overview, namespace cards, search, describe contracts, or a
+  Use discover for the authorized namespaces directory, overview cards, search, contracts, or a
   non-nested batch. Discovery requires no WASM. Use code for explicit composition; code
   preparation/reduction requires the optional WASM runner. h.call(id, args, label) builds
   descriptors only; it performs no host call. Return h.plan(operations,
@@ -36,7 +37,8 @@ defmodule H.CodeMode.Prompt do
   Use its revision and rediscover after changes; no persistent prompt event is required.
   """
 
-  # Contract bytes are conservatively estimated at four UTF-8 bytes per token.
+  # Inline estimates charge one UTF-8 byte per estimated token, including headings.
+  # This is a conservative budgeting approximation, not a tokenizer guarantee.
   # Whole JSON contracts are selected, never sliced into invalid text or JSON.
   def render(scope, opts \\ []) do
     read_only? =
@@ -50,32 +52,43 @@ defmodule H.CodeMode.Prompt do
         true -> @core <> exposure(Keyword.get(opts, :code_mode_exposure, :on))
       end
 
-    case Catalogue.overview(scope, limit: 20, max_bytes: @inventory_bytes) do
-      {:ok, overview} ->
-        inventory =
-          "\nAuthorized catalogue overview (revision included):\n" <>
-            JSON.encode!(overview) <> "\n" <> namespaces(overview)
+    with {:ok, snapshot} <- Catalogue.snapshot(scope),
+         {:ok, directory} <-
+           Catalogue.namespaces(snapshot, limit: 20, max_bytes: @directory_bytes),
+         {:ok, overview} <- Catalogue.overview(snapshot, limit: 20, max_bytes: @inventory_bytes) do
+      inventory =
+        "\nAuthorized catalogue overview (revision included):\n" <>
+          JSON.encode!(overview) <>
+          "\n" <>
+          "Authorized namespace directory (all authorized functions, paginated):\n" <>
+          JSON.encode!(directory) <>
+          "\n" <>
+          continuation(read_only?)
 
-        base = prefix <> inventory
+      base = prefix <> inventory
 
-        if read_only?,
-          do: base,
-          else:
-            base <>
-              inline_contracts(scope, overview["results"], opts, @max_bytes - byte_size(base))
-
+      if read_only?,
+        do: base,
+        else:
+          base <>
+            inline_contracts(snapshot, overview["results"], opts, @max_bytes - byte_size(base))
+    else
       {:error, _} ->
         prefix <> "\nAuthorized catalogue unavailable; no inventory is granted by this prompt.\n"
     end
   end
 
-  defp namespaces(%{"results" => cards}) do
-    names = cards |> Enum.map(&hd(String.split(&1["id"], "."))) |> Enum.uniq() |> Enum.sort()
-    "Namespaces on this page: " <> JSON.encode!(names) <> "\n"
+  defp continuation(true) do
+    "Directory and card next_cursor values mark continuation; a page is not the full inventory.\n"
+  end
+
+  defp continuation(false) do
+    "Directory continuation: discover op namespaces with next_cursor as cursor; " <>
+      "card continuation: discover op overview. A page is not the full inventory.\n"
   end
 
   defp exposure(mode) when mode in [:only, "only"] do
-    "Exposed mode: only. Prefer discover and code when offered; tools without Code Mode adapters may remain directly offered.\n"
+    "Exposed mode: only. Prefer discover and code when offered; tools without adapters and partial adapters may remain directly offered.\n"
   end
 
   defp exposure(_) do
@@ -85,7 +98,7 @@ defmodule H.CodeMode.Prompt do
   defp inline_contracts(scope, cards, opts, remaining) do
     case Keyword.get(opts, :code_mode_inline_budget, 0) do
       budget when is_integer(budget) and budget > 0 ->
-        limit = min(budget * 4, remaining)
+        limit = min(budget, remaining)
         select_contracts(scope, cards, limit)
 
       _ ->
@@ -96,7 +109,8 @@ defmodule H.CodeMode.Prompt do
   defp select_contracts(_scope, [], _limit), do: ""
 
   defp select_contracts(scope, cards, limit) do
-    header = "\nSelected complete contracts (estimated token budget, four bytes/token):\n"
+    header =
+      "\nSelected complete contracts (approximate budget: one UTF-8 byte per estimated token):\n"
 
     ids = Enum.map(cards, & &1["id"])
 

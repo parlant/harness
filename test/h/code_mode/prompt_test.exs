@@ -13,7 +13,9 @@ defmodule H.CodeMode.PromptTest do
       assert {:ok, overview} = Catalogue.overview(@scope)
       assert text =~ overview["revision"]
       assert text =~ "fs.read"
-      assert text =~ "Namespaces on this page: [\"fs\"]"
+      assert text =~ "Authorized namespace directory (all authorized functions, paginated):"
+      assert text =~ ~s("namespace":"fs")
+      assert text =~ ~s("count":1)
       assert text =~ "prepare → execute → reduce"
       assert text =~ "regenerated for every model turn"
       assert text =~ "Discovery requires no WASM"
@@ -29,13 +31,13 @@ defmodule H.CodeMode.PromptTest do
 
       for budget <- [100, 1_000, 4_000, 1_000_000] do
         text = Prompt.render(@scope, code_mode_inline_budget: budget)
-        assert byte_size(text) - byte_size(base) <= budget * 4
+        assert byte_size(text) - byte_size(base) <= budget
         assert byte_size(text) <= 16_384
         assert String.valid?(text)
         for id <- @denied, do: refute(text =~ id)
       end
 
-      text = Prompt.render(@scope, code_mode_inline_budget: 4_000)
+      text = Prompt.render(@scope, code_mode_inline_budget: 12_000)
       assert text =~ "input_schema"
       assert text =~ "Selected complete contracts"
     end
@@ -53,7 +55,7 @@ defmodule H.CodeMode.PromptTest do
         text = Prompt.render(scope, code_mode_inline_budget: budget)
         assert String.valid?(text)
         assert byte_size(text) <= 16_384
-        assert byte_size(text) - byte_size(base) <= budget * 4
+        assert byte_size(text) - byte_size(base) <= budget
         refute text =~ "Elixir.H.Test"
       end
 
@@ -82,7 +84,7 @@ defmodule H.CodeMode.PromptTest do
       [_, contracts] =
         String.split(
           text,
-          "Selected complete contracts (estimated token budget, four bytes/token):\n"
+          "Selected complete contracts (approximate budget: one UTF-8 byte per estimated token):\n"
         )
 
       definitions = contracts |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
@@ -94,9 +96,54 @@ defmodule H.CodeMode.PromptTest do
       end
     end
 
+    test "namespace directory covers the entire authorized snapshot, not just the first card page" do
+      snapshot = many_namespaces_snapshot(25)
+      assert {:ok, cards} = Catalogue.overview(snapshot, limit: 20)
+      refute Enum.any?(cards["results"], &String.starts_with?(&1["id"], "space_"))
+
+      text = Prompt.render(snapshot)
+      directory = directory(text)
+      assert length(directory["results"]) == 20
+      assert %{"namespace" => "first", "count" => 25} in directory["results"]
+      assert %{"namespace" => "space_01", "count" => 1} in directory["results"]
+      assert directory["truncated"]
+      assert is_binary(directory["next_cursor"])
+      assert text =~ "discover op namespaces"
+      assert byte_size(text) <= 16_384
+
+      assert {:ok, next} =
+               Catalogue.namespaces(snapshot, cursor: directory["next_cursor"], limit: 20)
+
+      assert %{"namespace" => "space_25", "count" => 1} in next["results"]
+    end
+
+    test "large namespace directories and inline contracts stay bounded" do
+      text = Prompt.render(many_namespaces_snapshot(200), code_mode_inline_budget: 1_000_000)
+      assert byte_size(text) <= 16_384
+      assert String.valid?(text)
+      assert directory(text)["truncated"]
+    end
+
+    test "snapshot reuse does not revisit runtime metadata bindings" do
+      assert {:ok, snapshot} = Catalogue.snapshot(@scope)
+      records = Enum.map(snapshot.records, &put_in(&1, [:entry, :module], MissingRuntimeModule))
+
+      snapshot = %{
+        snapshot
+        | records: records,
+          by_id: Map.new(records, &{&1.definition["id"], &1})
+      }
+
+      text = Prompt.render(snapshot, code_mode_inline_budget: 12_000)
+      assert text =~ "fs.read"
+      assert text =~ "input_schema"
+      refute text =~ "MissingRuntimeModule"
+    end
+
     test "exposure is a trusted option, not scope metadata" do
       assert Prompt.render(@scope, code_mode_exposure: :on) =~ "Exposed mode: on"
       assert Prompt.render(@scope, code_mode_exposure: :only) =~ "Exposed mode: only"
+      assert Prompt.render(@scope, code_mode_exposure: :only) =~ "partial adapters"
       assert Prompt.render(@scope, code_mode_exposure: "only") =~ "Exposed mode: only"
       assert Prompt.render(Map.put(@scope, "code_mode_exposure", "only")) =~ "Exposed mode: on"
     end
@@ -163,6 +210,7 @@ defmodule H.CodeMode.PromptTest do
       refute text =~ "h.call"
       refute text =~ "h.plan"
       refute text =~ "Use discover"
+      refute text =~ "discover op"
       refute text =~ "Use code"
       refute text =~ "input_schema"
       assert byte_size(text) <= 16_384
@@ -178,5 +226,34 @@ defmodule H.CodeMode.PromptTest do
       assert request.tools == []
       assert [%{role: "system", content: [%{text: ^text}]}] = request.messages
     end
+  end
+
+  defp directory(text) do
+    [_, rest] =
+      String.split(
+        text,
+        "Authorized namespace directory (all authorized functions, paginated):\n"
+      )
+
+    rest |> String.split("\n", parts: 2) |> hd() |> JSON.decode!()
+  end
+
+  # Reuse real validated definitions in an ephemeral synthetic corpus; no new
+  # runtime modules or catalogue implementation are needed for pagination tests.
+  defp many_namespaces_snapshot(count) do
+    assert {:ok, snapshot} = Catalogue.snapshot(@scope)
+    [record] = snapshot.records
+
+    ids =
+      for index <- 1..count,
+          prefix <- ["first", "space_#{String.pad_leading(to_string(index), 2, "0")}"],
+          do: "#{prefix}.item_#{index}"
+
+    records =
+      ids
+      |> Enum.sort()
+      |> Enum.map(fn id -> %{record | definition: Map.put(record.definition, "id", id)} end)
+
+    %{snapshot | records: records, by_id: Map.new(records, &{&1.definition["id"], &1})}
   end
 end
