@@ -1,6 +1,6 @@
 # Native publication and Hex publication are independent.
 # Prepared promotion only: withhold merge/deploy until parent verifies native artifacts.
-# 2026-12-30 is tentative; replace news/entry dates with the actual native verification date.
+# 2026-12-29 UTC is tentative; replace news/entry dates with the actual native verification date.
 # Hex 0.11.0 publication: 2026-12-29T23:04:42Z, has_docs true (owner-supplied evidence).
 current_version: "0.11.0"
 signer_identity: "bingboombam@parlant.xyz"
@@ -15,7 +15,7 @@ hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
   - id: v0-11-0-live-code-mode
-    date: "2026-12-30"
+    date: "2026-12-29"
     tag: "Release v0.11.0"
     title: "H v0.11.0 adds live Code Mode and branch-aware workspaces"
     summary: "Choose Code Mode to await authorized tool results in bounded JavaScript, branch, loop, and run independent calls together. Name and triage branches in hi and hiweb, keep file-review selections across reloads, and return to the same page after sign-in. Native bundles include the WASM runner; source and Hex installs configure it separately."
@@ -157,7 +157,7 @@ news:
 entries:
   - version: "0.11.0"
     tag: "v0.11.0"
-    date: "2026-12-30"
+    date: "2026-12-29"
     status: "Current release"
     title: "Live Code Mode and branch-aware workspaces"
     summary: "H v0.11.0 adds opt-in live async JavaScript tool calls, branch names and attention controls across clients, and reloadable file-review URLs. It preserves editor positions and large-file cursors, returns you to the current page after sign-in, and improves transient managed Codex retry backoff."

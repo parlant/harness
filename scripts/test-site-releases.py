@@ -16,8 +16,8 @@ VERSION = "0.11.0"
 # Native and Hex publication may complete at different times.
 HEX_VERSION = "0.11.0"
 SOURCE_REFERENCE_VERSION = "0.11.0"
-# Tentative: replace with the actual native verification date before merge.
-RELEASE_DATE = "2026-12-30"
+# Tentative UTC date: replace with the actual native verification date before merge.
+RELEASE_DATE = "2026-12-29"
 
 
 class Page(HTMLParser):
@@ -136,6 +136,12 @@ class SiteReleaseTest(unittest.TestCase):
         setup = Page(SITES / "hiness.dev/_site/docs/setup/index.html")
         self.assertIn(f"Native {VERSION} bundles include", setup.content)
         self.assertIn("For a source or Hex installation", setup.content)
+        security = Page(SITES / "hiness.dev/_site/docs/security/index.html")
+        self.assertIn("authorized host tools still run with their existing permissions", security.content)
+        self.assertIn("Interrupted JavaScript is never automatically restarted", security.content)
+        self.assertIn("inspect the external state before explicitly retrying unsafe work", security.content)
+        self.assertIn("use the direct tool's approval UI", security.content)
+        self.assertIn("120-second runtime deadline", security.content)
 
     def test_no_versioned_artifacts_under_latest(self):
         pattern = re.compile(r'https://[^\s"<>]+(?:latest/downloads?|permalink/latest/downloads)/[^\s"<>]*v\d+\.\d+\.\d+')
