@@ -1099,10 +1099,14 @@ defmodule H.Daemon do
 
       resume_id = Conversation.resume_id(detail.conversations)
 
+      wired_session = wire_session(session_entry, opts)
+
       wired_session =
-        session_entry
-        |> wire_session(opts)
-        |> Map.put(:resume_conversation_id, if(resume_id, do: to_string(resume_id)))
+        wired_session
+        |> Map.put(
+          :resume_conversation_id,
+          wired_session.resume_conversation_id || if(resume_id, do: to_string(resume_id))
+        )
         |> Map.put(:cwd_exists, Map.get(detail, :cwd_exists, true))
 
       {:ok,

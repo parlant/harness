@@ -881,6 +881,9 @@ defmodule H.Catalog do
   defp branch_edit_allowed(%{status: "archived"}),
     do: {:error, {:conflict, "session is archived"}}
 
+  defp branch_edit_allowed(%{archived: true}),
+    do: {:error, {:conflict, "session is archived"}}
+
   defp branch_edit_allowed(%{status: "quarantined"}),
     do: {:error, {:conflict, "session is quarantined"}}
 
@@ -1159,9 +1162,9 @@ defmodule H.Catalog do
         needs_attention =
           cond do
             candidate.archived -> false
-            branch.attention in @processing_attentions -> false
             before != nil and Map.get(before, :archived, false) -> false
             branch.needs_attention -> true
+            branch.attention in @processing_attentions -> false
             before == nil -> branch.attention == "error"
             before.attention in @processing_attentions -> true
             branch.attention == "error" and before.attention != "error" -> true

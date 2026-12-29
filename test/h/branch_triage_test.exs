@@ -67,6 +67,13 @@ defmodule H.BranchTriageTest do
     assert {:ok, %{session: %{branches: [%{archived: false, needs_attention: true}, _]}}} =
              Daemon.triage_branch("branches", "3", %{"needs_attention" => true}, opts)
 
+    assert {:ok, _} = Catalog.set_archived(catalog, "branches", true)
+
+    assert {:error, {:conflict, "session is archived"}} =
+             Daemon.triage_branch("branches", "3", %{title: "No"}, opts)
+
+    assert {:ok, _} = Catalog.set_archived(catalog, "branches", false)
+
     stop_supervised!(Catalog)
     new_table = :"#{table}_reload"
     new_catalog = :"#{catalog}.Reload"
@@ -75,7 +82,7 @@ defmodule H.BranchTriageTest do
       {Catalog, data_dir: ctx.dir, name: new_catalog, table: new_table, pubsub: nil}
     )
 
-    assert {:ok, %{branches: [%{title: "Feature", archived: false, needs_attention: true}, _]}} =
+    assert {:ok, %{branches: [%{title: "Feature", archived: false, needs_attention: false}, _]}} =
              Catalog.get_session("branches", new_table)
   end
 

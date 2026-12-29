@@ -632,27 +632,6 @@ defmodule H.HTTP.Router do
     end
   end
 
-  post "/api/v1/sessions/:sid/branches/:cid/triage" do
-    {daemon, daemon_opts} = daemon_config(conn)
-
-    case apply(daemon, :triage_branch, [sid, cid, conn.body_params, daemon_opts]) do
-      {:ok, %{session: session}} ->
-        send_json(conn, 200, %{"session" => session})
-
-      {:error, :not_found} ->
-        send_json(conn, 404, %{"error" => "branch or session not found"})
-
-      {:error, {:bad_request, msg}} ->
-        send_json(conn, 422, %{"error" => msg})
-
-      {:error, {:conflict, msg}} ->
-        send_json(conn, 409, %{"error" => msg})
-
-      {:error, reason} ->
-        send_session_error(conn, reason)
-    end
-  end
-
   post "/api/v1/sessions/:sid/stop" do
     {daemon, daemon_opts} = daemon_config(conn)
 

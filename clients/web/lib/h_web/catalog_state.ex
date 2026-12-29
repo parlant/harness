@@ -683,7 +683,7 @@ defmodule HWeb.CatalogState do
           id = normalize_id_string(get_atom_or_str(row, :id)),
           attention = get_atom_or_str(row, :attention),
           attention in @branch_attentions do
-        archived? = archived or attention == "archived"
+        archived? = archived or get_atom_or_str(row, :archived) == true or attention == "archived"
 
         %{
           id: id,
