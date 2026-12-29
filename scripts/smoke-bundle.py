@@ -96,12 +96,13 @@ def smoke(source):
             reject(web + "/login", 421, {"Host": "unconfigured.invalid:4200"})
             browser = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
             with browser.open(web + "/inbox", timeout=20) as response:
-                assert response.url == web + "/login"
+                expected_login = web + "/login?" + urllib.parse.urlencode({"next": "/inbox"})
+                assert response.url == expected_login, response.url
                 login = response.read().decode()
             csrf = html.unescape(re.search(r'name="_csrf_token"\s+value="([^"]+)"', login)[1])
-            form = urllib.parse.urlencode({"_csrf_token": csrf, "token": (data / "auth.token").read_text().strip()}).encode()
+            form = urllib.parse.urlencode({"_csrf_token": csrf, "token": (data / "auth.token").read_text().strip(), "next": "/inbox"}).encode()
             with browser.open(web + "/login", form, timeout=20) as response:
-                assert "/login" not in response.url
+                assert response.url == web + "/inbox", response.url
             with browser.open(web + "/inbox", timeout=20) as response:
                 inbox_html = response.read().decode()
                 assert 'data-session-id="upgrade-smoke"' in inbox_html

@@ -18,7 +18,10 @@ reserved for the owner.
 - This preparation updates release/Sparkle copy to the implemented live async
   bridge, documents candidate-only operator controls, prepares the 0.11.0 HexDocs
   overview, and adds release-page regression checks to website CI. It changes no
-  runtime code or dependency lockfiles.
+  runtime code or dependency lockfiles. The native bundle smoke now asserts the
+  intended return-after-login redirect (`/login?next=%2Finbox`) and confirms the
+  authenticated return to `/inbox`; its old `/login`-only assertion failed on the
+  implemented browser-continuity feature.
 - The exact candidate SHA is the preparation commit containing this handoff. Run
   `git rev-parse HEAD` from its clean checkout before approval. Checks below name
   their actual source revision; do not treat a base-revision run as an exact-final
@@ -62,8 +65,21 @@ No site lockfiles were rewritten. Dependency-only Msgpax warnings remain; projec
 warnings-as-errors checks pass. Stale copied installer/extension deps were refreshed
 with locked resolution in the private worktrees, without changing lockfiles.
 
-Preparation-specific regression: **6 appcast tests passed**, including the new
+Preparation-specific regressions: **6 appcast tests passed**, including the new
 0.11.0 live-call changelog assertion, with a disposable HOME and fixture keys.
+Both sites passed normal/production verification again at preparation revision
+`ee0dba93cd6fdbccb7234e73797a14766945ebe1`, including the five release-page tests;
+public downloads stayed at 0.10.0. GitLab CI lint accepted that configuration with
+no errors or warnings; lint does not run a pipeline.
+
+A full macOS arm64 bundle built successfully from **8191c25**, with ad-hoc signing
+only for relocated libraries. Its initial relocation smoke exposed the stale
+login assertion described above. With only that smoke-script correction, the
+complete relocation smoke passed, including authenticated web, offline model
+configuration, extensions, persistence and guarded restart/shutdown. The separate
+isolated install/activation/rollback smoke also passed. This is base-revision
+local evidence, not a production-signed or final-tag artifact.
+
 Final documentation/site/CI validation is recorded in the approval handoff after
 this preparation commit. Full logs remain local under
 `/private/tmp/h-011-final-{core,client,native,sites,bundle}-*.log`.
