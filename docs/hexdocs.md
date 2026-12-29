@@ -19,10 +19,14 @@ For binary installation (`hi`, `h-daemon`, `hiweb`, `H.app`), interactive walkth
 
 Use Elixir 1.20, Erlang/OTP 29, and Rust/Cargo 1.91+ with a native linker to build the Scandir NIF. Add this dependency to `mix.exs` and run `mix deps.get`. The dependency key is the OTP application (`:harness`); `hex: :hiness` selects the package on Hex.
 
+This reference targets **0.11.0**. Before that version is published, use the
+[latest published package](https://hex.pm/packages/hiness) and its matching
+versioned documentation rather than assuming a source candidate is available.
+
 ```elixir
 def deps do
   [
-    {:harness, "~> 0.10.0", hex: :hiness}
+    {:harness, "~> 0.11.0", hex: :hiness}
   ]
 end
 ```
@@ -69,6 +73,24 @@ curl -fsSL https://hiness.dev/install.sh | sh -s -- --service
 ```
 
 On macOS (`arm64`), download `H.app` from **[hiness.app](https://hiness.app)** or the GitHub/GitLab releases.
+
+## Optional Code Mode
+
+`H.Harness.CodeMode` adds authorized progressive tool discovery and live async
+JavaScript calls through a source-built QuickJS/WASM runner. It is opt-in;
+existing coding sessions retain their harness. The Hex package does not build or
+ship that executable. Source users need Rust/Cargo 1.98+ and the build tooling in
+[the runner guide](https://github.com/parlant/harness/blob/v0.11.0/native/code_mode/README.md).
+Set `H_CODE_MODE_RUNNER` to the freshly built `hi-code-mode` executable. The daemon
+owns `H.CodeMode.Admission`; embedded callers starting session coordinators
+without the daemon must start admission themselves.
+
+Live calls do not create a resumable JavaScript stack or a durable inner workflow.
+Interrupted source is never automatically restarted, completed effects are not
+rolled back, and host tools retain their OS authority. Approval-required inner
+calls use the direct tool's approval UI. See
+[Code Mode contracts and limits](https://github.com/parlant/harness/blob/v0.11.0/docs/architecture/code-mode.md)
+before enabling it. This is not a sandbox certification.
 
 ## Module map and canonical guides
 

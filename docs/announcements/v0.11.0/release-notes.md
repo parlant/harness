@@ -1,31 +1,50 @@
-# H 0.11.0 — Code Mode and branch-aware workspaces
+# H 0.11.0 — Live Code Mode and branch-aware workspaces
 
 Release candidate; not published. Public downloads remain on 0.10.0.
 
-## Code Mode
+## Live async Code Mode
 
-Choose the opt-in **Code Mode** harness to discover authorized tools, prepare
-bounded JavaScript plans in QuickJS/WASM, and reduce committed tool results.
-Plans run sequentially through H's approvals, workspace leases, cancellation and
-recovery. The provider receives one outer result; the web inspector shows each
-operation and its evidence. Terminal rendering and exports recognize inner results.
+Choose the opt-in **Code Mode** harness to run bounded JavaScript in a
+source-built QuickJS/WASM interpreter hosted by Wasmtime. Await authorized tool
+results, branch and loop over them, or combine independent calls with
+`Promise.all`. Progressive discovery exposes authorized namespaces, search,
+argument schemas and result contracts without running tools.
 
-The native bundle now source-builds and ships `hi-code-mode` with Wasmtime. There
-is no Node or Elixir evaluation fallback. Source/Hex users need the optional runner
-and its admission process. Existing `coding`/`pi` sessions keep their tools.
+Native bundles build and ship `hi-code-mode`. Source/Hex users need the optional
+runner and daemon-owned admission process; there is no Node or Elixir evaluation
+fallback. Existing `coding`/`pi` sessions retain their harness and tools. The
+optional editor-host extension adds an **Editor Code Mode** profile for its
+installed adapters; discovery does not imply an editor is connected.
 
-This is explicit prepare → execute → reduce, not durable JavaScript `await`.
-Plans are limited to 64 operations. Per-file audit children are sequential and
-read-only, with narrowed grants and conservative cost reservations. Interrupted
-unsafe effects are not replayed. Host reads retain delegated host authority;
-WASM does not make those reads filesystem-confined. See the Code Mode architecture
-document for limits and remaining platform/security review gates.
+One invocation permits 32 outstanding callbacks and 256 calls total. Its native
+deadline is 120 seconds, with a 121-second watchdog and a 125-second outer cleanup
+budget. Live signal waits can run alongside other calls. Subagent adapters make
+ownership explicit: `agents.wait` owns its submitted request, `agents.start`
+hands admitted work off, and `agents.await` observes an exact existing request.
+Direct tools remain available for longer parked waits that do not retain a runner.
+
+This is **not a resumable interpreter or a durable inner workflow**. Interrupted
+JavaScript is never automatically restarted. Signal consumption is committed
+before delivery, but a crash can prevent JavaScript from observing it. Owned
+unfinished child requests are cancelled, not resubmitted, during cleanup and
+recovery. Previously completed effects are not rolled back; inspect external
+state before explicitly retrying unsafe work.
+
+Inner calls are checked against current grants, argument schemas, approvals and
+workspace leases. Calls requiring approval return `approval_required` and must
+use the direct tool's approval UI. Contended mutations return `workspace_busy`
+instead of parking an inner waiter. Host tools retain delegated authority:
+WASM does not confine host filesystem access, and a lease is coordination, not a
+sandbox. See [Code Mode](../../architecture/code-mode.md) for the full contracts
+and limits. No measured token savings, hard aggregate memory/billing cap or
+sandbox certification is claimed.
 
 ## Branch-aware navigation and triage
 
 - Persist branch names, archive state, read state and attention metadata.
 - Select and triage branches in web and terminal clients, with consistent labels
-  and current detail projections.
+  and independent branch attention. Inbox aggregates branch activity without
+  changing work ownership or retry wake deadlines.
 - Rename sessions inline and use shared session/branch action menus.
 - Collapse subagent activity and consolidate parent waits.
 
@@ -36,21 +55,31 @@ document for limits and remaining platform/security review gates.
 - Return to the current page after owner re-authentication.
 - Put session names first in informative browser titles.
 
-## Dependency maintenance
+## Provider and dependency maintenance
+
+Transient managed Codex failures retain bounded diagnostics and use persisted
+retry backoff. Retrying remains active work rather than an operator-attention
+error.
 
 Mint is updated to 1.12.2 to address CVE-2026-155482 (excessive processing of
 unbounded content-length values). No new Hex dependency is added.
 
-## Internal changes and compatibility
+## Compatibility and upgrade precautions
 
-The release includes OTP-boundary hardening, MFA worker spawning, mailbox hygiene,
-and module decomposition across core, web, installer and extensions. Internal
-helper modules/signatures changed; extensions depending on undocumented internals
-must be retested. The public command protocol remains version 1. No persistence
-or transport dependency is added. Code Mode adds internal task checkpoints and
-`code_result` evidence entries; old clients may not present this evidence fully.
-Do not downgrade with active Code Mode plans. Back up the data directory before
-upgrading, and test the previous signed app's upgrade path before publication.
+The public command protocol remains version 1. The optional native Code Mode
+bridge uses **protocol v2**, not the earlier plan protocol. Use the freshly built
+runner bundled with this release: an earlier development v2 runner also differs
+in root-failure cleanup semantics. Old prepare/execute/reduce plans and reducer
+helpers are not the current API. No JavaScript continuation or per-call durable
+result log is stored.
 
-The release candidate is not a sandbox certification, exactly-once effect system,
-hard aggregate billing cap or guarantee of audit completeness.
+OTP-boundary hardening, MFA worker spawning, mailbox hygiene and module
+decomposition change undocumented helper modules/signatures across core, web,
+installer and extensions. Retest extensions that depend on those internals.
+No persistence or transport dependency is added.
+
+Back up the data directory and let active work finish before upgrading. Do not
+downgrade a store while Code Mode invocations or child-cleanup obligations are
+active. The signed 0.10.0 → 0.11.0 app/Sparkle upgrade, permission continuity and
+three-platform native distribution checks remain publication gates, not claims
+established by source tests.

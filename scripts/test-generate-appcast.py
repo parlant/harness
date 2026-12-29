@@ -197,6 +197,34 @@ class GenerateAppcastTest(unittest.TestCase):
             self.assertIn("Full release notes &amp; downloads", description)
             self.assertNotIn("commit candidate", description)
 
+    def test_v011_notes_describe_live_calls_not_superseded_plans(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            rel_dir = root / "release"
+            rel_dir.mkdir()
+            (rel_dir / "H-v0.11.0-darwin-arm64.app.zip").write_bytes(b"test-zip")
+            (rel_dir / "release-manifest.json").write_text(
+                json.dumps({"version": "0.11.0", "git_commit": "candidate"}), encoding="utf-8"
+            )
+            # Never resolve an owner's signing key for a changelog-only fixture.
+            env = os.environ.copy()
+            env["HOME"] = str(home)
+            env["H_ALLOW_UNSIGNED"] = "1"
+            for key in ("H_SIGNING_KEY", "H_SIGNING_KEY_PEM", "H_SPARKLE_PRIVATE_KEY"):
+                env.pop(key, None)
+            subprocess.run([sys.executable, str(GEN_SCRIPT), str(rel_dir)], env=env, check=True)
+            item = ET.parse(rel_dir / "appcast.xml").getroot().find("./channel/item")
+            self.assertEqual(item.findtext(f"{SPARKLE_NS}version"), "0.11.0")
+            description = item.findtext("description")
+            self.assertIn("Live Code Mode", description)
+            self.assertIn("concurrently", description)
+            self.assertIn("never automatically restarted", description)
+            self.assertNotIn("explicit plans", description)
+            self.assertNotIn("sequential execution", description)
+            self.assertNotIn("reduce", description)
+
     def test_missing_changelog_fails_instead_of_publishing_link_only(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             rel_dir = Path(td)

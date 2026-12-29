@@ -141,6 +141,7 @@ test:websites:
           make verify-prod
         )
       done
+    - python3 scripts/test-site-releases.py
 
 # ---------------------------------------------------------------------------
 # Stage 2: Native Multi-Platform Bundles

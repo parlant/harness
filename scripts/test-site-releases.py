@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "websites"
 VERSION = "0.10.0"
 HEX_VERSION = VERSION
+SOURCE_REFERENCE_VERSION = "0.11.0"
 
 
 class Page(HTMLParser):
@@ -75,12 +76,18 @@ class SiteReleaseTest(unittest.TestCase):
         self.assertIn(f"/releases/v{VERSION}/downloads/SHA256SUMS.sig", bundle.content)
 
     def test_hex_examples_match_published_release(self):
-        for source in (
-            ROOT / "README.md",
-            ROOT / "docs/hexdocs.md",
-            SITES / "hiness.dev/manual/architecture.md",
+        # Public quickstarts follow verified Hex publication. The reference
+        # bundled into the next Hex tarball documents that candidate instead.
+        for source, version in (
+            (ROOT / "README.md", HEX_VERSION),
+            (ROOT / "docs/hexdocs.md", SOURCE_REFERENCE_VERSION),
+            (SITES / "hiness.dev/manual/architecture.md", HEX_VERSION),
         ):
-            self.assertIn(f'{{:harness, "~> {HEX_VERSION}", hex: :hiness}}', source.read_text())
+            self.assertIn(f'{{:harness, "~> {version}", hex: :hiness}}', source.read_text())
+        reference = (ROOT / "docs/hexdocs.md").read_text()
+        self.assertIn(f'This reference targets **{SOURCE_REFERENCE_VERSION}**', reference)
+        manifest = (ROOT / "mix.exs").read_text()
+        self.assertIn(f'@version "{SOURCE_REFERENCE_VERSION}"', manifest)
         page = Page(SITES / "hiness.dev/_site/docs/architecture/index.html")
         self.assertRegex(page.content, rf'\{{\s*:harness\s*,\s*"~> {re.escape(HEX_VERSION)}"\s*,\s*hex:\s*:hiness\s*\}}')
         for site in ("hiness.dev", "hiness.app"):
