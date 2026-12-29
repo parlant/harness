@@ -50,6 +50,29 @@ defmodule H.CodeMode.SubagentTargetTest do
     %{opts: opts, sid: sid, server: server, fake: fake, registry: registry}
   end
 
+  test "a queued target submission from a dead callback is not admitted", s do
+    :sys.suspend(s.server)
+    on_exit(fn -> if Process.alive?(s.server), do: :sys.resume(s.server) end)
+    caller = spawn(fn -> submit(s, "dead-owner", true) end)
+    monitor = Process.monitor(caller)
+
+    await(fn ->
+      {:messages, messages} = Process.info(s.server, :messages)
+
+      Enum.any?(messages, fn
+        {:"$gen_call", {^caller, _}, {:code_subagent_target, _}} -> true
+        _ -> false
+      end)
+    end)
+
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^caller, :killed}
+    :sys.resume(s.server)
+    assert {:ok, _} = Server.get_seq(s.server)
+    assert {:error, :not_found} = Server.get_submission_outcome(s.server, "dead-owner")
+    assert Fake.requests(s.fake) == []
+  end
+
   test "cancel before admission persists a tombstone across coordinator crash", s do
     identity = identity(s, "late")
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity})
@@ -274,6 +297,20 @@ defmodule H.CodeMode.SubagentTargetTest do
     ref = Process.monitor(resumed)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
     assert_receive {:DOWN, ^ref, :process, ^resumed, _}
+  end
+
+  defp await(predicate) do
+    deadline = System.monotonic_time(:millisecond) + 5000
+
+    poll = fn poll ->
+      cond do
+        predicate.() -> :ok
+        System.monotonic_time(:millisecond) >= deadline -> flunk("condition did not become true")
+        true -> poll.(poll)
+      end
+    end
+
+    poll.(poll)
   end
 
   defp gate(fake, label) do

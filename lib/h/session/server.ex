@@ -289,6 +289,19 @@ defmodule H.Session.Server do
   end
 
   @impl true
+  def handle_call({:code_subagent_target, {:submit, _, _, _} = operation}, {pid, _}, state) do
+    # A queued cross-session call must not admit work after its local dispatch
+    # owner died. Authorization is linearized at the parent's dispatch handoff;
+    # this additional check closes the common cancelled-caller mailbox window.
+    if node(pid) == node() and Process.alive?(pid) do
+      {reply, next} = H.Session.CodeMode.SubagentTarget.handle(operation, state)
+      {:reply, reply, Idle.update_idle_timer(next)}
+    else
+      {:reply, {:error, :dispatch_owner_gone}, state}
+    end
+  end
+
+  @impl true
   def handle_call({:code_subagent_target, operation}, _from, state) do
     {reply, next} = H.Session.CodeMode.SubagentTarget.handle(operation, state)
     {:reply, reply, Idle.update_idle_timer(next)}
