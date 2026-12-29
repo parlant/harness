@@ -214,6 +214,8 @@ defmodule H.Session.Server.Recovery do
         tasks: tasks,
         docs: docs,
         signals: signals_doc,
+        code_signal_waiters: %{},
+        code_signal_order: 0,
         recent_submissions: recent_subs,
         workers: %{},
         subagent_watches: %{},

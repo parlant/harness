@@ -4,13 +4,20 @@ defmodule H.Session.Signals do
   `wait_signal` tool call lifecycle for `H.Session.Server`.
 
   Signals are idempotent by `request_id` + payload fingerprint, persisted in
-  `{:session, "signals"}`, and either immediately wake the oldest parked
-  `wait_signal` task for `topic` or remain queued unconsumed for a subsequent
-  `wait_signal` call.
+  `{:session, "signals"}`, and either immediately wake the oldest eligible
+  direct task or live Code Mode callback for `topic`, or remain queued for a
+  subsequent wait. Consumers are ordered by owning task ID, then callback
+  registration order. Live consumption is attributed to the outer task and
+  committed before replying, without an inner task or transcript entry.
+
+  Queued records retain their dedup keys until consumption; only consumed
+  history is trimmed to 512 records. Total pending queue size is not bounded
+  here (external delivery validation bounds individual payloads).
   """
 
   alias H.{Document, Storage, Submission, Task}
   alias H.Session.Server.{StagedBatch, State, Stream, Tools}
+  alias H.Session.CodeMode.Signals, as: LiveSignals
 
   @max_history_records 512
 
@@ -23,10 +30,17 @@ defmodule H.Session.Signals do
   def from_doc(%{"value" => val}) when is_map(val), do: from_doc(val)
 
   def from_doc(val) when is_map(val) do
+    unconsumed = Map.get(val, "unconsumed") || %{}
+    queued = unconsumed |> Map.values() |> List.flatten()
+    records = Map.new(queued, &{&1["request_id"], &1})
+    records = Map.merge(records, Map.get(val, "records") || %{})
+    order = Map.get(val, "order") || []
+    missing = queued |> Enum.map(& &1["request_id"]) |> Enum.reject(&(&1 in order)) |> Enum.sort()
+
     %{
-      "unconsumed" => Map.get(val, "unconsumed") || %{},
-      "records" => Map.get(val, "records") || %{},
-      "order" => Map.get(val, "order") || []
+      "unconsumed" => unconsumed,
+      "records" => records,
+      "order" => missing ++ order
     }
   end
 
@@ -92,6 +106,11 @@ defmodule H.Session.Signals do
         state = %{state | store: store}
 
         waiting_task = find_oldest_waiting_task(state, topic)
+        {live_waiter, stale_effects, state} = LiveSignals.oldest(state, topic)
+        consumer = oldest_consumer(waiting_task, live_waiter)
+        waiting_task = if match?({:direct, _}, consumer), do: waiting_task
+        live_waiter = if match?({:live, _}, consumer), do: live_waiter
+        consumer_id = if consumer, do: elem(consumer, 1)
 
         record = %{
           "id" => to_string(sig_id),
@@ -100,14 +119,14 @@ defmodule H.Session.Signals do
           "topic" => topic,
           "payload" => payload,
           "delivered_at" => now,
-          "status" => if(waiting_task, do: "delivered", else: "queued"),
-          "consumed_by_task_id" => if(waiting_task, do: to_string(waiting_task.id), else: nil)
+          "status" => if(consumer, do: "delivered", else: "queued"),
+          "consumed_by_task_id" => if(consumer, do: to_string(consumer_id), else: nil)
         }
 
         recorded_doc = put_record(signals_doc, req_id, record)
 
         next_signals_doc =
-          if waiting_task do
+          if consumer do
             recorded_doc
           else
             enqueue_unconsumed(recorded_doc, topic, record)
@@ -131,7 +150,7 @@ defmodule H.Session.Signals do
                 task: done_task,
                 entry: entry,
                 live: live,
-                effects: [{:cancel_wake_timer, waiting_task.id}]
+                effects: stale_effects ++ [{:cancel_wake_timer, waiting_task.id}]
               },
               state,
               now
@@ -147,9 +166,15 @@ defmodule H.Session.Signals do
 
           {:batch, staged, state}
         else
+          {effects, state} =
+            if live_waiter,
+              do: LiveSignals.stage_consumed(live_waiter, record, state),
+              else: {[], state}
+
           staged = %StagedBatch{
             raw_item: {:deliver_signal, from, params},
             writes: [signals_write],
+            effects: stale_effects ++ effects,
             reply_from: from,
             receipt: to_receipt(record, state.seq)
           }
@@ -245,6 +270,44 @@ defmodule H.Session.Signals do
       until_ms = get_in(t.wake, ["until"])
       {:arm_wake_timer, t.id, max(0, until_ms - now)}
     end)
+  end
+
+  @doc false
+  def consume_queued(state, topic, task_id) do
+    case pop_unconsumed(from_doc(state.signals), topic) do
+      :empty ->
+        :empty
+
+      {:ok, signal, doc} ->
+        signal =
+          Map.merge(signal, %{
+            "status" => "delivered",
+            "consumed_by_task_id" => to_string(task_id)
+          })
+
+        doc = put_record(doc, signal["request_id"], signal)
+        {:ok, signal, doc, {:put_doc, {:session, "signals"}, Document.wrap("signals", doc)}}
+    end
+  end
+
+  @doc false
+  def signal_output(signal) do
+    topic = signal["topic"]
+    payload = signal["payload"]
+    text = "Signal received on topic \"#{topic}\" (request_id: #{signal["request_id"]})"
+    text = if is_nil(payload), do: text <> ".", else: text <> ":\n" <> JSON.encode!(payload)
+
+    %{
+      "content" => [%{"type" => "text", "text" => text}],
+      "details" => %{
+        "signal_id" => signal["id"],
+        "request_id" => signal["request_id"],
+        "topic" => topic,
+        "payload" => payload
+      },
+      "is_error" => false,
+      "diagnostic" => nil
+    }
   end
 
   # Internal helpers
@@ -346,9 +409,6 @@ defmodule H.Session.Signals do
 
   defp build_signal_completion(cid, tool_task, signal, state, now) do
     call_id = tool_task.checkpoint["call_id"]
-    topic = signal["topic"]
-    payload = signal["payload"]
-
     {:ok, entry_id, store} = Storage.mint_id(state.store)
     state = %{state | store: store}
 
@@ -357,28 +417,13 @@ defmodule H.Session.Signals do
         do: max(0, now - tool_task.started_at),
         else: 0
 
-    text =
-      if is_nil(payload) do
-        "Signal received on topic \"#{topic}\" (request_id: #{signal["request_id"]})."
-      else
-        "Signal received on topic \"#{topic}\" (request_id: #{signal["request_id"]}):\n" <>
-          IO.iodata_to_binary(JSON.encode_to_iodata!(payload))
-      end
-
-    entry_data = %{
-      "tool_call_id" => call_id,
-      "name" => "wait_signal",
-      "content" => [%{"type" => "text", "text" => text}],
-      "details" => %{
-        "signal_id" => signal["id"],
-        "request_id" => signal["request_id"],
-        "topic" => topic,
-        "payload" => payload
-      },
-      "is_error" => false,
-      "diagnostic" => nil,
-      "duration_ms" => duration_ms
-    }
+    entry_data =
+      signal_output(signal)
+      |> Map.merge(%{
+        "tool_call_id" => call_id,
+        "name" => "wait_signal",
+        "duration_ms" => duration_ms
+      })
 
     entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
     state = State.record_entry(state, cid, entry_id)
@@ -393,6 +438,18 @@ defmodule H.Session.Signals do
     live = State.put_tool_status(state.docs[cid]["live"], call_id, "done")
     state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
     {entry, done_task, live, state}
+  end
+
+  # Preserve direct-wait ordering by task ID; callbacks of one outer task
+  # compete by their coordinator registration sequence, never map iteration.
+  defp oldest_consumer(nil, nil), do: nil
+  defp oldest_consumer(task, nil), do: {:direct, task.id}
+  defp oldest_consumer(nil, waiter), do: {:live, waiter.request.fence.task_id}
+
+  defp oldest_consumer(task, waiter) do
+    if task.id <= waiter.request.fence.task_id,
+      do: {:direct, task.id},
+      else: {:live, waiter.request.fence.task_id}
   end
 
   defp find_oldest_waiting_task(state, topic) do
@@ -435,13 +492,13 @@ defmodule H.Session.Signals do
     order = signals_doc["order"] || []
     order = if req_id in order, do: order, else: order ++ [req_id]
 
-    {records, order} =
-      if length(order) > @max_history_records do
-        {drop_ids, keep_ids} = Enum.split(order, length(order) - @max_history_records)
-        {Map.drop(records, drop_ids), keep_ids}
-      else
-        {records, order}
-      end
+    # Pending deliveries own their dedup keys until consumed. Only settled
+    # history is evictable; otherwise retrying an old queued request enqueues
+    # a duplicate. Queue admission limits are separate from history retention.
+    consumed = Enum.reject(order, &(records[&1]["status"] == "queued"))
+    drop = consumed |> Enum.take(max(0, length(consumed) - @max_history_records)) |> MapSet.new()
+    records = Map.drop(records, MapSet.to_list(drop))
+    order = Enum.reject(order, &MapSet.member?(drop, &1))
 
     signals_doc
     |> Map.put("records", records)

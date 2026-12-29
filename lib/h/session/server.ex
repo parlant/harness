@@ -42,6 +42,13 @@ defmodule H.Session.Server do
     GenServer.call(server, {:code_mode_authorize, request})
   end
 
+  @doc "Waits for a signal from a prepared, fenced Code Mode callback without creating a task."
+  @spec wait_code_signal(GenServer.server(), map()) ::
+          {:ok, map()} | {:error, String.t(), String.t()}
+  def wait_code_signal(server, request) do
+    GenServer.call(server, {:code_mode_signal_wait, request}, :infinity)
+  end
+
   @doc "Registers one runtime-only Code Mode callback child from its fenced outer worker."
   @spec delegate_code_call(GenServer.server(), map(), pid()) ::
           :ok | {:error, String.t(), String.t()}
@@ -256,6 +263,11 @@ defmodule H.Session.Server do
   end
 
   @impl true
+  def handle_call({:code_mode_signal_wait, request}, from, state) do
+    H.Session.CodeMode.Signals.register(request, from, state)
+  end
+
+  @impl true
   def handle_call({:code_mode_authorize, request}, {pid, _tag}, state) do
     {reply, state} = H.Session.CodeMode.Live.authorize(request, pid, state)
     {:reply, reply, state}
@@ -380,7 +392,14 @@ defmodule H.Session.Server do
   end
 
   @impl true
+  def handle_info({:code_signal_timeout, id}, state) do
+    {:noreply, H.Session.CodeMode.Signals.timeout(id, state)}
+  end
+
+  @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    state = H.Session.CodeMode.Signals.down(ref, state)
+
     case State.find_worker_by_monitor(state.workers, ref) do
       nil ->
         {:noreply, state}
@@ -430,6 +449,7 @@ defmodule H.Session.Server do
 
   @impl true
   def terminate(reason, state) do
+    state = H.Session.CodeMode.Signals.close(state)
     State.terminate_all_workers(state)
     State.release_all_leases(state)
 

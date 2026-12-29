@@ -13,6 +13,10 @@ defmodule H.Session.Server.Effects do
   end
 
   @spec apply_effect(term(), map()) :: map()
+  def apply_effect({:code_signal_reply, waiter, reply}, state) do
+    H.Session.CodeMode.Signals.finish(waiter, reply, state)
+  end
+
   def apply_effect({:spawn_generation, cid, tid}, state) do
     if State.draining?(state),
       do: state,
