@@ -117,6 +117,18 @@ defmodule H.CodeMode.ExecutionTest do
     envelope
   end
 
+  defp await_file(path) do
+    deadline = System.monotonic_time(:millisecond) + 10_000
+    poll = fn poll ->
+      cond do
+        File.exists?(path) -> :ok
+        System.monotonic_time(:millisecond) >= deadline -> flunk("concurrent producer did not run")
+        true -> poll.(poll)
+      end
+    end
+    poll.(poll)
+  end
+
   defp op(function, arguments), do: %{"function" => function, "arguments" => arguments}
 
   defp await_terminal(server) do
@@ -136,6 +148,31 @@ defmodule H.CodeMode.ExecutionTest do
   end
 
   if System.get_env("H_CODE_MODE_RUNNER") do
+    test "native signal wait and result-dependent write run concurrently without an inner task" do
+      admission = start_supervised!({H.CodeMode.Admission, name: nil})
+      s = stack(%{}, %{},
+        tools: [H.Tools.Code, H.Tools.WaitSignal, H.Tools.Write],
+        code_mode_runtime: [admission: admission],
+        code_source: """
+        const signal = tools.signals.wait({topic: "build", timeout_ms: 10000});
+        await tools.fs.write({path: "producer", content: "ready"});
+        const result = await signal;
+        await tools.fs.write({path: "consumed", content: result.value.request_id});
+        return result.value;
+        """)
+      assert {:ok, _} = submit(s)
+      await_file(Path.join(s.root, "producer"))
+      assert {:ok, _} = H.Session.Server.deliver_signal(s.server, %{request_id: "ready", topic: "build", payload: %{"ok" => true}})
+      assert_receive {:final_request, request}, 20_000
+      [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+      refute result.is_error
+      assert File.read!(Path.join(s.root, "consumed")) == "ready"
+      state = await_terminal(s.server)
+      assert state.code_signal_waiters == %{}
+      assert state.held_leases == %{}
+      assert Enum.count(state.tasks, fn {_, t} -> t.kind == "tool_call" end) == 1
+    end
+
     test "uncaught native tool errors fail the outer invocation without undoing prior writes" do
       admission = start_supervised!({H.CodeMode.Admission, name: nil})
 

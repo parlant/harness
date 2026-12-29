@@ -45,6 +45,16 @@ defmodule H.Session.CodeMode.Live do
     end
   end
 
+  defp call(fence, _context, "signals.wait", args) do
+    case H.Session.CodeMode.Signals.call(fence, args) do
+      {:ok, output} -> {:ok, Result.from_output("signals.wait", output)}
+      {:error, _, _} = error -> error
+    end
+  catch
+    :exit, _ ->
+      {:error, "interrupted", "Code invocation is no longer available. Submit new code."}
+  end
+
   defp call(fence, context, function, args) do
     request = %{fence: fence, function: function, args: args, phase: :prepare}
 

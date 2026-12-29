@@ -73,7 +73,7 @@ defmodule H.CodeMode.Contracts do
 
   defp result_contract("signals.wait") do
     {"{ topic?: string | null; signal_id?: string | null; request_id?: string | null; timed_out?: boolean | null }",
-     "Consumes one signal, not a broadcast. Public signal text is in content; arbitrary payload details are not projected. Timeout resolves with timed_out. A crash after consumption does not requeue it. Waiting retains the runner and cannot exceed its remaining deadline."}
+     "Consumes one signal, not a broadcast. Public signal text is in content; arbitrary payload details are not projected. Timeout rejects with signal_timeout. A crash after consumption does not requeue it. Waiting retains the runner and cannot exceed its remaining deadline."}
   end
 
   defp result_contract("agents." <> mode) when mode in ["wait", "start", "await"] do
