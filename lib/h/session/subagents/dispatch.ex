@@ -2,6 +2,7 @@ defmodule H.Session.Subagents.Dispatch do
   @moduledoc false
 
   alias H.{Catalog, Daemon, Document, ExecutionEnv, Schema, Storage, Task}
+  alias H.Session.CodeMode
   alias H.Session.Server.{State, Stream, Tools}
   alias H.Session.Subagents.{Settlement, Watches}
 
@@ -586,34 +587,56 @@ defmodule H.Session.Subagents.Dispatch do
   end
 
   defp dispatch_and_watch(tool_task, state) do
-    cid = tool_task.checkpoint["conversation_id"]
     memos = tool_task.memos
     child_sid = memos["child_session_id"]
     child_cid = memos["child_conversation_id"] || 1
     child_req_id = memos["child_request_id"]
     child_opts = child_daemon_opts(state)
 
-    with :ok <- maybe_create_child_session(cid, tool_task, child_opts, state),
-         {:ok, _receipt} <-
-           submit_child_input(
-             %{
-               session_id: child_sid,
-               conversation_id: child_cid,
-               request_id: child_req_id,
-               prompt: memos["prompt"],
-               when_busy: "follow_up",
-               when_idle: "start"
-             },
-             child_opts
-           ) do
-      Watches.watch_and_track(child_sid, child_req_id, tool_task.id, state)
-    else
+    submission = %{
+      session_id: child_sid,
+      conversation_id: child_cid,
+      request_id: child_req_id,
+      prompt: memos["prompt"],
+      when_busy: "follow_up",
+      when_idle: "start"
+    }
+
+    case ensure_child_submission(submission, tool_task, child_opts, state) do
+      :ok ->
+        Watches.watch_and_track(child_sid, child_req_id, tool_task.id, state)
+
       {:error, :daemon_draining} ->
+        state
+
+      {:error, diagnostic, _message} ->
+        send(self(), {:subagent_failed, tool_task.id, {:conflict, diagnostic}})
         state
 
       {:error, reason} ->
         send(self(), {:subagent_failed, tool_task.id, reason})
         state
+    end
+  end
+
+  defp ensure_child_submission(submission, tool_task, child_opts, state) do
+    case Daemon.get_submission(submission.session_id, submission.request_id, child_opts) do
+      {:ok, _outcome} ->
+        # Reattach without replaying submit or reauthorizing already-admitted work.
+        :ok
+
+      {:error, :not_found} ->
+        # A committed wait is not authority to initiate missing work after recovery.
+        cid = tool_task.checkpoint["conversation_id"]
+
+        with :ok <- CodeMode.resume_child_admission(tool_task, state, cid),
+             :ok <- maybe_create_child_session(cid, tool_task, child_opts, state),
+             {:ok, _receipt} <- submit_child_input(submission, child_opts) do
+          :ok
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
