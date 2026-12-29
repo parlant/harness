@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for the published H v0.10.0 website release.
+"""Offline checks for the prepared H v0.11.0 website promotion.
 
 Build both sites with make verify-prod first. Only local source and rendered
 HTML are inspected; download availability remains a separate release gate.
@@ -12,10 +12,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "websites"
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 # Native and Hex publication may complete at different times.
-HEX_VERSION = "0.10.0"
+HEX_VERSION = "0.11.0"
 SOURCE_REFERENCE_VERSION = "0.11.0"
+# Tentative: replace with the actual native verification date before merge.
+RELEASE_DATE = "2026-12-30"
 
 
 class Page(HTMLParser):
@@ -47,10 +49,15 @@ class SiteReleaseTest(unittest.TestCase):
             html = (SITES / site / "_site/releases/index.html").read_text()
             section = html.split('<div class="releases-ledger">', 1)[1].split("</main>", 1)[0]
             rendered.append(section)
+            self.assertLess(html.index('id="news-v0-11-0-live-code-mode"'), html.index('id="news-v0-10-0-web-checkpoints"'))
+            self.assertLess(html.index('id="v0-11-0"'), html.index('id="v0-10-0"'))
             self.assertLess(html.index('id="v0-10-0"'), html.index('id="v0-9-0"'))
             self.assertLess(html.index('id="v0-9-0"'), html.index('id="v0-8-0"'))
-            for version in (VERSION, "0.9.0"):
+            for version in (VERSION, "0.10.0", "0.9.0"):
                 self.assertIn(f"Release v{version}", html)
+            for anchor in ("news-v0-11-0-live-code-mode", "v0-11-0"):
+                article = html.split(f'id="{anchor}"', 1)[1].split("</article>", 1)[0]
+                self.assertIn(f'<time datetime="{RELEASE_DATE}">{RELEASE_DATE}</time>', article)
             self.assertIn("2026-12-25", html)
             self.assertIn("previously created forks are not migrated", html)
         self.assertEqual(*rendered)
@@ -63,10 +70,10 @@ class SiteReleaseTest(unittest.TestCase):
             ("hiness.app", "bundle/index.html"),
         ):
             page = Page(SITES / site / "_site" / route)
-            self.assertNotIn("H-v0.8.0-darwin-arm64", page.content, (site, route))
-            self.assertNotIn("harness-v0.8.0-", page.content, (site, route))
-            self.assertNotIn("/releases/v0.8.0/downloads/", page.content, (site, route))
-            self.assertIn(f"/releases/v{VERSION}/downloads/h_setup.ez", " ".join(page.links) + page.content)
+            examples = " ".join(page.links) + page.content
+            self.assertEqual(set(re.findall(r"(?:H-v|harness-v)(\d+\.\d+\.\d+)", examples)), {VERSION}, (site, route))
+            self.assertEqual(set(re.findall(r"/releases/v(\d+\.\d+\.\d+)/downloads/", examples)), {VERSION}, (site, route))
+            self.assertIn(f"/releases/v{VERSION}/downloads/h_setup.ez", examples)
         home = Page(SITES / "hiness.app/_site/index.html")
         self.assertIn(
             f"https://gitlab.com/parlant-co/harness/-/releases/v{VERSION}/downloads/H-v{VERSION}-darwin-arm64.dmg",
@@ -77,8 +84,8 @@ class SiteReleaseTest(unittest.TestCase):
         self.assertIn(f"/releases/v{VERSION}/downloads/SHA256SUMS.sig", bundle.content)
 
     def test_hex_examples_match_published_release(self):
-        # Public quickstarts follow verified Hex publication. The reference
-        # bundled into the next Hex tarball documents that candidate instead.
+        # Public quickstarts and the already-packaged reference now agree.
+        # Hex publication and native artifact verification remain separate gates.
         for source, version in (
             (ROOT / "README.md", HEX_VERSION),
             (ROOT / "docs/hexdocs.md", SOURCE_REFERENCE_VERSION),
@@ -95,7 +102,40 @@ class SiteReleaseTest(unittest.TestCase):
             page = Page(SITES / site / "_site/releases/index.html")
             self.assertIn(f"https://hiness.hexdocs.pm/{HEX_VERSION}/overview.html", page.links)
             self.assertIn(f"https://hex.pm/packages/hiness/{HEX_VERSION}", page.links)
+            self.assertIn("https://hex.pm/packages/hiness/0.10.0", page.links)
+            self.assertIn("https://hiness.hexdocs.pm/0.10.0/overview.html", page.links)
             self.assertIn("https://hex.pm/packages/hiness/0.9.0", page.links)
+
+    def test_ledger_source_order_dates_and_history(self):
+        ledger = (SITES / "shared/data/releases.yml").read_text()
+        news, entries = ledger.split("news:\n", 1)[1].split("entries:\n", 1)
+        self.assertTrue(news.startswith("  - id: v0-11-0-live-code-mode\n"))
+        self.assertTrue(entries.startswith(f'  - version: "{VERSION}"\n'))
+        for block in (news.split("  - id: ")[1], entries.split("  - version: ")[1]):
+            self.assertIn(f'date: "{RELEASE_DATE}"', block)
+        current, previous = entries.split('  - version: "0.10.0"', 1)
+        self.assertIn('status: "Current release"', current)
+        self.assertIn('status: "Previous release"', previous.split('  - version: "0.9.0"')[0])
+        self.assertIn("Promise.all", current)
+        self.assertIn("protocol v2", current)
+        self.assertIn("never restarts it automatically", current)
+        for version in ("0.10.0", "0.9.0", "0.8.0"):
+            self.assertIn(f'H-v{version}-darwin-arm64.dmg', previous)
+            self.assertIn(f'harness-v{version}-linux-arm64.tar.gz', previous)
+            self.assertIn(f'harness-v{version}-linux-x86_64.tar.gz', previous)
+            for site in ("hiness.dev", "hiness.app"):
+                links = Page(SITES / site / "_site/releases/index.html").links
+                self.assertIn(f'https://gitlab.com/parlant-co/harness/-/releases/v{version}', links)
+                self.assertIn(f'https://github.com/parlant/harness/releases/tag/v{version}', links)
+
+    def test_promoted_manual_has_no_candidate_labels(self):
+        for route in ("features", "docs/setup", "docs/security", "docs/sessions", "docs/terminal", "docs/web", "docs/guides/file-review"):
+            page = Page(SITES / "hiness.dev/_site" / route / "index.html")
+            self.assertNotRegex(page.content, r"(?i)source candidate|native publication.{0,4}pending")
+            self.assertFalse(any("try-code-mode-from-the-source-candidate" in link for link in page.links), route)
+        setup = Page(SITES / "hiness.dev/_site/docs/setup/index.html")
+        self.assertIn(f"Native {VERSION} bundles include", setup.content)
+        self.assertIn("For a source or Hex installation", setup.content)
 
     def test_no_versioned_artifacts_under_latest(self):
         pattern = re.compile(r'https://[^\s"<>]+(?:latest/downloads?|permalink/latest/downloads)/[^\s"<>]*v\d+\.\d+\.\d+')

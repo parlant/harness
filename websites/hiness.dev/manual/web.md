@@ -20,7 +20,7 @@ To preview the interface before installing H, open the [illustrated browser walk
 
 ## Triage individual branches
 
-**0.11.0 source candidate; native publication pending.** **Inbox** lists unarchived sessions; **Archived** lists archived sessions. Idle unloading leaves a session in Inbox. **Attention** includes sessions with an unread branch even while another branch runs or retries, and counts sessions once.
+**Inbox** lists unarchived sessions; **Archived** lists archived sessions. Idle unloading leaves a session in Inbox. **Attention** includes sessions with an unread branch even while another branch runs or retries, and counts sessions once.
 
 Multi-branch sessions show each branch beneath the session, including the original. Open a branch row directly, use the pencil to name it, or open **Branch actions** to mark it **Done**, mark it for **Attention**, archive it, or restore it. Stop active work on a branch before archiving it. Session-level **Done** clears all its branch flags; **Next** prefers an actionable error branch. Retry backoff alone requires no operator action.
 
@@ -28,7 +28,7 @@ Opening the session row resumes its unarchived branch with the newest committed 
 
 ## Choose Code Mode for a new session
 
-**0.11.0 source candidate; native publication pending.** Select **Code Mode** in the **New session** harness picker to opt into live async JavaScript tool calls. Existing sessions retain their harness. `discover` describes authorized tools without WASM; `code` can await host results and use them in later calls. [Configure the optional runner](/docs/setup/#try-code-mode-from-the-source-candidate) and [review authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority) before starting work.
+Select **Code Mode** in the **New session** harness picker to opt into live async JavaScript tool calls. Existing sessions retain their harness. `discover` describes authorized tools without WASM; `code` can await host results and use them in later calls. [Set up Code Mode](/docs/setup/#try-code-mode) and [review authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority) before starting work.
 
 ## Follow a live turn
 
@@ -40,6 +40,6 @@ Choose **Attach files** in the composer or drop files onto it. Select PNG, JPEG,
 
 ## Review files and pin comments to diffs
 
-Choose **Review files** from a workspace menu or the conversation's **Session actions** to open the file browser and diff viewer. Inspect the current working tree or select a local Git commit to pin a comment to an exact file path, revision, and line range. In the **0.11.0 source candidate; native publication pending**, the review URL retains the resolved commit selection across reloads. Follow [review a change in the browser](/docs/guides/file-review/) to comment on a deleted line, edit a working-tree file with a revision check, or save a review note before starting a model turn. For contributor details on the Phoenix app, read the [web client README](https://github.com/parlant/harness/blob/main/clients/web/README.md).
+Choose **Review files** from a workspace menu or the conversation's **Session actions** to open the file browser and diff viewer. Inspect the current working tree or select a local Git commit to pin a comment to an exact file path, revision, and line range. The review URL retains the resolved commit selection across reloads. Follow [review a change in the browser](/docs/guides/file-review/) to comment on a deleted line, edit a working-tree file with a revision check, or save a review note before starting a model turn. For contributor details on the Phoenix app, read the [web client README](https://github.com/parlant/harness/blob/main/clients/web/README.md).
 
 To build an external client process against the HTTP and SSE API, follow [build a client](/docs/guides/build-a-client/).

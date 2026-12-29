@@ -28,7 +28,7 @@ Run `/cwd` in `hi` to check the session's bound workspace path. If a checkout ha
 
 ## Keep the inbox useful
 
-Run `hi inbox` or open the web inbox to see workspace summaries without waking dormant sessions. The following branch controls describe the **0.11.0 source candidate; native publication is pending**. Published downloads remain on 0.10.0.
+Run `hi inbox` or open the web inbox to see workspace summaries without waking dormant sessions.
 
 Each branch has its own title, archive flag, status, and read flag in the catalog. A session can need attention for one branch while another runs or retries. `retrying` means active provider backoff with a scheduled next attempt; inspect `error` for a stopped run and `sleeping` for parked work. Marking a branch read clears its attention flag while preserving its failure reason and history.
 

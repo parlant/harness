@@ -37,8 +37,6 @@ Run `hi` in fullscreen terminal mode, in regular scrollback mode, or as a one-sh
 
 ## Branch and resume conversations
 
-The branch-triage controls below are part of the **0.11.0 source candidate; native publication is pending**. Published download links remain on 0.10.0.
-
 Fork a conversation at an earlier entry to test a second approach while keeping your first path intact. The new branch shares the committed prefix up to the split point and records its own subsequent turns. Both branches operate on the same working directory on disk; prepare a separate Git worktree when two branches need isolated files.
 
 Name, mark read, or archive individual branches from Inbox. An unread failure stays visible while another branch runs or retries. Opening a session selects the unarchived branch with the newest committed entry or fork; explicit branch links keep their target.
@@ -47,11 +45,11 @@ Name, mark read, or archive individual branches from Inbox. An unread failure st
 
 ## Opt into live async Code Mode
 
-For the **0.11.0 source candidate; native publication pending**, choose **Code Mode** when creating a session, or run `hi --harness code_mode`. The default coding profile stays unchanged. `discover` describes authorized tools without starting the optional WASM runner; `code` runs JavaScript that can await live tool results, branch, and loop with derived arguments.
+Choose **Code Mode** when creating a session, or run `hi --harness code_mode`. The default coding profile stays unchanged. `discover` describes authorized tools without starting the optional WASM runner; `code` runs JavaScript that can await live tool results, branch, and loop with derived arguments.
 
 Interrupted JavaScript never restarts automatically. Earlier effects can remain after a failure, so inspect external state before retrying unsafe work.
 
-[Set up the optional runner](/docs/setup/#try-code-mode-from-the-source-candidate) and [review its authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority).
+[Set up Code Mode](/docs/setup/#try-code-mode) and [review its authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority).
 
 ## Local or remote execution environments
 
@@ -61,7 +59,7 @@ Run file reads, edits, and shell commands in your local project directory or del
 
 ## Review files and give feedback in context
 
-Open **Review files** in `hiweb` to inspect the working tree or compare a local Git commit against its parent. Select lines from a current or deleted block, pin a comment directly to that revision and file path, or edit a working file with a revision check that prevents overwriting newer changes. The 0.11.0 source candidate keeps resolved Git selections in the review URL across reloads; native publication is pending. You can also attach a PNG, JPEG, WebP, or UTF-8 text file directly in the composer.
+Open **Review files** in `hiweb` to inspect the working tree or compare a local Git commit against its parent. Select lines from a current or deleted block, pin a comment directly to that revision and file path, or edit a working file with a revision check that prevents overwriting newer changes. The review URL keeps resolved Git selections across reloads. You can also attach a PNG, JPEG, WebP, or UTF-8 text file directly in the composer.
 
 [Review and comment on a change](/docs/guides/file-review/) or [attach a screenshot or text file](/docs/web/#send-a-screenshot-or-text-attachment).
 

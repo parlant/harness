@@ -29,9 +29,9 @@ Use `/tools` to expand or collapse tool output blocks. Run `/earlier` to load ol
 
 ## Triage branches and choose Code Mode
 
-**0.11.0 source candidate; native publication pending.** In `hi inbox` or `/inbox`, press `b` to cycle the selected session's branches and `Enter` to open the selected branch. Uppercase `N` names it, `R` marks it read, `M` toggles its attention flag, and `Z` archives or restores it. Stop active branch work before archiving. `Space` acts on attention for the whole session. Read the [branch triage guide](/docs/sessions/#keep-the-inbox-useful) for default resume behavior.
+In `hi inbox` or `/inbox`, press `b` to cycle the selected session's branches and `Enter` to open the selected branch. Uppercase `N` names it, `R` marks it read, `M` toggles its attention flag, and `Z` archives or restores it. Stop active branch work before archiving. `Space` acts on attention for the whole session. Read the [branch triage guide](/docs/sessions/#keep-the-inbox-useful) for default resume behavior.
 
-Start a new opt-in session with `hi --harness code_mode`, or choose **Code Mode** through `/harness` to create one. `discover` looks up authorized tools; `code` runs JavaScript that awaits live host tool results. The default coding profile remains unchanged. [Build and configure the optional runner](/docs/setup/#try-code-mode-from-the-source-candidate) and [check interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority) before using it.
+Start a new opt-in session with `hi --harness code_mode`, or choose **Code Mode** through `/harness` to create one. `discover` looks up authorized tools; `code` runs JavaScript that awaits live host tool results. The default coding profile remains unchanged. [Set up Code Mode](/docs/setup/#try-code-mode) and [check interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority) before using it.
 
 ## Supply a path, file contents or shell output
 

@@ -1,6 +1,8 @@
 # Native publication and Hex publication are independent.
-# Native 0.10.0 was published December 25; hiness 0.10.0 on Hex followed December 26.
-current_version: "0.10.0"
+# Prepared promotion only: withhold merge/deploy until parent verifies native artifacts.
+# 2026-12-30 is tentative; replace news/entry dates with the actual native verification date.
+# Hex 0.11.0 publication: 2026-12-29T23:04:42Z, has_docs true (owner-supplied evidence).
+current_version: "0.11.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -12,6 +14,18 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-11-0-live-code-mode
+    date: "2026-12-30"
+    tag: "Release v0.11.0"
+    title: "H v0.11.0 adds live Code Mode and branch-aware workspaces"
+    summary: "Choose Code Mode to await authorized tool results in bounded JavaScript, branch, loop, and run independent calls together. Name and triage branches in hi and hiweb, keep file-review selections across reloads, and return to the same page after sign-in. Native bundles include the WASM runner; source and Hex installs configure it separately."
+    links:
+      - label: Download H v0.11.0
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.11.0"
+      - label: View hiness 0.11.0 on Hex
+        url: "https://hex.pm/packages/hiness/0.11.0"
+      - label: Read the 0.11.0 API on HexDocs
+        url: "https://hiness.hexdocs.pm/0.11.0/overview.html"
   - id: v0-10-0-web-checkpoints
     date: "2026-12-25"
     tag: "Release v0.10.0"
@@ -141,10 +155,45 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.11.0"
+    tag: "v0.11.0"
+    date: "2026-12-30"
+    status: "Current release"
+    title: "Live Code Mode and branch-aware workspaces"
+    summary: "H v0.11.0 adds opt-in live async JavaScript tool calls, branch names and attention controls across clients, and reloadable file-review URLs. It preserves editor positions and large-file cursors, returns you to the current page after sign-in, and improves transient managed Codex retry backoff."
+    artifacts:
+      - name: "H-v0.11.0-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.11.0-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.11.0-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.11.0-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.11.0-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.11.0.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Choose Code Mode for a new session to await authorized tool results, branch, loop, and combine independent calls with Promise.all. Progressive discovery describes authorized namespaces, argument schemas, and result contracts without running tools. Existing coding sessions retain their harness."
+      - "Use the bundled hi-code-mode QuickJS/WASM runner, or configure the optional runner for source and Hex installations. The live bridge uses protocol v2; use the runner built with this release. Each invocation allows 32 outstanding callbacks, 256 calls total, and a 120-second native deadline."
+      - "Coordinate bounded signal waits and subagents with explicit ownership: agents.wait owns its submitted request, agents.start hands admitted work off, and agents.await observes an exact existing request. Use direct tools for longer parked waits."
+      - "Review external state before retrying interrupted JavaScript. H never restarts it automatically, completed effects remain, and unfinished owned child requests are cancelled during cleanup and recovery. Host tools retain their delegated permissions; approval-required calls use the direct tool's approval UI."
+      - "Name, mark read, flag for attention, archive, and restore individual branches in hi and hiweb. Inbox keeps an unread branch visible while another runs or retries. Rename sessions inline and collapse subagent activity using shared action menus."
+      - "Keep file-review selections in reloadable URLs pinned to resolved commits. Restore editor positions and paged-file byte cursors, return to the current page after owner sign-in, and read session-first browser titles."
+      - "Retain bounded diagnostics for transient managed Codex failures and persist provider retry backoff. Retrying stays active work with a scheduled next attempt. Update Mint to 1.12.2 for CVE-2026-155482."
+      - "Retest extensions that call undocumented helpers changed by OTP-boundary hardening and module refactoring. The public command protocol remains version 1. Back up the data directory and finish active work before upgrading; avoid downgrading with active Code Mode invocations or pending child cleanup."
+
   - version: "0.10.0"
     tag: "v0.10.0"
     date: "2026-12-25"
-    status: "Current release"
+    status: "Previous release"
     title: "Web compaction checkpoints, stable activity, and attach-only development"
     summary: "H v0.10.0 makes compaction summaries visible in hiweb, stabilizes streaming tool activity and pane scrolling, abbreviates sidebar token counts, and preserves image MIME types during history replay. The attach-only development task builds and watches web assets against an existing daemon. Boundary handling now shares H.Schema casting and JSON projection."
     artifacts:
@@ -178,7 +227,7 @@ entries:
   - version: "0.9.0"
     tag: "v0.9.0"
     date: "2026-12-25"
-    status: "Previous release"
+    status: "Earlier release"
     title: "Gemini tool-call signatures and compacted session forks"
     summary: "H v0.9.0 restores matching saved Gemini tool-call thought signatures during replay and remaps compaction boundaries when forking into a new session. It also reorganizes source modules and documents coding style rules."
     artifacts:

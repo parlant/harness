@@ -12,7 +12,7 @@ Open **Review files** in `hiweb` to pin a review comment to an exact file path, 
 
 ## Keep a pinned review across reloads
 
-**0.11.0 source candidate; native publication pending.** The review URL keeps your selected file, source, Files/Changes/History tab, and open folder pages. History selections use the resolved commit hash, so reloading keeps the same snapshot even after HEAD moves. An unavailable commit shows an error; H leaves the working copy untouched and does not fetch missing history.
+The review URL keeps your selected file, source, Files/Changes/History tab, and open folder pages. History selections use the resolved commit hash, so reloading keeps the same snapshot even after HEAD moves. An unavailable commit shows an error; H leaves the working copy untouched and does not fetch missing history.
 
 The current browser tab also remembers display modes, wrapping, and recent viewport positions through best-effort sessionStorage. Clearing browser storage loses those preferences. Save file edits and comments before leaving: file contents, unsaved edits, and comment drafts are excluded from that browser storage, and reconnecting never replays writes. Read the [file review implementation reference](https://github.com/parlant/harness/blob/main/clients/web/README.md#review-working-files-and-commits) for the exact limits.
 

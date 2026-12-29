@@ -30,7 +30,7 @@ The web file browser and bounded file API enforce workspace path checks, while h
 
 ## Run Code Mode with delegated tool authority
 
-**0.11.0 source candidate; native publication pending.** Opt into the `code_mode` harness for live async JavaScript tool calls. The guest has no ambient filesystem, network, package imports, or provider credentials. Current host grants govern each delegated call; authorized host tools still run with their existing permissions. Discovery describes available tools and grants no extra authority.
+Opt into the `code_mode` harness for live async JavaScript tool calls. The guest has no ambient filesystem, network, package imports, or provider credentials. Current host grants govern each delegated call; authorized host tools still run with their existing permissions. Discovery describes available tools and grants no extra authority.
 
 Approval-required inner calls return `approval_required` before an effect; use the direct tool's approval UI. Contended mutations return `workspace_busy`; an inner call does not park a workspace waiter. The invocation has a 120-second runtime deadline, so use direct `wait_signal` and `subagent` controls for longer parked waits.
 
