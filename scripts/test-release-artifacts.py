@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import plistlib
 import stat
+import struct
 import tarfile
 import tempfile
 import unittest
@@ -105,6 +106,33 @@ class ReleaseArtifactTest(unittest.TestCase):
             self.write_app(**kwargs)
         else:
             self.write_bundle("darwin-arm64", **kwargs)
+
+    def test_accepts_only_bounded_appledouble_notice_metadata(self):
+        # ditto's Finder/xattr entry and empty resource fork; never notice text.
+        metadata = struct.pack(">II16sH", 0x00051607, 0x00020000, b"Mac OS X        ", 2)
+        metadata += struct.pack(">III", 9, 50, 4) + struct.pack(">III", 2, 54, 0) + b"ATTR"
+        name = f"{APP_BUNDLE}/{NOTICE}._manifest.json"
+        self.write_app(extra=[(name, metadata)])
+        GATE.check(self.root, VERSION, COMMIT)
+        for invalid in (b"arbitrary hidden payload", metadata[:-1], metadata[:24] + b"\x00\x03" + metadata[26:]):
+            with self.subTest(invalid=invalid[:16]):
+                self.write_app(extra=[(name, invalid)])
+                with self.assertRaisesRegex(ValueError, "AppleDouble"):
+                    GATE.check(self.root, VERSION, COMMIT)
+
+    def test_rejects_orphan_appledouble_metadata(self):
+        metadata = struct.pack(">II16sH", 0x00051607, 0x00020000, b"Mac OS X        ", 1)
+        metadata += struct.pack(">III", 9, 38, 4) + b"ATTR"
+        self.write_app(extra=[(f"{APP_BUNDLE}/{NOTICE}._missing.txt", metadata)])
+        with self.assertRaisesRegex(ValueError, "no container sibling"):
+            GATE.check(self.root, VERSION, COMMIT)
+
+    def test_rejects_resource_fork_payload(self):
+        metadata = struct.pack(">II16sH", 0x00051607, 0x00020000, b"Mac OS X        ", 2)
+        metadata += struct.pack(">III", 9, 50, 4) + struct.pack(">III", 2, 54, 1) + b"ATTRx"
+        self.write_app(extra=[(f"{APP_BUNDLE}/{NOTICE}._manifest.json", metadata)])
+        with self.assertRaisesRegex(ValueError, "AppleDouble"):
+            GATE.check(self.root, VERSION, COMMIT)
 
     def test_complete_release(self):
         output = io.StringIO()

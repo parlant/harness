@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import plistlib
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -42,6 +43,27 @@ def check_manifest(raw: bytes, name: str, version: str, target: str, commit: str
             raise ValueError(f"{name}: {field}={manifest.get(field)!r}, expected {expected!r}")
 
 
+def appledouble(data: bytes) -> bool:
+    """Recognize bounded metadata-only sidecars emitted by macOS ditto ZIPs."""
+    if len(data) < 26 or len(data) > 65536:
+        return False
+    magic, version, _home, count = struct.unpack(">II16sH", data[:26])
+    if (magic, version) != (0x00051607, 0x00020000) or count not in (1, 2):
+        return False
+    end = 26 + 12 * count
+    if len(data) < end:
+        return False
+    entries = [struct.unpack(">III", data[26 + 12*i:38 + 12*i]) for i in range(count)]
+    if len({entry[0] for entry in entries}) != count:
+        return False
+    for kind, offset, size in entries:
+        if kind not in (2, 9) or offset < end or offset + size > len(data):
+            return False
+        if kind == 2 and size != 0:  # Resource-fork payloads are not notice metadata.
+            return False
+    return any(kind == 9 for kind, _offset, _size in entries)
+
+
 def check_container(path: Path, version: str, target: str, commit: str, *, app=False) -> None:
     bundle = "H.app/Contents/Resources/harness" if app else "harness"
     notices = f"{bundle}/share/code-mode/notices"
@@ -55,6 +77,7 @@ def check_container(path: Path, version: str, target: str, commit: str, *, app=F
                   for name in tuple(ancestors) for i in range(1, len(name.split("/")))}
     metadata = {}
     seen = set()
+    sidecar_siblings = set()
     notice_bytes = notice_members = 0
     with tempfile.TemporaryDirectory(prefix="h-release-notices-") as scratch:
         stage = Path(scratch)
@@ -76,6 +99,16 @@ def check_container(path: Path, version: str, target: str, commit: str, *, app=F
                         raise ValueError(f"{path.name}: Non-directory notice/metadata ancestor: {name}")
                     continue
                 is_notice = name.startswith(notices + "/")
+                # ditto stores Finder/xattr metadata as AppleDouble entries next
+                # to regular notice files. macOS restores these as metadata, not
+                # notice payloads; Linux must not stage them as extra text files.
+                if app and is_notice and name.rsplit("/", 1)[-1].startswith("._"):
+                    sibling = name.rsplit("/", 1)[0] + "/" + name.rsplit("/", 1)[-1][2:]
+                    if (directory or not regular or member.file_size > 65536 or
+                            not appledouble(archive.read(member))):
+                        raise ValueError(f"{path.name}: Invalid AppleDouble notice metadata: {name}")
+                    sidecar_siblings.add(sibling)
+                    continue
                 if name not in required and not is_notice:
                     continue
                 if is_notice:
@@ -105,6 +138,8 @@ def check_container(path: Path, version: str, target: str, commit: str, *, app=F
                         output.write(data)
                 else:
                     metadata[name] = data
+        if not sidecar_siblings <= seen:
+            raise ValueError(f"{path.name}: AppleDouble metadata has no container sibling")
         missing = required - metadata.keys()
         if missing:
             raise ValueError(f"{path.name}: Missing container metadata: {sorted(missing)}")
