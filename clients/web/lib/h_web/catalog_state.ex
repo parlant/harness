@@ -173,7 +173,7 @@ defmodule HWeb.CatalogState do
       resume_conversation_id: normalize_id_string(get_atom_or_str(raw, :resume_conversation_id)),
       branches: normalize_branches(get_atom_or_str(raw, :branches), archived),
       parent: normalize_parent(get_atom_or_str(raw, :parent)),
-      role: normalize_role(get_atom_or_str(raw, :role)),
+      role: normalize_non_empty_string(get_atom_or_str(raw, :role)),
       created_at: get_atom_or_str(raw, :created_at),
       updated_at: get_atom_or_str(raw, :updated_at),
       active: get_atom_or_str(raw, :active) == true,
@@ -238,6 +238,7 @@ defmodule HWeb.CatalogState do
   end
 
   @doc "Returns a branch row, including a root-only fallback before its first edit."
+  @spec branch(map(), String.t() | integer()) :: map() | nil
   def branch(session, cid) when is_map(session) do
     id = to_string(cid)
 
@@ -291,14 +292,6 @@ defmodule HWeb.CatalogState do
   @doc "Returns true if a session or branch is running, sleeping, or retrying."
   @spec processing?(session() | branch()) :: boolean()
   def processing?(row), do: not is_nil(processing_status(row))
-
-  defp processing_status(%{attention: att}) when att in @processing_attentions, do: att
-
-  defp processing_status(%{branches: branches}) do
-    Enum.find_value(branches, fn branch -> processing_status(branch) end)
-  end
-
-  defp processing_status(_), do: nil
 
   @doc "Returns true if the session is unarchived, whether loaded or not."
   @spec active_inbox?(session()) :: boolean()
@@ -507,6 +500,18 @@ defmodule HWeb.CatalogState do
 
   def status_detail(_), do: nil
 
+  @doc "Resolves the root ancestor session ID for `session` within `by_id` (nil on cycle or missing ancestor)."
+  @spec ancestor_root_id(session(), %{optional(String.t()) => session()}) :: String.t() | nil
+  def ancestor_root_id(session, by_id), do: ancestor_root_id(session, by_id, MapSet.new())
+
+  defp processing_status(%{attention: att}) when att in @processing_attentions, do: att
+
+  defp processing_status(%{branches: branches}) do
+    Enum.find_value(branches, fn branch -> processing_status(branch) end)
+  end
+
+  defp processing_status(_), do: nil
+
   defp filter_with_subsessions(sessions, "attention", q) do
     by_id = Map.new(sessions, &{&1.session_id, &1})
 
@@ -586,10 +591,6 @@ defmodule HWeb.CatalogState do
       String.contains?(String.downcase(s.activity_label || ""), q) or
       String.contains?(String.downcase(s.role || ""), q)
   end
-
-  @doc "Resolves the root ancestor session ID for `session` within `by_id` (nil on cycle or missing ancestor)."
-  @spec ancestor_root_id(session(), %{optional(String.t()) => session()}) :: String.t() | nil
-  def ancestor_root_id(session, by_id), do: ancestor_root_id(session, by_id, MapSet.new())
 
   defp ancestor_root_id(%{parent: nil, session_id: sid}, _by_id, _seen), do: sid
 
@@ -706,13 +707,6 @@ defmodule HWeb.CatalogState do
   end
 
   defp normalize_branches(_, _), do: []
-
-  defp normalize_role(role) when is_binary(role) do
-    trimmed = String.trim(role)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp normalize_role(_), do: nil
 
   defp normalize_non_empty_string(val) when is_binary(val) do
     trimmed = String.trim(val)

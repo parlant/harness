@@ -5,8 +5,9 @@ defmodule H.Session.Server.Tools do
   for `H.Session.Server`.
   """
 
-  alias H.{Document, ExecutionEnv, Storage, Task, Tool}
+  alias H.{Document, ExecutionEnv, Schema, Storage, Task, Tool}
   alias H.Session.{LiveOutput, Signals, Subagents}
+  alias H.Session.Server.Tools.Approval
 
   alias H.Session.Server.{
     ConversationEvents,
@@ -27,6 +28,7 @@ defmodule H.Session.Server.Tools do
   `Task.Supervisor` workers. While parked `"subagent"` calls remain `"waiting"`,
   any subsequent non-subagent tool calls in the same assistant turn can still advance.
   """
+  @spec next_tool_spawn_effects(pos_integer(), [pos_integer()], map()) :: [term()]
   def next_tool_spawn_effects(cid, child_ids, state) when is_list(child_ids) do
     children =
       child_ids
@@ -52,6 +54,8 @@ defmodule H.Session.Server.Tools do
     end
   end
 
+  @doc "Validates, acquires leases/approvals if needed, and starts or parks a pending tool task."
+  @spec spawn_worker(pos_integer(), pos_integer(), map(), ([term()], map() -> map())) :: map()
   def spawn_worker(cid, tool_task_id, state, apply_effects_fn) do
     case Map.get(state.tasks, tool_task_id) do
       %{status: "pending"} = tool_task ->
@@ -66,6 +70,501 @@ defmodule H.Session.Server.Tools do
     end
   end
 
+  @doc false
+  def run_tool_worker(%H.Credentials.Redacted{value: spec}),
+    do: run_tool_worker(spec)
+
+  def run_tool_worker(%{
+        server_pid: server_pid,
+        inc: inc,
+        tool_task_id: tool_task_id,
+        attempt_id: attempt_id,
+        abort_ref: abort_ref,
+        tool_mod: tool_mod,
+        validated_args: validated_args,
+        tool_ctx: tool_ctx
+      }) do
+    Process.flag(:sensitive, true)
+    if abort_ref, do: Process.flag(:trap_exit, true)
+    t0 = System.monotonic_time(:millisecond)
+    res = tool_mod.execute(validated_args, tool_ctx)
+    dur = max(0, System.monotonic_time(:millisecond) - t0)
+    send(server_pid, {:worker_done, inc, tool_task_id, attempt_id, {:tool_result, dur, res}})
+  end
+
+  @doc "Stages completion of a tool worker result."
+  def stage_done(tid, attempt_id, {:tool_result, duration_ms, tool_res}, state) do
+    {worker, workers} = Map.pop(state.workers, attempt_id)
+    if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
+    state = %{state | workers: workers}
+
+    case Map.get(state.tasks, tid) do
+      nil ->
+        {:skip, state}
+
+      %{status: "terminal"} ->
+        {:skip, state}
+
+      tool_task ->
+        now = System.system_time(:millisecond)
+        cid = tool_task.checkpoint["conversation_id"]
+        call_id = tool_task.checkpoint["call_id"]
+        name = tool_task.checkpoint["name"]
+
+        eph = Map.get(state.ephemeral, cid)
+        live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
+        state = Stream.clear_ephemeral_for_conv(state, cid)
+
+        {_result, out_map} = tool_res
+
+        {:ok, entry_id, store} = Storage.mint_id(state.store)
+        state = %{state | store: store}
+
+        is_error = Map.get(out_map, :is_error, false) == true
+
+        details =
+          out_map |> Map.get(:details, %{}) |> Schema.to_json_map() |> put_result_cwd(tool_task)
+
+        entry_data = %{
+          "tool_call_id" => call_id,
+          "name" => name,
+          "content" => Schema.to_json_map(Map.get(out_map, :content, [])),
+          "details" => details,
+          "is_error" => is_error,
+          "diagnostic" => Map.get(out_map, :diagnostic),
+          "duration_ms" => duration_ms
+        }
+
+        entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+        state = State.record_entry(state, cid, entry_id)
+
+        done_task =
+          Task.complete(
+            tool_task,
+            %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
+            now
+          )
+
+        live = State.put_tool_status(live, call_id, "done")
+        state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
+
+        stage_after_tool_settled(
+          %{
+            cid: cid,
+            task: done_task,
+            entry: entry,
+            live: live,
+            effects: [{:release_lease, cid}]
+          },
+          state,
+          now
+        )
+    end
+  end
+
+  @doc "Advances the owning generation's tool round after a tool task reaches terminal state."
+  def stage_after_tool_settled(
+        %{cid: cid, task: done_tool_task, entry: entry, live: live, effects: base_effects},
+        state,
+        now
+      ) do
+    {:task, gen_task_id} = done_tool_task.owner
+    gen_task = Map.fetch!(state.tasks, gen_task_id)
+    child_ids = gen_task.checkpoint["tool_task_ids"] || []
+
+    children =
+      child_ids
+      |> Enum.map(&Map.get(state.tasks, &1))
+      |> Enum.reject(&is_nil/1)
+
+    next_spawn_effects = next_tool_spawn_effects(cid, child_ids, state)
+    all_terminal? = Enum.all?(children, &(&1.status == "terminal"))
+
+    cond do
+      next_spawn_effects != [] ->
+        writes = [
+          {:append_entry, entry},
+          {:put_task, done_tool_task},
+          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+        ]
+
+        staged = %StagedBatch{
+          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
+          writes: writes,
+          conv_events: %{
+            cid => %ConversationEvents{
+              entries: [entry],
+              doc_ops: %{"live" => [["replace", live]]}
+            }
+          },
+          effects: base_effects ++ next_spawn_effects
+        }
+
+        {:batch, staged, state}
+
+      not all_terminal? ->
+        writes = [
+          {:append_entry, entry},
+          {:put_task, done_tool_task},
+          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+        ]
+
+        staged = %StagedBatch{
+          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
+          writes: writes,
+          conv_events: %{
+            cid => %ConversationEvents{
+              entries: [entry],
+              doc_ops: %{"live" => [["replace", live]]}
+            }
+          },
+          effects: base_effects
+        }
+
+        {:batch, staged, state}
+
+      true ->
+        {round_writes, state, round_effects} =
+          finish_tool_round_stage(gen_task, state, now, entry: entry)
+
+        next_live = state.docs[cid]["live"]
+
+        appended =
+          [entry] ++
+            Enum.flat_map(round_writes, fn
+              {:append_entry, e} -> [e]
+              _ -> []
+            end)
+
+        inbox_ops =
+          Enum.flat_map(round_writes, fn
+            {:put_doc, {:conversation, ^cid, "inbox"}, _} ->
+              [["replace", state.docs[cid]["inbox"]]]
+
+            _ ->
+              []
+          end)
+
+        doc_ops =
+          if inbox_ops == [] do
+            %{"live" => [["replace", next_live]]}
+          else
+            %{"live" => [["replace", next_live]], "inbox" => inbox_ops}
+          end
+
+        writes = [{:append_entry, entry}, {:put_task, done_tool_task}] ++ round_writes
+
+        staged = %StagedBatch{
+          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
+          writes: writes,
+          conv_events: %{cid => %ConversationEvents{entries: appended, doc_ops: doc_ops}},
+          effects: base_effects ++ round_effects
+        }
+
+        {:batch, staged, state}
+    end
+  end
+
+  @doc "Stages the next assistant turn (or run-budget completion) once all child tool calls settle."
+  def finish_tool_round_stage(gen_task, state, now, opts \\ []) do
+    cid = gen_task.checkpoint["conversation_id"]
+
+    case Generation.check_run_budget(gen_task, cid, state, now) do
+      {:exceeded, failure} ->
+        done_gen =
+          Task.complete(
+            gen_task,
+            %{"status" => "unanswered", "reason" => "budget_exceeded"},
+            now
+          )
+
+        sub_ids = gen_task.checkpoint["submission_ids"] || []
+
+        {sub_writes, state} =
+          Submissions.settle(sub_ids, :unanswered, "budget_exceeded", state, now)
+
+        next_live =
+          (state.docs[cid]["live"] || %{})
+          |> Map.delete("run")
+          |> Map.delete("generation")
+          |> Map.delete("tools")
+          |> Map.delete("approvals")
+          |> Map.delete("workspace_wait")
+          |> Map.put("run_failure", failure)
+
+        state = State.put_task(state, done_gen)
+
+        {promotion_writes, next_live, effects, state} =
+          case Submissions.promote_queued_compaction(cid, state, now) do
+            {:ok, writes, live, effects, state} -> {writes, live, effects, state}
+            {:error, writes, state} -> {writes, next_live, [], state}
+            :none -> {[], next_live, [], state}
+          end
+
+        state = State.put_doc(state, cid, "live", next_live)
+
+        writes =
+          [{:put_task, done_gen}] ++
+            sub_writes ++
+            promotion_writes ++
+            [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
+
+        {writes, state, effects}
+
+      :ok ->
+        turns = gen_task.checkpoint["turns"] || 1
+
+        {steer_entries, steer_sub_writes, steer_sub_ids, inbox_ops, state} =
+          Submissions.drain_inbox(cid, state, now, "steer")
+
+        next_turns = turns + 1
+        existing_sub_ids = gen_task.checkpoint["submission_ids"] || []
+
+        next_gen = %{
+          gen_task
+          | status: "pending",
+            restarts: 0,
+            checkpoint:
+              gen_task.checkpoint
+              |> Map.merge(%{
+                "turns" => next_turns,
+                "retry_count" => 0,
+                "phase" => "stream",
+                "submission_ids" => existing_sub_ids ++ steer_sub_ids
+              })
+              |> Map.delete("tool_task_ids")
+              |> Map.delete("dispatch_policy")
+              |> Map.delete("retry")
+              |> Map.delete("wait"),
+            updated_at: now
+        }
+
+        next_live = Submissions.initial_generation_live(next_gen.id, next_turns)
+
+        state =
+          state
+          |> State.put_task(next_gen)
+          |> State.put_doc(cid, "live", next_live)
+
+        writes =
+          Enum.map(steer_entries, &{:append_entry, &1}) ++
+            steer_sub_writes ++
+            [
+              {:put_task, next_gen},
+              {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
+            ] ++
+            if(inbox_ops == [],
+              do: [],
+              else: [
+                {:put_doc, {:conversation, cid, "inbox"},
+                 Document.wrap("inbox", state.docs[cid]["inbox"])}
+              ]
+            )
+
+        _ = opts
+        {writes, state, [{:spawn_generation, cid, next_gen.id}]}
+    end
+  end
+
+  @doc "Recovers an interrupted `tool_call` task according to its replay policy (`safe` vs `unsafe`)."
+  def recover_unclean_tool_call(tool_task, state, now) do
+    cp = tool_task.checkpoint
+    cid = cp["conversation_id"]
+    call_id = cp["call_id"]
+    name = cp["name"]
+
+    if cp["replay"] == "safe" and State.tool_replay_string(state.tools, name) == "safe" do
+      pending_task = %{tool_task | status: "pending", updated_at: now}
+      live = State.put_tool_status(state.docs[cid]["live"], call_id, "pending")
+
+      state =
+        state
+        |> State.put_task(pending_task)
+        |> State.put_doc(cid, "live", live)
+
+      {
+        [
+          {:put_task, pending_task},
+          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+        ],
+        state
+      }
+    else
+      partial_output = get_in(state.docs[cid]["live"], ["tools", call_id, "output"]) || ""
+      {:ok, entry_id, store} = Storage.mint_id(state.store)
+      state = %{state | store: store}
+
+      entry_data = %{
+        "tool_call_id" => call_id,
+        "name" => name,
+        "content" => [
+          %{"type" => "text", "text" => interrupted_tool_message(name, partial_output)}
+        ],
+        "details" =>
+          put_result_cwd(%{"interrupted" => true, "partial_output" => partial_output}, tool_task),
+        "is_error" => true,
+        "diagnostic" => "interrupted"
+      }
+
+      entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+      state = State.record_entry(state, cid, entry_id)
+
+      done_task =
+        Task.complete(
+          tool_task,
+          %{"entry_id" => entry_id, "is_error" => true, "diagnostic" => "interrupted"},
+          now
+        )
+
+      live = State.put_tool_status(state.docs[cid]["live"], call_id, "done")
+
+      state =
+        state
+        |> State.put_task(done_task)
+        |> State.put_doc(cid, "live", live)
+
+      {
+        [
+          {:append_entry, entry},
+          {:put_task, done_task},
+          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+        ],
+        state
+      }
+    end
+  end
+
+  @doc "Aborts all non-terminal child `tool_call` tasks owned by an aborted generation run."
+  def abort_child_tools(
+        %{child_ids: child_ids, cid: cid, live: live, reason: reason},
+        state,
+        now
+      ) do
+    {writes_chunks_rev, state, kill_chunks_rev} =
+      Enum.reduce(child_ids, {[], state, []}, fn tid, {acc_w, acc_s, acc_k} ->
+        case Map.get(acc_s.tasks, tid) do
+          nil ->
+            {acc_w, acc_s, acc_k}
+
+          %{status: "terminal"} ->
+            {acc_w, acc_s, acc_k}
+
+          tool_task ->
+            call_id = tool_task.checkpoint["call_id"]
+            name = tool_task.checkpoint["name"]
+            partial_out = get_in(live, ["tools", call_id, "output"]) || ""
+
+            {:ok, entry_id, store} = Storage.mint_id(acc_s.store)
+            acc_s = %{acc_s | store: store}
+
+            entry_data = %{
+              "tool_call_id" => call_id,
+              "name" => name,
+              "content" => [
+                %{"type" => "text", "text" => aborted_tool_message(name, partial_out)}
+              ],
+              "details" =>
+                put_result_cwd(%{"aborted" => true, "partial_output" => partial_out}, tool_task),
+              "is_error" => true,
+              "diagnostic" => "aborted"
+            }
+
+            entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+            acc_s = State.record_entry(acc_s, cid, entry_id)
+            aborted_tool = Task.abort(tool_task, reason, now)
+            acc_s = State.put_task(acc_s, aborted_tool)
+
+            {acc_s, subagent_effects} = subagent_abort_cleanup(tool_task, acc_s)
+
+            kill_eff =
+              State.worker_kill_effects(acc_s, tid) ++
+                subagent_effects ++
+                [{:cancel_wake_timer, tid}]
+
+            {[[{:append_entry, entry}, {:put_task, aborted_tool}] | acc_w], acc_s,
+             [kill_eff | acc_k]}
+        end
+      end)
+
+    {
+      writes_chunks_rev |> Enum.reverse() |> List.flatten(),
+      state,
+      kill_chunks_rev |> Enum.reverse() |> List.flatten()
+    }
+  end
+
+  @doc """
+  Aborts a single active `tool_call` task (including running workers, parked
+  approvals, workspace waits, wait_signal timers, or parked subagents) without
+  aborting sibling tools unless all sibling tools are now terminal.
+  """
+  def stage_abort_single_tool(tool_task, cid, reason, state, now) do
+    call_id = tool_task.checkpoint["call_id"]
+    name = tool_task.checkpoint["name"]
+    eph = Map.get(state.ephemeral, cid)
+    live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
+    state = Stream.clear_ephemeral_for_conv(state, cid)
+    partial_out = get_in(live, ["tools", call_id, "output"]) || ""
+
+    {:ok, entry_id, store} = Storage.mint_id(state.store)
+    state = %{state | store: store}
+
+    entry_data = %{
+      "tool_call_id" => call_id,
+      "name" => name,
+      "content" => [%{"type" => "text", "text" => aborted_tool_message(name, partial_out)}],
+      "details" =>
+        put_result_cwd(
+          %{"aborted" => true, "abort_reason" => reason, "partial_output" => partial_out},
+          tool_task
+        ),
+      "is_error" => true,
+      "diagnostic" => "aborted"
+    }
+
+    entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+    state = State.record_entry(state, cid, entry_id)
+    aborted_tool = Task.abort(tool_task, reason, now)
+    state = State.put_task(state, aborted_tool)
+
+    {state, subagent_effects} = subagent_abort_cleanup(tool_task, state)
+
+    was_waiting_workspace? = get_in(state.workspace_waits, [cid, :task_id]) == tool_task.id
+    had_held_lease? = Map.has_key?(state.held_leases, cid) and tool_task.status == "running"
+
+    live =
+      live
+      |> State.put_tool_status(call_id, "done")
+      |> clear_approval_entry(tool_task.id)
+      |> maybe_drop_workspace_wait(was_waiting_workspace?)
+
+    state = State.put_doc(state, cid, "live", live)
+
+    base_effects =
+      State.worker_kill_effects(state, tool_task.id) ++
+        subagent_effects ++
+        [{:cancel_wake_timer, tool_task.id}] ++
+        if(was_waiting_workspace? or had_held_lease?, do: [{:release_lease, cid}], else: [])
+
+    {:batch, staged, state} =
+      stage_after_tool_settled(
+        %{cid: cid, task: aborted_tool, entry: entry, live: live, effects: base_effects},
+        state,
+        now
+      )
+
+    {staged.writes, staged.conv_events[cid], staged.effects, state}
+  end
+
+  @doc "Removes `task_id` from `live[\"approvals\"]`."
+  defdelegate clear_approval_entry(live, task_id), to: Approval
+
+  @doc "Returns `true` when `task` is a `tool_call` with unsafe replay."
+  def unsafe_running_tool?(task),
+    do: task.kind == "tool_call" and task.checkpoint["replay"] != "safe"
+
+  # Internal helpers
+
   defp prepare_worker(cid, task, state, apply_effects_fn) do
     name = task.checkpoint["name"]
     args = task.checkpoint["arguments"] || %{}
@@ -73,8 +572,12 @@ defmodule H.Session.Server.Tools do
 
     with {:ok, args} <- validate_tool(tool, name, args) do
       cond do
-        requires_approval?(tool, name, task, state.docs[cid]["agent"]) ->
-          park_for_approval(cid, task, tool, name, args, state, apply_effects_fn)
+        Approval.requires_approval?(tool, name, task, state.docs[cid]["agent"]) ->
+          Approval.park_for_approval(
+            %{cid: cid, task: task, name: name, args: args},
+            state,
+            apply_effects_fn
+          )
 
         tool == H.Tools.Subagent ->
           Subagents.spawn_or_dispatch(cid, task, args, state, apply_effects_fn)
@@ -85,18 +588,29 @@ defmodule H.Session.Server.Tools do
         true ->
           with {:ok, env, task} <- bind_tool_cwd(tool, args, task, state),
                {:ok, state} <- maybe_acquire_tool_lease(tool, cid, task, env, state) do
-            start_worker(cid, task, tool, args, env, state)
+            start_worker(
+              %{cid: cid, task: task, tool_mod: tool, args: args, env: env},
+              state
+            )
           else
             {:waiting, state} ->
               state
 
             {:error, diagnostic, message} ->
-              commit_immediate_error(cid, task, message, diagnostic, state, apply_effects_fn)
+              commit_immediate_error(
+                %{cid: cid, task: task, message: message, diagnostic: diagnostic},
+                state,
+                apply_effects_fn
+              )
           end
       end
     else
       {:error, diagnostic, message} ->
-        commit_immediate_error(cid, task, message, diagnostic, state, apply_effects_fn)
+        commit_immediate_error(
+          %{cid: cid, task: task, message: message, diagnostic: diagnostic},
+          state,
+          apply_effects_fn
+        )
     end
   end
 
@@ -134,7 +648,10 @@ defmodule H.Session.Server.Tools do
     end
   end
 
-  defp start_worker(cid, tool_task, tool_mod, validated_args, env, state) do
+  defp start_worker(
+         %{cid: cid, task: tool_task, tool_mod: tool_mod, args: validated_args, env: env},
+         state
+       ) do
     now = System.system_time(:millisecond)
     tool_task_id = tool_task.id
     call_id = tool_task.checkpoint["call_id"]
@@ -238,532 +755,29 @@ defmodule H.Session.Server.Tools do
     end
   end
 
-  @doc false
-  def run_tool_worker(%H.Credentials.Redacted{value: spec}),
-    do: run_tool_worker(spec)
-
-  def run_tool_worker(%{
-        server_pid: server_pid,
-        inc: inc,
-        tool_task_id: tool_task_id,
-        attempt_id: attempt_id,
-        abort_ref: abort_ref,
-        tool_mod: tool_mod,
-        validated_args: validated_args,
-        tool_ctx: tool_ctx
-      }) do
-    Process.flag(:sensitive, true)
-    if abort_ref, do: Process.flag(:trap_exit, true)
-    t0 = System.monotonic_time(:millisecond)
-    res = tool_mod.execute(validated_args, tool_ctx)
-    dur = max(0, System.monotonic_time(:millisecond) - t0)
-    send(server_pid, {:worker_done, inc, tool_task_id, attempt_id, {:tool_result, dur, res}})
-  end
-
-  def stage_done(tid, attempt_id, {:tool_result, duration_ms, tool_res}, state) do
-    {worker, workers} = Map.pop(state.workers, attempt_id)
-    if worker, do: Process.demonitor(worker.monitor_ref, [:flush])
-    state = %{state | workers: workers}
-
-    case Map.get(state.tasks, tid) do
-      nil ->
-        {:skip, state}
-
-      %{status: "terminal"} ->
-        {:skip, state}
-
-      tool_task ->
-        now = System.system_time(:millisecond)
-        cid = tool_task.checkpoint["conversation_id"]
-        call_id = tool_task.checkpoint["call_id"]
-        name = tool_task.checkpoint["name"]
-
-        eph = Map.get(state.ephemeral, cid)
-        live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
-        state = Stream.clear_ephemeral_for_conv(state, cid)
-
-        {_result, out_map} = tool_res
-
-        {:ok, entry_id, store} = Storage.mint_id(state.store)
-        state = %{state | store: store}
-
-        is_error = Map.get(out_map, :is_error, false) == true
-
-        details =
-          out_map |> Map.get(:details, %{}) |> State.stringify_json() |> put_result_cwd(tool_task)
-
-        entry_data = %{
-          "tool_call_id" => call_id,
-          "name" => name,
-          "content" => State.stringify_json(Map.get(out_map, :content, [])),
-          "details" => details,
-          "is_error" => is_error,
-          "diagnostic" => Map.get(out_map, :diagnostic),
-          "duration_ms" => duration_ms
-        }
-
-        entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-        state = State.record_entry(state, cid, entry_id)
-
-        done_task =
-          Task.complete(
-            tool_task,
-            %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
-            now
-          )
-
-        live = State.put_tool_status(live, call_id, "done")
-        state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
-
-        stage_after_tool_settled(cid, done_task, entry, live, state, now, [{:release_lease, cid}])
-    end
-  end
-
-  def stage_after_tool_settled(cid, done_tool_task, entry, live, state, now, base_effects) do
-    {:task, gen_task_id} = done_tool_task.owner
-    gen_task = Map.fetch!(state.tasks, gen_task_id)
-    child_ids = gen_task.checkpoint["tool_task_ids"] || []
-
-    children =
-      child_ids
-      |> Enum.map(&Map.get(state.tasks, &1))
-      |> Enum.reject(&is_nil/1)
-
-    next_spawn_effects = next_tool_spawn_effects(cid, child_ids, state)
-    all_terminal? = Enum.all?(children, &(&1.status == "terminal"))
-
-    cond do
-      next_spawn_effects != [] ->
-        writes = [
-          {:append_entry, entry},
-          {:put_task, done_tool_task},
-          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
-        ]
-
-        staged = %StagedBatch{
-          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
-          writes: writes,
-          conv_events: %{
-            cid => %ConversationEvents{
-              entries: [entry],
-              doc_ops: %{"live" => [["replace", live]]}
-            }
-          },
-          effects: base_effects ++ next_spawn_effects
-        }
-
-        {:batch, staged, state}
-
-      not all_terminal? ->
-        writes = [
-          {:append_entry, entry},
-          {:put_task, done_tool_task},
-          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
-        ]
-
-        staged = %StagedBatch{
-          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
-          writes: writes,
-          conv_events: %{
-            cid => %ConversationEvents{
-              entries: [entry],
-              doc_ops: %{"live" => [["replace", live]]}
-            }
-          },
-          effects: base_effects
-        }
-
-        {:batch, staged, state}
-
-      true ->
-        {round_writes, state, round_effects} =
-          finish_tool_round_stage(gen_task, state, now, entry: entry)
-
-        next_live = state.docs[cid]["live"]
-
-        appended =
-          [entry] ++
-            Enum.flat_map(round_writes, fn
-              {:append_entry, e} -> [e]
-              _ -> []
-            end)
-
-        inbox_ops =
-          Enum.flat_map(round_writes, fn
-            {:put_doc, {:conversation, ^cid, "inbox"}, _} ->
-              [["replace", state.docs[cid]["inbox"]]]
-
-            _ ->
-              []
-          end)
-
-        doc_ops =
-          if inbox_ops == [] do
-            %{"live" => [["replace", next_live]]}
-          else
-            %{"live" => [["replace", next_live]], "inbox" => inbox_ops}
-          end
-
-        writes = [{:append_entry, entry}, {:put_task, done_tool_task}] ++ round_writes
-
-        staged = %StagedBatch{
-          raw_item: {:worker_done, done_tool_task.id, :none, :settled},
-          writes: writes,
-          conv_events: %{cid => %ConversationEvents{entries: appended, doc_ops: doc_ops}},
-          effects: base_effects ++ round_effects
-        }
-
-        {:batch, staged, state}
-    end
-  end
-
-  def finish_tool_round_stage(gen_task, state, now, opts \\ []) do
-    cid = gen_task.checkpoint["conversation_id"]
-
-    case Generation.check_run_budget(gen_task, cid, state, now) do
-      {:exceeded, failure} ->
-        done_gen =
-          Task.complete(
-            gen_task,
-            %{"status" => "unanswered", "reason" => "budget_exceeded"},
-            now
-          )
-
-        sub_ids = gen_task.checkpoint["submission_ids"] || []
-
-        {sub_writes, state} =
-          Submissions.settle(sub_ids, :unanswered, "budget_exceeded", state, now)
-
-        next_live =
-          (state.docs[cid]["live"] || %{})
-          |> Map.delete("run")
-          |> Map.delete("generation")
-          |> Map.delete("tools")
-          |> Map.delete("approvals")
-          |> Map.delete("workspace_wait")
-          |> Map.put("run_failure", failure)
-
-        state = State.put_task(state, done_gen)
-
-        {promotion_writes, next_live, effects, state} =
-          case Submissions.promote_queued_compaction(cid, state, now) do
-            {:ok, writes, live, effects, state} -> {writes, live, effects, state}
-            {:error, writes, state} -> {writes, next_live, [], state}
-            :none -> {[], next_live, [], state}
-          end
-
-        state = State.put_doc(state, cid, "live", next_live)
-
-        writes =
-          [{:put_task, done_gen}] ++
-            sub_writes ++
-            promotion_writes ++
-            [{:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}]
-
-        {writes, state, effects}
-
-      :ok ->
-        turns = gen_task.checkpoint["turns"] || 1
-
-        {steer_entries, steer_sub_writes, steer_sub_ids, inbox_ops, state} =
-          Submissions.drain_inbox(cid, state, now, "steer")
-
-        next_turns = turns + 1
-        existing_sub_ids = gen_task.checkpoint["submission_ids"] || []
-
-        next_gen = %{
-          gen_task
-          | status: "pending",
-            restarts: 0,
-            checkpoint:
-              gen_task.checkpoint
-              |> Map.merge(%{
-                "turns" => next_turns,
-                "retry_count" => 0,
-                "phase" => "stream",
-                "submission_ids" => existing_sub_ids ++ steer_sub_ids
-              })
-              |> Map.delete("tool_task_ids")
-              |> Map.delete("dispatch_policy")
-              |> Map.delete("retry")
-              |> Map.delete("wait"),
-            updated_at: now
-        }
-
-        next_live = Submissions.initial_generation_live(next_gen.id, next_turns)
-
-        state =
-          state
-          |> State.put_task(next_gen)
-          |> State.put_doc(cid, "live", next_live)
-
-        writes =
-          Enum.map(steer_entries, &{:append_entry, &1}) ++
-            steer_sub_writes ++
-            [
-              {:put_task, next_gen},
-              {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
-            ] ++
-            if(inbox_ops == [],
-              do: [],
-              else: [
-                {:put_doc, {:conversation, cid, "inbox"},
-                 Document.wrap("inbox", state.docs[cid]["inbox"])}
-              ]
-            )
-
-        _ = opts
-        {writes, state, [{:spawn_generation, cid, next_gen.id}]}
-    end
-  end
-
-  def recover_unclean_tool_call(tool_task, state, now) do
-    cp = tool_task.checkpoint
-    cid = cp["conversation_id"]
-    call_id = cp["call_id"]
-    name = cp["name"]
-
-    if cp["replay"] == "safe" and State.tool_replay_string(state.tools, name) == "safe" do
-      pending_task = %{tool_task | status: "pending", updated_at: now}
-      live = State.put_tool_status(state.docs[cid]["live"], call_id, "pending")
-
-      state =
-        state
-        |> State.put_task(pending_task)
-        |> State.put_doc(cid, "live", live)
-
-      {
-        [
-          {:put_task, pending_task},
-          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
-        ],
-        state
-      }
-    else
-      partial_output = get_in(state.docs[cid]["live"], ["tools", call_id, "output"]) || ""
-      {:ok, entry_id, store} = Storage.mint_id(state.store)
-      state = %{state | store: store}
-
-      entry_data = %{
-        "tool_call_id" => call_id,
-        "name" => name,
-        "content" => [
-          %{"type" => "text", "text" => interrupted_tool_message(name, partial_output)}
-        ],
-        "details" =>
-          put_result_cwd(%{"interrupted" => true, "partial_output" => partial_output}, tool_task),
-        "is_error" => true,
-        "diagnostic" => "interrupted"
-      }
-
-      entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-      state = State.record_entry(state, cid, entry_id)
-
-      done_task =
-        Task.complete(
-          tool_task,
-          %{"entry_id" => entry_id, "is_error" => true, "diagnostic" => "interrupted"},
-          now
-        )
-
-      live = State.put_tool_status(state.docs[cid]["live"], call_id, "done")
-
-      state =
-        state
-        |> State.put_task(done_task)
-        |> State.put_doc(cid, "live", live)
-
-      {
-        [
-          {:append_entry, entry},
-          {:put_task, done_task},
-          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
-        ],
-        state
-      }
-    end
-  end
-
-  def abort_child_tools(child_ids, cid, live, reason, state, now) do
-    {writes_chunks_rev, state, kill_chunks_rev} =
-      Enum.reduce(child_ids, {[], state, []}, fn tid, {acc_w, acc_s, acc_k} ->
-        case Map.get(acc_s.tasks, tid) do
-          nil ->
-            {acc_w, acc_s, acc_k}
-
-          %{status: "terminal"} ->
-            {acc_w, acc_s, acc_k}
-
-          tool_task ->
-            call_id = tool_task.checkpoint["call_id"]
-            name = tool_task.checkpoint["name"]
-            partial_out = get_in(live, ["tools", call_id, "output"]) || ""
-
-            {:ok, entry_id, store} = Storage.mint_id(acc_s.store)
-            acc_s = %{acc_s | store: store}
-
-            entry_data = %{
-              "tool_call_id" => call_id,
-              "name" => name,
-              "content" => [
-                %{"type" => "text", "text" => aborted_tool_message(name, partial_out)}
-              ],
-              "details" =>
-                put_result_cwd(%{"aborted" => true, "partial_output" => partial_out}, tool_task),
-              "is_error" => true,
-              "diagnostic" => "aborted"
-            }
-
-            entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-            acc_s = State.record_entry(acc_s, cid, entry_id)
-            aborted_tool = Task.abort(tool_task, reason, now)
-            acc_s = State.put_task(acc_s, aborted_tool)
-
-            {acc_s, subagent_effects} =
-              case tool_task.memos do
-                %{"child_session_id" => child_sid, "mode" => mode} = memos
-                when is_binary(child_sid) and mode in ["wait", "await"] ->
-                  child_cid = memos["child_conversation_id"] || 1
-                  child_req_id = memos["child_request_id"]
-
-                  acc_s =
-                    if is_binary(child_req_id),
-                      do: Subagents.remove_watch(acc_s, child_sid, child_req_id, tid),
-                      else: acc_s
-
-                  unwatch_eff =
-                    if is_binary(child_req_id),
-                      do: [{:unwatch_subagent, child_sid, child_req_id}],
-                      else: []
-
-                  {acc_s,
-                   unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
-
-                _ ->
-                  {acc_s, []}
-              end
-
-            kill_eff =
-              State.worker_kill_effects(acc_s, tid) ++
-                subagent_effects ++
-                [{:cancel_wake_timer, tid}]
-
-            {[[{:append_entry, entry}, {:put_task, aborted_tool}] | acc_w], acc_s,
-             [kill_eff | acc_k]}
-        end
-      end)
-
-    {
-      writes_chunks_rev |> Enum.reverse() |> List.flatten(),
-      state,
-      kill_chunks_rev |> Enum.reverse() |> List.flatten()
-    }
-  end
-
-  @doc """
-  Aborts a single active `tool_call` task (including running workers, parked
-  approvals, workspace waits, wait_signal timers, or parked subagents) without
-  aborting sibling tools unless all sibling tools are now terminal.
-  """
-  def stage_abort_single_tool(tool_task, cid, reason, state, now) do
-    call_id = tool_task.checkpoint["call_id"]
-    name = tool_task.checkpoint["name"]
-    eph = Map.get(state.ephemeral, cid)
-    live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
-    state = Stream.clear_ephemeral_for_conv(state, cid)
-    partial_out = get_in(live, ["tools", call_id, "output"]) || ""
-
-    {:ok, entry_id, store} = Storage.mint_id(state.store)
-    state = %{state | store: store}
-
-    entry_data = %{
-      "tool_call_id" => call_id,
-      "name" => name,
-      "content" => [%{"type" => "text", "text" => aborted_tool_message(name, partial_out)}],
-      "details" =>
-        put_result_cwd(
-          %{"aborted" => true, "abort_reason" => reason, "partial_output" => partial_out},
-          tool_task
-        ),
-      "is_error" => true,
-      "diagnostic" => "aborted"
-    }
-
-    entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-    state = State.record_entry(state, cid, entry_id)
-    aborted_tool = Task.abort(tool_task, reason, now)
-    state = State.put_task(state, aborted_tool)
-
-    {state, subagent_effects} =
-      case tool_task.memos do
-        %{"child_session_id" => child_sid, "mode" => mode} = memos
-        when is_binary(child_sid) and mode in ["wait", "await"] ->
-          child_cid = memos["child_conversation_id"] || 1
-          child_req_id = memos["child_request_id"]
-
-          next_s =
-            if is_binary(child_req_id),
-              do: Subagents.remove_watch(state, child_sid, child_req_id, tool_task.id),
-              else: state
-
-          unwatch_eff =
-            if is_binary(child_req_id),
-              do: [{:unwatch_subagent, child_sid, child_req_id}],
-              else: []
-
-          {next_s, unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
-
-        _ ->
-          {state, []}
-      end
-
-    was_waiting_workspace? = get_in(state.workspace_waits, [cid, :task_id]) == tool_task.id
-    had_held_lease? = Map.has_key?(state.held_leases, cid) and tool_task.status == "running"
-
-    live =
-      live
-      |> State.put_tool_status(call_id, "done")
-      |> clear_approval_entry(tool_task.id)
-      |> maybe_drop_workspace_wait(was_waiting_workspace?)
-
-    state = State.put_doc(state, cid, "live", live)
-
-    base_effects =
-      State.worker_kill_effects(state, tool_task.id) ++
-        subagent_effects ++
-        [{:cancel_wake_timer, tool_task.id}] ++
-        if(was_waiting_workspace? or had_held_lease?, do: [{:release_lease, cid}], else: [])
-
-    {:batch, staged, state} =
-      stage_after_tool_settled(cid, aborted_tool, entry, live, state, now, base_effects)
-
-    {staged.writes, staged.conv_events[cid], staged.effects, state}
-  end
-
-  def clear_approval_entry(live, task_id) when is_map(live) do
-    case Map.get(live, "approvals") do
-      approvals when is_map(approvals) ->
-        remaining = Map.delete(approvals, to_string(task_id))
-
-        if map_size(remaining) == 0,
-          do: Map.delete(live, "approvals"),
-          else: Map.put(live, "approvals", remaining)
+  defp subagent_abort_cleanup(tool_task, state) do
+    case tool_task.memos do
+      %{"child_session_id" => child_sid, "mode" => mode} = memos
+      when is_binary(child_sid) and mode in ["wait", "await"] ->
+        child_cid = memos["child_conversation_id"] || 1
+        child_req_id = memos["child_request_id"]
+
+        next_state =
+          if is_binary(child_req_id),
+            do: Subagents.remove_watch(state, child_sid, child_req_id, tool_task.id),
+            else: state
+
+        unwatch_eff =
+          if is_binary(child_req_id),
+            do: [{:unwatch_subagent, child_sid, child_req_id}],
+            else: []
+
+        {next_state, unwatch_eff ++ [{:abort_subagent, child_sid, child_cid, "parent_aborted"}]}
 
       _ ->
-        live
+        {state, []}
     end
   end
-
-  def clear_approval_entry(live, _task_id), do: live
-
-  def approval_required?(tool_mod, name, task, agent_doc) do
-    requires_approval?(tool_mod, name, task, agent_doc)
-  end
-
-  def unsafe_running_tool?(task),
-    do: task.kind == "tool_call" and task.checkpoint["replay"] != "safe"
-
-  # Internal helpers
 
   defp resolve_tool_timeout_ms(tool_mod, validated_args) do
     case validated_args["timeout_ms"] do
@@ -797,7 +811,11 @@ defmodule H.Session.Server.Tools do
     end
   end
 
-  defp commit_immediate_error(cid, tool_task, message, diagnostic, state, apply_effects_fn) do
+  defp commit_immediate_error(
+         %{cid: cid, task: tool_task, message: message, diagnostic: diagnostic},
+         state,
+         apply_effects_fn
+       ) do
     call_id = tool_task.checkpoint["call_id"]
     name = tool_task.checkpoint["name"]
     now = System.system_time(:millisecond)
@@ -831,7 +849,11 @@ defmodule H.Session.Server.Tools do
     state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
 
     {:batch, staged, state} =
-      stage_after_tool_settled(cid, done_task, entry, live, state, now, [{:release_lease, cid}])
+      stage_after_tool_settled(
+        %{cid: cid, task: done_task, entry: entry, live: live, effects: [{:release_lease, cid}]},
+        state,
+        now
+      )
 
     case Storage.commit(state.store, [staged.writes]) do
       {:ok, %{seqs: [batch_seq]}, committed_store} ->
@@ -860,74 +882,6 @@ defmodule H.Session.Server.Tools do
 
   defp aborted_tool_message(name, partial) do
     "Tool '#{name}' was aborted.\n\nPartial output:\n#{partial}"
-  end
-
-  defp requires_approval?(tool_mod, name, task, agent_doc) do
-    if get_in(task.memos, ["approval_decision"]) == "allow" do
-      false
-    else
-      case Map.get(agent_doc || %{}, "approval_policy", "never") do
-        "mutating" -> tool_mod.mutating?()
-        list when is_list(list) -> name in list
-        _ -> false
-      end
-    end
-  end
-
-  defp park_for_approval(cid, tool_task, _tool_mod, name, validated_args, state, apply_effects_fn) do
-    now = System.system_time(:millisecond)
-    call_id = tool_task.checkpoint["call_id"]
-
-    cwd =
-      Map.get(validated_args, "cwd") ||
-        tool_task.checkpoint["exec_cwd"] ||
-        State.workspace_cwd(state.execution_env, state)
-
-    waiting_task = %{
-      Task.start_waiting(tool_task, now, %{"phase" => "approval"})
-      | wake: %{"on" => "approval", "call_id" => call_id},
-        started_at: tool_task.started_at || now
-    }
-
-    approval_record = %{
-      "task_id" => to_string(waiting_task.id),
-      "call_id" => call_id,
-      "tool_name" => name,
-      "arguments" => State.stringify_json(validated_args),
-      "cwd" => cwd,
-      "requested_at" => now
-    }
-
-    live =
-      (state.docs[cid]["live"] || %{})
-      |> State.put_tool_status(call_id, "awaiting_approval")
-      |> update_in(["approvals"], fn existing ->
-        Map.put(existing || %{}, to_string(waiting_task.id), approval_record)
-      end)
-
-    state = state |> State.put_task(waiting_task) |> State.put_doc(cid, "live", live)
-
-    writes = [
-      {:put_task, waiting_task},
-      {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
-    ]
-
-    case Storage.commit(state.store, [writes]) do
-      {:ok, %{seqs: [batch_seq]}, committed_store} ->
-        state = %{state | store: committed_store, seq: batch_seq}
-
-        state =
-          Stream.broadcast_commit_frame(state, cid, batch_seq, [], %{
-            "live" => [["replace", live]]
-          })
-
-        State.report_catalog_active(state)
-        apply_effects_fn.([], state)
-
-      {:error, reason} ->
-        send(self(), {:stop_storage_failed, reason})
-        %{state | storage_failed: true}
-    end
   end
 
   defp maybe_drop_workspace_wait(live, true), do: Map.delete(live, "workspace_wait")

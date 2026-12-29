@@ -61,18 +61,6 @@ defmodule HWeb do
     end
   end
 
-  defp html_helpers do
-    quote do
-      import Phoenix.HTML
-      import Phoenix.Controller, only: [get_csrf_token: 0]
-      import HWeb.CoreComponents
-
-      alias Phoenix.LiveView.JS
-
-      unquote(verified_routes())
-    end
-  end
-
   def verified_routes do
     quote do
       use Phoenix.VerifiedRoutes,
@@ -84,5 +72,17 @@ defmodule HWeb do
 
   defmacro __using__(which) when is_atom(which) do
     apply(__MODULE__, which, [])
+  end
+
+  defp html_helpers do
+    quote do
+      import Phoenix.HTML
+      import Phoenix.Controller, only: [get_csrf_token: 0]
+      import HWeb.CoreComponents
+
+      alias Phoenix.LiveView.JS
+
+      unquote(verified_routes())
+    end
   end
 end

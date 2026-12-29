@@ -1,4 +1,8 @@
 defmodule HWeb.ReviewLive do
+  @moduledoc """
+  Workspace file tree, Git working-tree diff, and commit-history review LiveView
+  scoped to a session and conversation.
+  """
   use HWeb, :live_view
 
   alias HWeb.{
@@ -167,7 +171,7 @@ defmodule HWeb.ReviewLive do
          |> persist_navigation()}
 
       {:error, reason} ->
-        {:noreply, assign(socket, browser_error: error_message(reason))}
+        {:noreply, assign(socket, browser_error: FilePane.error_message(reason))}
     end
   end
 
@@ -312,7 +316,11 @@ defmodule HWeb.ReviewLive do
 
           {:error, reason} ->
             # Never silently open the working copy when a pinned source disappears.
-            assign(socket, file: nil, source_error?: true, browser_error: error_message(reason))
+            assign(socket,
+              file: nil,
+              source_error?: true,
+              browser_error: FilePane.error_message(reason)
+            )
         end
       else
         refresh_initial(socket)
@@ -356,7 +364,7 @@ defmodule HWeb.ReviewLive do
 
       {:error, reason} ->
         socket
-        |> assign(browser: nil, browser_error: error_message(reason))
+        |> assign(browser: nil, browser_error: FilePane.error_message(reason))
         |> put_dir("", 0, {:error, reason})
     end
   end
@@ -400,7 +408,7 @@ defmodule HWeb.ReviewLive do
         )
 
       {:error, reason} ->
-        assign(socket, browser: nil, browser_error: error_message(reason))
+        assign(socket, browser: nil, browser_error: FilePane.error_message(reason))
     end
   end
 
@@ -436,7 +444,7 @@ defmodule HWeb.ReviewLive do
         )
 
       {:error, reason} ->
-        assign(socket, browser_error: error_message(reason))
+        assign(socket, browser_error: FilePane.error_message(reason))
     end
   end
 
@@ -457,7 +465,7 @@ defmodule HWeb.ReviewLive do
           {nil, "This directory does not exist in the selected commit.", a.session.archived}
 
         {:error, reason} ->
-          {nil, error_message(reason), a.session.archived}
+          {nil, FilePane.error_message(reason), a.session.archived}
       end
 
     visible = for entry <- (listing && listing.entries) || [], entry.type == "dir", do: entry.path
@@ -591,6 +599,4 @@ defmodule HWeb.ReviewLive do
   end
 
   defp reveal_initial_file(socket), do: socket
-
-  defdelegate error_message(reason), to: FilePane
 end

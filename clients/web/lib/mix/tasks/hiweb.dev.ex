@@ -1,7 +1,4 @@
 defmodule Mix.Tasks.Hiweb.Dev do
-  use Mix.Task
-
-  @shortdoc "Starts a development web UI attached to an existing H daemon"
   @moduledoc """
   Starts only the development web client, never a daemon.
 
@@ -29,6 +26,9 @@ defmodule Mix.Tasks.Hiweb.Dev do
   stops this web process, not H.app. Engine edits do not affect that daemon.
   """
 
+  use Mix.Task
+
+  @shortdoc "Starts a development web UI attached to an existing H daemon"
   # Loads runtime configuration and compiles, but does NOT start applications.
   # Override embedded startup after that configuration, before app.start.
   @requirements ["app.config"]

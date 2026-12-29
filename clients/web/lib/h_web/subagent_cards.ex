@@ -1,6 +1,8 @@
 defmodule HWeb.SubagentCards do
   @moduledoc "Compact transcript projection for subagent calls and their subsessions."
 
+  @doc "Extracts `{call, index}` pairs for `subagent` tool calls from an assistant entry."
+  @spec calls(map()) :: [{map(), non_neg_integer()}]
   def calls(%{"kind" => "assistant", "data" => data}) do
     for {%{"name" => "subagent"} = call, index} <- Enum.with_index(List.wrap(data["tool_calls"])),
         do: {call, index}
@@ -8,12 +10,16 @@ defmodule HWeb.SubagentCards do
 
   def calls(_), do: []
 
+  @doc "Returns `true` when `entry` is a `subagent` tool result."
+  @spec result?(map()) :: boolean()
   def result?(%{"kind" => "tool_result", "data" => data}) when is_map(data) do
     (data["tool_name"] || data["name"]) == "subagent"
   end
 
   def result?(_), do: false
 
+  @doc "Builds a subagent invocation event from an assistant tool call."
+  @spec call_event(String.t(), map(), non_neg_integer()) :: map()
   def call_event(entry_id, call, index) do
     args = call["arguments"] || call["args"] || call["input"]
     args = if is_map(args), do: args, else: %{}
@@ -29,6 +35,8 @@ defmodule HWeb.SubagentCards do
     }
   end
 
+  @doc "Builds a subagent completion event from a `subagent` tool result entry."
+  @spec result_event(map(), map()) :: map()
   def result_event(%{"id" => id, "data" => data}, previous_slots) do
     details = if is_map(data["details"]), do: data["details"], else: %{}
     call_id = data["tool_call_id"]
@@ -52,6 +60,8 @@ defmodule HWeb.SubagentCards do
     }
   end
 
+  @doc "Extracts active `subagent` slot metadata keyed by `call_id` from a `live` document."
+  @spec slots(term()) :: %{optional(String.t()) => map()}
   def slots(%{"tools" => tools}) when is_map(tools), do: subagent_slots(tools)
 
   def slots(%{"tools" => tools}) when is_list(tools) do
@@ -60,18 +70,8 @@ defmodule HWeb.SubagentCards do
 
   def slots(_), do: %{}
 
-  defp subagent_slots(tools) do
-    for {id, %{"name" => "subagent"} = slot} <- tools, is_binary(id), into: %{} do
-      {id,
-       %{
-         child_id: present(slot["child_session_id"]),
-         status: present(slot["status"]),
-         task_id: present(slot["task_id"])
-       }}
-    end
-  end
-
   @doc "Pairs invocations in entry order, then consolidates them by child session."
+  @spec project([map()], map()) :: %{optional(String.t()) => map()}
   def project(events, slots) do
     # Match results to pending calls in order: providers can reuse a call ID
     # in a later round.
@@ -125,6 +125,17 @@ defmodule HWeb.SubagentCards do
       end)
     end)
     |> Map.new(fn {_, card} -> {card.id, %{"id" => card.id, "subagent" => card}} end)
+  end
+
+  defp subagent_slots(tools) do
+    for {id, %{"name" => "subagent"} = slot} <- tools, is_binary(id), into: %{} do
+      {id,
+       %{
+         child_id: present(slot["child_session_id"]),
+         status: present(slot["status"]),
+         task_id: present(slot["task_id"])
+       }}
+    end
   end
 
   defp present(value) when is_binary(value) do

@@ -1,4 +1,5 @@
 defmodule Mix.Tasks.Extension.Build do
+  @moduledoc false
   use Mix.Task
 
   @shortdoc "Builds the extension into a new directory (default: dist/editor_host)"

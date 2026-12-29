@@ -3,6 +3,7 @@ defmodule HSetup.Installer do
   Downloads, verifies, and atomically installs signed Harness (H) release bundles.
   """
 
+  alias HSetup.Installer.Bundle
   alias HSetup.SshSig
 
   @default_latest_url "https://gitlab.com/parlant-co/harness/-/releases/permalink/latest/downloads"
@@ -40,7 +41,7 @@ defmodule HSetup.Installer do
          _ <- log.("Downloading #{tarball}..."),
          {:ok, tarball_bin} <- http_get("#{base_url}/#{tarball}"),
          :ok <- verify_sha256(tarball_bin, expected_sha, tarball),
-         {:ok, result} <- install_tarball(tarball_bin, tarball, os, opts, log) do
+         {:ok, result} <- Bundle.install_tarball(tarball_bin, tarball, os, opts) do
       {:ok, result}
     end
   end
@@ -92,6 +93,71 @@ defmodule HSetup.Installer do
         Enum.find(preferred, &writable_dir?/1) ||
         if(writable_dir?(local_bin), do: local_bin) ||
         home_bin
+    end
+  end
+
+  @doc """
+  Detects `{os, arch}` from the running BEAM system architecture.
+  """
+  @spec detect_target() :: {:ok, {String.t(), String.t()}} | {:error, String.t()}
+  def detect_target do
+    os =
+      case :os.type() do
+        {:unix, :darwin} -> {:ok, "darwin"}
+        {:unix, :linux} -> {:ok, "linux"}
+        other -> {:error, "unsupported OS: #{inspect(other)} (supported: macOS, Linux)"}
+      end
+
+    arch_str = :erlang.system_info(:system_architecture) |> List.to_string() |> String.downcase()
+
+    arch =
+      cond do
+        String.starts_with?(arch_str, "aarch64") or String.starts_with?(arch_str, "arm64") ->
+          {:ok, "arm64"}
+
+        String.starts_with?(arch_str, "x86_64") or String.starts_with?(arch_str, "amd64") ->
+          {:ok, "x86_64"}
+
+        true ->
+          {:error, "unsupported architecture: #{arch_str} (supported: arm64, x86_64)"}
+      end
+
+    with {:ok, o} <- os, {:ok, a} <- arch, do: {:ok, {o, a}}
+  end
+
+  @doc """
+  Parses an authenticated `SHA256SUMS` file and returns `{expected_hex_sha256, filename}`
+  for `-{os}-{arch}.tar.gz`.
+  """
+  @spec select_artifact(binary(), String.t(), String.t()) ::
+          {:ok, {String.t(), String.t()}} | {:error, String.t()}
+  def select_artifact(sums_bin, os, arch) do
+    suffix = "-#{os}-#{arch}.tar.gz"
+
+    sums_bin
+    |> String.split(~r/\r?\n/, trim: true)
+    |> Enum.find_value(fn line ->
+      case String.split(String.trim(line), ~r/\s+/, parts: 2) do
+        [sha, raw_name] ->
+          name = String.trim_leading(raw_name, "*")
+
+          if String.ends_with?(name, suffix) and byte_size(name) > byte_size(suffix) do
+            {String.downcase(sha), name}
+          end
+
+        _ ->
+          nil
+      end
+    end)
+    |> case do
+      nil ->
+        {:error, "no release artifact for #{os}-#{arch} in SHA256SUMS"}
+
+      {sha, name} ->
+        with :ok <- validate_sha_hex(sha),
+             :ok <- validate_artifact_name(name) do
+          {:ok, {sha, name}}
+        end
     end
   end
 
@@ -164,71 +230,6 @@ defmodule HSetup.Installer do
 
         "Cellar" in parts or "shims" in parts or
           Enum.any?(parts, &String.starts_with?(&1, "erts-"))
-    end
-  end
-
-  @doc """
-  Detects `{os, arch}` from the running BEAM system architecture.
-  """
-  @spec detect_target() :: {:ok, {String.t(), String.t()}} | {:error, String.t()}
-  def detect_target do
-    os =
-      case :os.type() do
-        {:unix, :darwin} -> {:ok, "darwin"}
-        {:unix, :linux} -> {:ok, "linux"}
-        other -> {:error, "unsupported OS: #{inspect(other)} (supported: macOS, Linux)"}
-      end
-
-    arch_str = :erlang.system_info(:system_architecture) |> List.to_string() |> String.downcase()
-
-    arch =
-      cond do
-        String.starts_with?(arch_str, "aarch64") or String.starts_with?(arch_str, "arm64") ->
-          {:ok, "arm64"}
-
-        String.starts_with?(arch_str, "x86_64") or String.starts_with?(arch_str, "amd64") ->
-          {:ok, "x86_64"}
-
-        true ->
-          {:error, "unsupported architecture: #{arch_str} (supported: arm64, x86_64)"}
-      end
-
-    with {:ok, o} <- os, {:ok, a} <- arch, do: {:ok, {o, a}}
-  end
-
-  @doc """
-  Parses an authenticated `SHA256SUMS` file and returns `{expected_hex_sha256, filename}`
-  for `-{os}-{arch}.tar.gz`.
-  """
-  @spec select_artifact(binary(), String.t(), String.t()) ::
-          {:ok, {String.t(), String.t()}} | {:error, String.t()}
-  def select_artifact(sums_bin, os, arch) do
-    suffix = "-#{os}-#{arch}.tar.gz"
-
-    sums_bin
-    |> String.split(~r/\r?\n/, trim: true)
-    |> Enum.find_value(fn line ->
-      case String.split(String.trim(line), ~r/\s+/, parts: 2) do
-        [sha, raw_name] ->
-          name = String.trim_leading(raw_name, "*")
-
-          if String.ends_with?(name, suffix) and byte_size(name) > byte_size(suffix) do
-            {String.downcase(sha), name}
-          end
-
-        _ ->
-          nil
-      end
-    end)
-    |> case do
-      nil ->
-        {:error, "no release artifact for #{os}-#{arch} in SHA256SUMS"}
-
-      {sha, name} ->
-        with :ok <- validate_sha_hex(sha),
-             :ok <- validate_artifact_name(name) do
-          {:ok, {sha, name}}
-        end
     end
   end
 
@@ -359,522 +360,6 @@ defmodule HSetup.Installer do
       :ok
     else
       {:error, "SHA-256 mismatch for #{tarball} (expected #{expected_sha}, got #{actual})"}
-    end
-  end
-
-  defp install_tarball(tarball_bin, tarball, os, opts, log) do
-    prefix = Path.expand(opts.prefix)
-    bin_dir = Path.expand(opts.bin_dir)
-    data_dir = Path.expand(opts.data_dir)
-    releases_dir = Path.join(prefix, "releases")
-    current_link = Path.join(prefix, "current")
-
-    with :ok <- check_not_non_symlink(current_link),
-         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi")),
-         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi-import")),
-         :ok <- check_not_non_symlink(Path.join(bin_dir, "hi-mcp")) do
-      with_temp_dir(fn tmp_dir ->
-        extract_dir = Path.join(tmp_dir, "extract")
-        File.mkdir_p!(extract_dir)
-
-        with :ok <- safe_extract_tar_gz(tarball_bin, extract_dir),
-             {:ok, bundle_src} <- locate_bundle_root(extract_dir),
-             :ok <- validate_bundle(bundle_src),
-             :ok <- File.mkdir_p(releases_dir),
-             :ok <- File.mkdir_p(bin_dir),
-             _ <- File.chmod(prefix, 0o700) do
-          previous_release = read_current_target(current_link, prefix)
-          release_id = make_release_id(tarball)
-          dest = Path.join(releases_dir, release_id)
-
-          with :ok <- move_directory(bundle_src, dest),
-               :ok <- atomic_switch_symlink(current_link, Path.join("releases", release_id)),
-               :ok <- link_tool(Path.join(current_link, "bin/hi"), Path.join(bin_dir, "hi")),
-               :ok <- maybe_link_import(dest, current_link, bin_dir),
-               :ok <- maybe_link_mcp(dest, current_link, bin_dir),
-               :ok <-
-                 maybe_setup_service(
-                   if(opts.service, do: :install_service, else: :skip_service),
-                   os,
-                   current_link,
-                   data_dir,
-                   log
-                 ) do
-            log.("Installed #{release_id} -> #{current_link}")
-
-            if previous_release do
-              log.("Previous release retained: #{previous_release}")
-            end
-
-            {:ok,
-             %{
-               release_id: release_id,
-               release_dir: dest,
-               current_link: current_link,
-               previous_release: previous_release,
-               bin_dir: bin_dir
-             }}
-          end
-        end
-      end)
-    end
-  end
-
-  defp safe_extract_tar_gz(tarball_bin, extract_dir) do
-    case :erl_tar.table({:binary, tarball_bin}, [:compressed, :verbose]) do
-      {:ok, entries} ->
-        with :ok <- validate_tar_entries(entries) do
-          case :erl_tar.extract({:binary, tarball_bin}, [
-                 :compressed,
-                 {:cwd, String.to_charlist(extract_dir)}
-               ]) do
-            :ok -> validate_extracted_symlinks(extract_dir)
-            {:error, reason} -> {:error, "failed to extract archive: #{inspect(reason)}"}
-          end
-        end
-
-      {:error, reason} ->
-        {:error, "failed to inspect archive: #{inspect(reason)}"}
-    end
-  end
-
-  defp validate_tar_entries(entries) do
-    Enum.reduce_while(entries, :ok, fn entry, :ok ->
-      {name_chars, type, _size, _mtime, _mode, _uid, _gid} = entry
-      name = List.to_string(name_chars)
-
-      cond do
-        String.starts_with?(name, "/") ->
-          {:halt, {:error, "archive contains absolute path: #{name}"}}
-
-        ".." in Path.split(name) ->
-          {:halt, {:error, "archive contains path traversal entry: #{name}"}}
-
-        type not in [:regular, :directory, :symlink] ->
-          {:halt, {:error, "archive contains unsupported entry type #{inspect(type)}: #{name}"}}
-
-        true ->
-          {:cont, :ok}
-      end
-    end)
-  end
-
-  defp validate_extracted_symlinks(extract_dir) do
-    canonical_root = Path.expand(extract_dir)
-    root_prefix = canonical_root <> "/"
-
-    extract_dir
-    |> walk_paths()
-    |> Enum.reduce_while(:ok, fn path, :ok ->
-      case File.read_link(path) do
-        {:ok, target} ->
-          cond do
-            Path.type(target) == :absolute ->
-              {:halt, {:error, "archive contains absolute symlink: #{path} -> #{target}"}}
-
-            not symlink_within_root?(path, target, canonical_root, root_prefix) ->
-              {:halt, {:error, "archive contains escaping symlink: #{path} -> #{target}"}}
-
-            true ->
-              {:cont, :ok}
-          end
-
-        {:error, _} ->
-          {:cont, :ok}
-      end
-    end)
-  end
-
-  defp symlink_within_root?(link_path, target, canonical_root, root_prefix) do
-    resolved = Path.expand(target, Path.dirname(link_path))
-    resolved == canonical_root or String.starts_with?(resolved, root_prefix)
-  end
-
-  defp walk_paths(dir) do
-    case File.ls(dir) do
-      {:ok, entries} ->
-        Enum.flat_map(entries, fn entry ->
-          full = Path.join(dir, entry)
-
-          case File.lstat(full) do
-            {:ok, %File.Stat{type: :directory}} -> [full | walk_paths(full)]
-            {:ok, _} -> [full]
-            {:error, _} -> []
-          end
-        end)
-
-      {:error, _} ->
-        []
-    end
-  end
-
-  defp locate_bundle_root(extract_dir) do
-    if File.regular?(Path.join(extract_dir, "bin/hi")) do
-      {:ok, extract_dir}
-    else
-      case File.ls(extract_dir) do
-        {:ok, entries} ->
-          dirs = Enum.filter(entries, &File.dir?(Path.join(extract_dir, &1)))
-
-          case dirs do
-            [single] ->
-              candidate = Path.join(extract_dir, single)
-
-              if File.regular?(Path.join(candidate, "bin/hi")),
-                do: {:ok, candidate},
-                else: {:error, "downloaded archive does not contain bin/hi"}
-
-            _ ->
-              {:error, "downloaded archive does not contain a valid Harness bundle root"}
-          end
-
-        {:error, reason} ->
-          {:error, "failed to inspect extracted archive: #{inspect(reason)}"}
-      end
-    end
-  end
-
-  defp validate_bundle(bundle_dir) do
-    required_execs = ["bin/hi", "bin/h-daemon"]
-    start_erl = Path.join(bundle_dir, "releases/start_erl.data")
-
-    cond do
-      not File.regular?(start_erl) ->
-        {:error, "downloaded archive is missing releases/start_erl.data"}
-
-      not Enum.all?(required_execs, &executable_file?(Path.join(bundle_dir, &1))) ->
-        {:error, "downloaded archive is missing executable bin/hi or bin/h-daemon"}
-
-      true ->
-        validate_optional_manifest(bundle_dir)
-    end
-  end
-
-  defp validate_optional_manifest(bundle_dir) do
-    manifest = Path.join(bundle_dir, "BUILD_MANIFEST.json")
-
-    if File.regular?(manifest) do
-      case File.read(manifest) do
-        {:ok, bin} ->
-          case JSON.decode(bin) do
-            {:ok, %{}} -> :ok
-            {:ok, _} -> {:error, "BUILD_MANIFEST.json is not a JSON object"}
-            {:error, _} -> {:error, "BUILD_MANIFEST.json is not valid JSON"}
-          end
-
-        {:error, reason} ->
-          {:error, "failed to read BUILD_MANIFEST.json: #{inspect(reason)}"}
-      end
-    else
-      :ok
-    end
-  end
-
-  defp executable_file?(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular, mode: mode}} -> Bitwise.band(mode, 0o111) != 0
-      _ -> false
-    end
-  end
-
-  defp check_not_non_symlink(path) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :symlink}} -> :ok
-      {:ok, _} -> {:error, "refusing to replace existing non-symlink: #{path}"}
-      {:error, :enoent} -> :ok
-      {:error, reason} -> {:error, "cannot inspect #{path}: #{inspect(reason)}"}
-    end
-  end
-
-  defp read_current_target(current_link, prefix) do
-    case File.read_link(current_link) do
-      {:ok, target} -> Path.expand(target, prefix)
-      {:error, _} -> nil
-    end
-  end
-
-  defp make_release_id(tarball) do
-    stem = String.replace_suffix(tarball, ".tar.gz", "")
-    {{y, mo, d}, {h, mi, s}} = :calendar.universal_time()
-
-    ts =
-      :io_lib.format("~4..0B~2..0B~2..0B~2..0B~2..0B~2..0B", [y, mo, d, h, mi, s])
-      |> IO.iodata_to_binary()
-
-    rand = :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)
-    "#{stem}-#{ts}-#{rand}"
-  end
-
-  defp move_directory(src, dest) do
-    case File.rename(src, dest) do
-      :ok ->
-        :ok
-
-      {:error, :exdev} ->
-        case File.cp_r(src, dest) do
-          {:ok, _} -> :ok
-          {:error, reason, file} -> {:error, "failed copying #{file}: #{inspect(reason)}"}
-        end
-
-      {:error, reason} ->
-        {:error, "failed moving bundle to #{dest}: #{inspect(reason)}"}
-    end
-  end
-
-  defp atomic_switch_symlink(link_path, target) do
-    parent = Path.dirname(link_path)
-    rand = :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
-    stage = Path.join(parent, ".current-#{rand}")
-
-    with :ok <- File.ln_s(target, stage) do
-      case File.rename(stage, link_path) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          File.rm(stage)
-          {:error, "failed to switch symlink #{link_path}: #{inspect(reason)}"}
-      end
-    else
-      {:error, reason} -> {:error, "failed to stage symlink #{stage}: #{inspect(reason)}"}
-    end
-  end
-
-  defp link_tool(target, link_path) do
-    atomic_switch_symlink(link_path, target)
-  end
-
-  defp maybe_link_import(dest, current_link, bin_dir) do
-    if executable_file?(Path.join(dest, "bin/hi-import")) do
-      link_tool(Path.join(current_link, "bin/hi-import"), Path.join(bin_dir, "hi-import"))
-    else
-      :ok
-    end
-  end
-
-  defp maybe_link_mcp(dest, current_link, bin_dir) do
-    if executable_file?(Path.join(dest, "bin/hi-mcp")) do
-      link_tool(Path.join(current_link, "bin/hi-mcp"), Path.join(bin_dir, "hi-mcp"))
-    else
-      :ok
-    end
-  end
-
-  defp maybe_setup_service(:skip_service, _os, _current_link, _data_dir, _log), do: :ok
-
-  defp maybe_setup_service(:install_service, "darwin", current_link, data_dir, log) do
-    with :ok <- File.mkdir_p(data_dir),
-         :ok <- File.chmod(data_dir, 0o700) do
-      hi = Path.join(current_link, "bin/hi")
-      launcher = Path.join(current_link, "bin/h-daemon")
-
-      args =
-        case run_cmd_bounded(
-               hi,
-               ["daemon", "check-service", "--data-dir", data_dir],
-               [{"H_DATA_DIR", data_dir}]
-             ) do
-          {:ok, _, 0} -> ["daemon", "restart-service"]
-          _ -> ["daemon", "install-service", "--launcher", launcher]
-        end
-
-      case run_cmd_bounded(hi, args, [{"H_DATA_DIR", data_dir}]) do
-        {:ok, out, 0} ->
-          if String.trim(out) != "", do: log.(String.trim(out))
-          :ok
-
-        {:ok, out, code} ->
-          {:error, "hi #{Enum.join(args, " ")} exited #{code}: #{String.trim(out)}"}
-
-        {:error, :timeout} ->
-          {:error, "hi #{Enum.join(args, " ")} timed out"}
-
-        {:error, {:spawn_failed, reason}} ->
-          {:error, "hi #{Enum.join(args, " ")} failed to start (#{inspect(reason)})"}
-      end
-    end
-  end
-
-  defp maybe_setup_service(:install_service, "linux", current_link, data_dir, log) do
-    xdg = System.get_env("XDG_CONFIG_HOME") || Path.join(System.user_home!(), ".config")
-    unit_dir = Path.join(xdg, "systemd/user")
-    unit_path = Path.join(unit_dir, "harness-daemon.service")
-    launcher = Path.join(current_link, "bin/h-daemon")
-
-    with :ok <- validate_systemd_path(launcher),
-         :ok <- validate_systemd_path(data_dir),
-         :ok <- File.mkdir_p(data_dir),
-         :ok <- File.chmod(data_dir, 0o700),
-         :ok <- File.mkdir_p(unit_dir),
-         :ok <- File.write(unit_path, systemd_unit_text(launcher, data_dir)),
-         :ok <- File.chmod(unit_path, 0o600),
-         :ok <- run_systemctl(["--user", "daemon-reload"]),
-         :ok <- run_systemctl(["--user", "enable", "harness-daemon.service"]),
-         :ok <- run_systemctl(["--user", "restart", "harness-daemon.service"]) do
-      log.("Installed systemd user service: #{unit_path}")
-      :ok
-    end
-  end
-
-  defp validate_systemd_path(path) do
-    if String.contains?(path, ["\n", "\r", "\""]) do
-      {:error, "service path contains unsupported characters: #{inspect(path)}"}
-    else
-      :ok
-    end
-  end
-
-  defp systemd_unit_text(launcher, data_dir) do
-    """
-    [Unit]
-    Description=Harness (H) Daemon
-    After=network-online.target
-
-    [Service]
-    Type=simple
-    ExecStart="#{launcher}" --data-dir "#{data_dir}"
-    WorkingDirectory=#{data_dir}
-    Restart=on-failure
-    RestartSec=5
-    TimeoutStopSec=660
-
-    [Install]
-    WantedBy=default.target
-    """
-  end
-
-  defp run_systemctl(args) do
-    case System.find_executable("systemctl") do
-      nil ->
-        {:error, "systemctl is required for --service on Linux"}
-
-      exe ->
-        case run_cmd_bounded(exe, args, []) do
-          {:ok, _out, 0} ->
-            :ok
-
-          {:ok, out, code} ->
-            {:error, "systemctl #{Enum.join(args, " ")} exited #{code}: #{String.trim(out)}"}
-
-          {:error, :timeout} ->
-            {:error, "systemctl #{Enum.join(args, " ")} timed out"}
-
-          {:error, {:spawn_failed, reason}} ->
-            {:error, "systemctl #{Enum.join(args, " ")} failed to start (#{inspect(reason)})"}
-        end
-    end
-  end
-
-  @max_cmd_output_bytes 262_144
-
-  defp run_cmd_bounded(exe, args, env, timeout_ms \\ 60_000) do
-    env_opts =
-      Enum.map(env, fn {k, v} ->
-        {String.to_charlist(k), String.to_charlist(v)}
-      end)
-
-    port =
-      Port.open({:spawn_executable, exe}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        :stderr_to_stdout,
-        args: args,
-        env: env_opts
-      ])
-
-    os_pid =
-      case Port.info(port, :os_pid) do
-        {:os_pid, pid} -> pid
-        _ -> nil
-      end
-
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-
-    try do
-      case collect_cmd_port(port, [], 0, deadline) do
-        {:error, :timeout} = err ->
-          kill_cmd_os_pid(os_pid)
-          err
-
-        other ->
-          other
-      end
-    after
-      safe_close_cmd_port(port)
-      flush_cmd_port_messages(port)
-    end
-  rescue
-    e in ErlangError -> {:error, {:spawn_failed, e.original}}
-    ArgumentError -> {:error, {:spawn_failed, :badarg}}
-  end
-
-  defp collect_cmd_port(port, acc, bytes, deadline) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
-
-    receive do
-      {^port, {:data, chunk}} ->
-        if bytes < @max_cmd_output_bytes do
-          take = min(byte_size(chunk), @max_cmd_output_bytes - bytes)
-          part = binary_part(chunk, 0, take)
-          collect_cmd_port(port, [part | acc], bytes + take, deadline)
-        else
-          collect_cmd_port(port, acc, bytes, deadline)
-        end
-
-      {^port, {:exit_status, status}} ->
-        out =
-          acc
-          |> Enum.reverse()
-          |> IO.iodata_to_binary()
-          |> String.replace_invalid()
-
-        {:ok, out, status}
-    after
-      remaining ->
-        {:error, :timeout}
-    end
-  end
-
-  defp safe_close_cmd_port(port) do
-    if Port.info(port) != nil, do: Port.close(port)
-  catch
-    :error, :badarg -> :ok
-  end
-
-  defp flush_cmd_port_messages(port) do
-    receive do
-      {^port, _} -> flush_cmd_port_messages(port)
-    after
-      0 -> :ok
-    end
-  end
-
-  defp kill_cmd_os_pid(os_pid) when is_integer(os_pid) and os_pid > 0 do
-    case System.find_executable("kill") do
-      exe when is_binary(exe) ->
-        _ = System.cmd(exe, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
-        :ok
-
-      nil ->
-        :ok
-    end
-  rescue
-    _ -> :ok
-  end
-
-  defp kill_cmd_os_pid(_), do: :ok
-
-  defp with_temp_dir(fun) do
-    base = System.tmp_dir!()
-    rand = :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
-    dir = Path.join(base, "h-setup-#{rand}")
-    File.mkdir_p!(dir)
-
-    try do
-      fun.(dir)
-    after
-      File.rm_rf(dir)
     end
   end
 end

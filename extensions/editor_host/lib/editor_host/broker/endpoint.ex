@@ -11,8 +11,23 @@ defmodule Extensions.EditorHost.Broker.Endpoint do
 
   alias Extensions.EditorHost.Broker.Endpoint.{Router, UnixListener}
 
+  @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) when is_list(opts) do
     Supervisor.start_link(__MODULE__, opts)
+  end
+
+  @doc false
+  @spec start_link_with_info(keyword()) ::
+          {:ok, pid(), non_neg_integer() | nil} | {:error, term()}
+  def start_link_with_info(opts) do
+    case start_link(opts) do
+      {:ok, sup} ->
+        port = find_http_port(sup)
+        {:ok, sup, port}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @impl true
@@ -27,26 +42,6 @@ defmodule Extensions.EditorHost.Broker.Endpoint do
       |> maybe_add_unix(socket_path, broker)
 
     Supervisor.init(children, strategy: :one_for_one)
-  end
-
-  def child_spec(opts) do
-    %{
-      id: __MODULE__,
-      start: {__MODULE__, :start_link, [opts]},
-      type: :supervisor
-    }
-  end
-
-  @doc false
-  def start_link_with_info(opts) do
-    case start_link(opts) do
-      {:ok, sup} ->
-        port = find_http_port(sup)
-        {:ok, sup, port}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
   end
 
   defp find_http_port(sup) do

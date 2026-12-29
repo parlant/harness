@@ -85,6 +85,8 @@ defmodule H.WorkspaceLease do
   end
 
   @doc "Requests cancellation by the current owner; never forcibly clears a live lease."
+  @spec stop_holder(server(), workspace_key(), holder_key(), reference(), String.t()) ::
+          :ok | {:error, :stale_wait}
   def stop_holder(server, workspace_key, holder_key, token, lease_id)
       when is_valid_workspace_key(workspace_key) do
     GenServer.call(
@@ -94,6 +96,8 @@ defmodule H.WorkspaceLease do
   end
 
   @doc false
+  @spec safe_stop_holder(server() | nil, term(), holder_key(), term(), term()) ::
+          :ok | {:error, :stale_wait}
   def safe_stop_holder(nil, _workspace_key, _holder_key, _token, _lease_id),
     do: {:error, :stale_wait}
 
@@ -107,6 +111,7 @@ defmodule H.WorkspaceLease do
   def safe_stop_holder(_server, _workspace_key, _holder_key, _token, _lease_id),
     do: {:error, :stale_wait}
 
+  @spec current?(server(), workspace_key(), holder_key(), String.t()) :: boolean()
   def current?(server, workspace_key, holder_key, lease_id)
       when is_valid_workspace_key(workspace_key) do
     GenServer.call(
@@ -193,7 +198,7 @@ defmodule H.WorkspaceLease do
 
         state = %{
           state
-          | waiters: Map.update(state.waiters, cwd, [waiter], &append_waiter(&1, waiter)),
+          | waiters: Map.update(state.waiters, cwd, [waiter], &(&1 ++ [waiter])),
             monitors: Map.put(state.monitors, ref, {:waiter, cwd})
         }
 
@@ -321,8 +326,6 @@ defmodule H.WorkspaceLease do
         end
     end
   end
-
-  defp append_waiter(waiters, waiter), do: Enum.reverse([waiter | Enum.reverse(waiters)])
 
   defp normalize_workspace_key(cwd) when is_binary(cwd), do: {"host", Path.expand(cwd)}
   defp normalize_workspace_key({"host", cwd}) when is_binary(cwd), do: {"host", Path.expand(cwd)}

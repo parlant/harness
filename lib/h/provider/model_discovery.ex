@@ -52,6 +52,22 @@ defmodule H.Provider.ModelDiscovery do
     end
   end
 
+  @doc false
+  def fetch_providers(providers, fetch, config) do
+    for provider <- providers, into: %{} do
+      result =
+        try do
+          with {:ok, rows} <- fetch.(provider, config), do: normalize_rows(rows, provider)
+        rescue
+          _ -> :error
+        catch
+          _, _ -> :error
+        end
+
+      {provider, result}
+    end
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -106,6 +122,7 @@ defmodule H.Provider.ModelDiscovery do
     end
   end
 
+  @impl true
   def handle_info({ref, results}, %{worker: %{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
 
@@ -132,10 +149,12 @@ defmodule H.Provider.ModelDiscovery do
      |> schedule_refresh()}
   end
 
+  @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{worker: %{ref: ref}} = state) do
     {:noreply, %{state | worker: nil} |> schedule_refresh()}
   end
 
+  @impl true
   def handle_info(:check_config, state) do
     next = state |> reload_config() |> schedule_check()
 
@@ -156,10 +175,12 @@ defmodule H.Provider.ModelDiscovery do
     end
   end
 
+  @impl true
   def handle_info({:EXIT, sup, reason}, %{owned_task_sup?: true, task_sup: sup} = state) do
     {:stop, {:task_supervisor_down, reason}, state}
   end
 
+  @impl true
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
@@ -185,22 +206,6 @@ defmodule H.Provider.ModelDiscovery do
     :ok
   catch
     :exit, _ -> :ok
-  end
-
-  @doc false
-  def fetch_providers(providers, fetch, config) do
-    for provider <- providers, into: %{} do
-      result =
-        try do
-          with {:ok, rows} <- fetch.(provider, config), do: normalize_rows(rows, provider)
-        rescue
-          _ -> :error
-        catch
-          _, _ -> :error
-        end
-
-      {provider, result}
-    end
   end
 
   defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}

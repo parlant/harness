@@ -229,58 +229,6 @@ defmodule H.ExecutionEnv.Remote do
     })
   end
 
-  defp ensure_node_connected(node, _cookie, _connect?) when node == node(), do: :ok
-
-  defp ensure_node_connected(node, cookie, connect?) do
-    cond do
-      not Node.alive?() ->
-        {:error, :node_not_distributed}
-
-      node in Node.list() ->
-        :ok
-
-      not connect? ->
-        {:error, :node_unreachable}
-
-      true ->
-        if is_atom(cookie) and not is_nil(cookie), do: Node.set_cookie(node, cookie)
-
-        case Node.connect(node) do
-          true -> :ok
-          _ -> {:error, :node_unreachable}
-        end
-    end
-  end
-
-  defp safe_descriptor(%Client{} = client) do
-    case Client.fetch_descriptor(client) do
-      {:ok, desc} -> {:ok, desc}
-      {:error, _} = err -> err
-    end
-  end
-
-  defp safe_descriptor(agent) do
-    {:ok, RemoteAgent.descriptor(agent)}
-  catch
-    :exit, reason -> {:error, {:agent_down, reason}}
-  end
-
-  defp resolve_initial_cwd(_agent, descriptor, nil), do: {:ok, descriptor.cwd}
-
-  defp resolve_initial_cwd(agent, _descriptor, path) when is_binary(path) do
-    if String.contains?(path, <<0>>) or not String.starts_with?(path, "/") do
-      {:error, :invalid_posix_cwd}
-    else
-      RemoteAgent.resolve_path(agent, path, cwd: "/")
-    end
-  end
-
-  defp validate_default_exec_opts!(list) when is_list(list), do: list
-
-  defp validate_default_exec_opts!(other) do
-    raise ArgumentError, "expected keyword list :default_exec_opts, got: #{inspect(other)}"
-  end
-
   @impl true
   def env_id(%{env_id: env_id}), do: env_id
 
@@ -345,5 +293,57 @@ defmodule H.ExecutionEnv.Remote do
       |> Keyword.put(:cwd, state.cwd)
 
     RemoteAgent.exec(state.agent, command, exec_opts)
+  end
+
+  defp ensure_node_connected(node, _cookie, _connect?) when node == node(), do: :ok
+
+  defp ensure_node_connected(node, cookie, connect?) do
+    cond do
+      not Node.alive?() ->
+        {:error, :node_not_distributed}
+
+      node in Node.list() ->
+        :ok
+
+      not connect? ->
+        {:error, :node_unreachable}
+
+      true ->
+        if is_atom(cookie) and not is_nil(cookie), do: Node.set_cookie(node, cookie)
+
+        case Node.connect(node) do
+          true -> :ok
+          _ -> {:error, :node_unreachable}
+        end
+    end
+  end
+
+  defp safe_descriptor(%Client{} = client) do
+    case Client.fetch_descriptor(client) do
+      {:ok, desc} -> {:ok, desc}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp safe_descriptor(agent) do
+    {:ok, RemoteAgent.descriptor(agent)}
+  catch
+    :exit, reason -> {:error, {:agent_down, reason}}
+  end
+
+  defp resolve_initial_cwd(_agent, descriptor, nil), do: {:ok, descriptor.cwd}
+
+  defp resolve_initial_cwd(agent, _descriptor, path) when is_binary(path) do
+    if String.contains?(path, <<0>>) or not String.starts_with?(path, "/") do
+      {:error, :invalid_posix_cwd}
+    else
+      RemoteAgent.resolve_path(agent, path, cwd: "/")
+    end
+  end
+
+  defp validate_default_exec_opts!(list) when is_list(list), do: list
+
+  defp validate_default_exec_opts!(other) do
+    raise ArgumentError, "expected keyword list :default_exec_opts, got: #{inspect(other)}"
   end
 end

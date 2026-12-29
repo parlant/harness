@@ -759,7 +759,9 @@ defmodule H.AccountsTest do
       assert H.Accounts.active_refresh_count(pid, 1_000) == 0
 
       # Killing the login worker transitions receipt to failed/login_worker_lost and restores idle?
+      worker_mon = Process.monitor(login_worker)
       Process.exit(login_worker, :kill)
+      assert_receive {:DOWN, ^worker_mon, :process, ^login_worker, :killed}
       _ = :sys.get_state(pid)
       assert H.Accounts.idle?(pid, 1_000)
 

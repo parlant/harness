@@ -24,28 +24,25 @@ defmodule H.ExecutionEnv.Host.Exec do
   def exec(state, command, opts \\ []) when is_list(opts) do
     with {:ok, exe_path, args} <- resolve_command(command),
          :ok <- ensure_cwd_dir(state.cwd) do
-      timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
-      window_bytes = Keyword.get(opts, :window_bytes, @default_read_bytes)
-      window_lines = Keyword.get(opts, :window_lines, @default_read_lines)
-      abort_ref = Keyword.get(opts, :abort_ref)
-      on_output = Keyword.get(opts, :on_output)
-      env = build_sanitized_env(state.env_overrides, Keyword.get(opts, :env, %{}))
-
-      output_opts = Keyword.take(opts, [:raw_output, :spill_output])
-
-      run_port(
-        exe_path,
-        args,
-        state.cwd,
-        env,
-        timeout_ms,
-        window_bytes,
-        window_lines,
-        abort_ref,
-        on_output,
-        output_opts
-      )
+      run_port(%{
+        exe_path: exe_path,
+        args: args,
+        cwd: state.cwd,
+        env: build_sanitized_env(state.env_overrides, Keyword.get(opts, :env, %{})),
+        timeout_ms: Keyword.get(opts, :timeout_ms, @default_timeout_ms),
+        window_bytes: Keyword.get(opts, :window_bytes, @default_read_bytes),
+        window_lines: Keyword.get(opts, :window_lines, @default_read_lines),
+        abort_ref: Keyword.get(opts, :abort_ref),
+        on_output: Keyword.get(opts, :on_output),
+        output_opts: Keyword.take(opts, [:raw_output, :spill_output])
+      })
     end
+  end
+
+  @doc false
+  def reaper_loop(caller, os_pid) do
+    ref = Process.monitor(caller)
+    reaper_wait(ref, os_pid)
   end
 
   # --- Command & environment preparation ---
@@ -106,18 +103,18 @@ defmodule H.ExecutionEnv.Host.Exec do
 
   # --- Port execution & OS PGID reaper ---
 
-  defp run_port(
-         exe_path,
-         args,
-         cwd,
-         env,
-         timeout_ms,
-         window_bytes,
-         window_lines,
-         abort_ref,
-         on_output,
-         output_opts
-       ) do
+  defp run_port(%{
+         exe_path: exe_path,
+         args: args,
+         cwd: cwd,
+         env: env,
+         timeout_ms: timeout_ms,
+         window_bytes: window_bytes,
+         window_lines: window_lines,
+         abort_ref: abort_ref,
+         on_output: on_output,
+         output_opts: output_opts
+       }) do
     caller = self()
     reaper_pid = spawn(__MODULE__, :reaper_loop, [caller, nil])
 
@@ -219,12 +216,6 @@ defmodule H.ExecutionEnv.Host.Exec do
     end
   catch
     :error, :badarg -> :ok
-  end
-
-  @doc false
-  def reaper_loop(caller, os_pid) do
-    ref = Process.monitor(caller)
-    reaper_wait(ref, os_pid)
   end
 
   defp reaper_wait(ref, os_pid) do

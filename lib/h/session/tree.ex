@@ -8,13 +8,11 @@ defmodule H.Session.Tree do
   without ever leaking raw base64 payloads or unbounded tool outputs.
   """
 
+  alias H.Schema
+
   @max_nodes 5_000
   @max_preview_graphemes 200
   @max_tool_arg_graphemes 80
-
-  @doc "Maximum number of entry nodes included in a single tree response."
-  @spec max_nodes() :: pos_integer()
-  def max_nodes, do: @max_nodes
 
   @doc """
   Builds `{conversations_wire, nodes_wire, truncated?}` from a native
@@ -191,14 +189,14 @@ defmodule H.Session.Tree do
     Enum.reduce(entries, %{}, fn entry, acc ->
       if entry_kind(entry) == "assistant" do
         data = entry_data(entry)
-        tool_calls = fetch(data, :tool_calls)
+        tool_calls = Schema.get_field(data, :tool_calls, nil, prefer: :atom)
 
         if is_list(tool_calls) do
           Enum.reduce(tool_calls, acc, fn tc, tc_acc ->
             if is_map(tc) do
               call_id = fetch_string(tc, :id)
               name = fetch_string(tc, :name)
-              args = fetch(tc, :arguments) || %{}
+              args = Schema.get_field(tc, :arguments, nil, prefer: :atom) || %{}
 
               if is_binary(call_id) and call_id != "" do
                 Map.put(tc_acc, call_id, %{
@@ -228,7 +226,7 @@ defmodule H.Session.Tree do
     cid = entry_cid_str(entry)
     kind = entry_kind(entry) || "unknown"
     data = entry_data(entry)
-    created_at = normalize_created_at(fetch(entry, :created_at))
+    created_at = normalize_created_at(Schema.get_field(entry, :created_at, nil, prefer: :atom))
 
     summary = summarize_entry(kind, data, tool_calls_index)
 
@@ -275,13 +273,18 @@ defmodule H.Session.Tree do
     has_text? = clean_text != ""
 
     finish_reason = fetch_string(data, :finish_reason) || fetch_string(data, :stop_reason)
-    aborted? = fetch(data, :aborted) == true or finish_reason == "aborted"
+
+    aborted? =
+      Schema.get_field(data, :aborted, nil, prefer: :atom) == true or finish_reason == "aborted"
 
     err_msg = extract_error_message(data)
-    is_error? = is_binary(err_msg) or finish_reason == "error" or fetch(data, :is_error) == true
+
+    is_error? =
+      is_binary(err_msg) or finish_reason == "error" or
+        Schema.get_field(data, :is_error, nil, prefer: :atom) == true
 
     tool_calls =
-      case fetch(data, :tool_calls) do
+      case Schema.get_field(data, :tool_calls, nil, prefer: :atom) do
         list when is_list(list) -> Enum.filter(list, &is_map/1)
         _ -> []
       end
@@ -326,7 +329,7 @@ defmodule H.Session.Tree do
         (matched_call && matched_call.name)
 
     args = (matched_call && matched_call.arguments) || %{}
-    is_error? = fetch(data, :is_error) == true
+    is_error? = Schema.get_field(data, :is_error, nil, prefer: :atom) == true
 
     preview = format_tool_result_preview(tool_name, args, data)
 
@@ -341,7 +344,7 @@ defmodule H.Session.Tree do
 
   defp summarize_entry("user_shell", data, _tool_calls_index) do
     include_in_context =
-      case fetch(data, :include_in_context) do
+      case Schema.get_field(data, :include_in_context, nil, prefer: :atom) do
         false -> false
         _ -> true
       end
@@ -349,8 +352,8 @@ defmodule H.Session.Tree do
     prefix = if include_in_context, do: "!", else: "!!"
     cmd = fetch_string(data, :command) || ""
     preview = sanitize_preview("#{prefix}#{cmd}")
-    aborted? = fetch(data, :cancelled) == true
-    is_error? = fetch(data, :is_error) == true
+    aborted? = Schema.get_field(data, :cancelled, nil, prefer: :atom) == true
+    is_error? = Schema.get_field(data, :is_error, nil, prefer: :atom) == true
 
     %{
       preview: preview,
@@ -396,7 +399,7 @@ defmodule H.Session.Tree do
 
   defp format_assistant_tool_calls([tc]) do
     name = fetch_string(tc, :name) || "tool"
-    args = fetch(tc, :arguments)
+    args = Schema.get_field(tc, :arguments, nil, prefer: :atom)
     arg_summary = tool_arg_hint(name, if(is_map(args), do: args, else: %{}))
 
     if is_binary(arg_summary) and arg_summary != "" do
@@ -457,7 +460,7 @@ defmodule H.Session.Tree do
   defp tool_arg_hint(_name, _args), do: nil
 
   defp tool_result_details_hint(name, data) when is_map(data) do
-    details = fetch(data, :details)
+    details = Schema.get_field(data, :details, nil, prefer: :atom)
 
     if is_map(details) do
       case name do
@@ -493,7 +496,7 @@ defmodule H.Session.Tree do
   end
 
   defp extract_text_and_attachment(data) when is_map(data) do
-    case fetch(data, :content) do
+    case Schema.get_field(data, :content, nil, prefer: :atom) do
       blocks when is_list(blocks) ->
         {texts_rev, has_non_text?} =
           Enum.reduce(blocks, {[], false}, fn block, {texts, non_text} ->
@@ -552,26 +555,25 @@ defmodule H.Session.Tree do
   defp extract_text_and_attachment(_), do: {"", false}
 
   defp extract_error_message(data) when is_map(data) do
+    error_val = Schema.get_field(data, :error, nil, prefer: :atom)
+
     cond do
-      is_binary(fetch(data, :error_message)) and fetch(data, :error_message) != "" ->
-        fetch(data, :error_message)
+      is_binary(fetch_string(data, :error_message)) and fetch_string(data, :error_message) != "" ->
+        fetch_string(data, :error_message)
 
-      is_binary(fetch(data, :errorMessage)) and fetch(data, :errorMessage) != "" ->
-        fetch(data, :errorMessage)
+      is_binary(fetch_string(data, :errorMessage)) and fetch_string(data, :errorMessage) != "" ->
+        fetch_string(data, :errorMessage)
 
-      is_binary(fetch(data, :error)) and fetch(data, :error) != "" ->
-        fetch(data, :error)
+      is_binary(error_val) and error_val != "" ->
+        error_val
 
-      is_map(fetch(data, :error)) ->
-        err = fetch(data, :error)
-        fetch_string(err, :message) || fetch_string(err, :code) || "(error)"
+      is_map(error_val) ->
+        fetch_string(error_val, :message) || fetch_string(error_val, :code) || "(error)"
 
       true ->
         nil
     end
   end
-
-  defp extract_error_message(_), do: nil
 
   defp sanitize_preview(nil), do: ""
 
@@ -607,15 +609,15 @@ defmodule H.Session.Tree do
 
   # Entry field extraction (handles both atom-keyed native entries and string-keyed archive entries)
 
-  defp entry_id_int(entry) do
-    case fetch(entry, :id) do
+  defp entry_id_int(entry) when is_map(entry) do
+    case Schema.get_field(entry, :id, nil, prefer: :atom) do
       id when is_integer(id) -> id
       id when is_binary(id) -> String.to_integer(id)
     end
   end
 
-  defp entry_cid_str(entry) do
-    case fetch(entry, :conversation_id) do
+  defp entry_cid_str(entry) when is_map(entry) do
+    case Schema.get_field(entry, :conversation_id, nil, prefer: :atom) do
       cid when is_integer(cid) -> Integer.to_string(cid)
       cid when is_binary(cid) -> cid
       _ -> "1"
@@ -624,29 +626,24 @@ defmodule H.Session.Tree do
 
   defp entry_kind(entry), do: fetch_string(entry, :kind)
 
-  defp entry_data(entry) do
-    case fetch(entry, :data) do
+  defp entry_data(entry) when is_map(entry) do
+    case Schema.get_field(entry, :data, nil, prefer: :atom) do
       d when is_map(d) -> d
       _ -> %{}
     end
   end
 
+  defp entry_data(_), do: %{}
+
   defp normalize_created_at(ts) when is_integer(ts), do: ts
   defp normalize_created_at(_), do: nil
 
-  defp fetch(map, key) when is_map(map) and is_atom(key) do
-    case Map.fetch(map, key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, Atom.to_string(key))
-    end
-  end
-
-  defp fetch(_map, _key), do: nil
-
-  defp fetch_string(map, key) do
-    case fetch(map, key) do
+  defp fetch_string(map, key) when is_map(map) and is_atom(key) do
+    case Schema.get_field(map, key, nil, prefer: :atom) do
       val when is_binary(val) -> val
       _ -> nil
     end
   end
+
+  defp fetch_string(_map, _key), do: nil
 end

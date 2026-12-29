@@ -48,6 +48,8 @@ defmodule H.Provider.ReqLLM.Catalog do
     ]
   }
 
+  @doc "Lists configured stock and OpenAI-compatible models for `config`."
+  @spec list_models(map()) :: [map()]
   def list_models(config) when is_map(config) do
     stock_models(config) ++ compatible_models(config)
   end
@@ -56,6 +58,7 @@ defmodule H.Provider.ReqLLM.Catalog do
   Lists the bounded stock catalog, independent of provider selection and model
   overrides. Codex entries may include a sanitized availability annotation.
   """
+  @spec list_all_stock_models(map()) :: [map()]
   def list_all_stock_models(config) when is_map(config) do
     overlay = ModelDiscovery.snapshot(config[:model_discovery])
     models = Enum.flat_map(@stock_providers, &models_for_provider(&1, overlay))
@@ -69,22 +72,11 @@ defmodule H.Provider.ReqLLM.Catalog do
     Enum.sort_by(models, & &1.id)
   end
 
-  defp stock_models(config) do
-    case Map.get(config, :models) do
-      list when is_list(list) ->
-        list
-        |> Enum.map(&project_model/1)
-        |> Enum.sort_by(& &1.id)
-
-      nil ->
-        fetch_stock_models(
-          config,
-          Settings.read(config),
-          ModelDiscovery.snapshot(config[:model_discovery])
-        )
-    end
-  end
-
+  @doc """
+  Selects the default `"provider:model_id"` for `config`, falling back to
+  `"openai:gpt-5.4"` when no configured candidate is available.
+  """
+  @spec default_model(map()) :: String.t()
   def default_model(config \\ %{}) when is_map(config) do
     settings = Settings.read(config)
 
@@ -104,12 +96,8 @@ defmodule H.Provider.ReqLLM.Catalog do
     end
   end
 
-  # Discovery is additive; background refresh must not select a new default.
-  defp default_candidates(%{models: models} = config, _settings) when is_list(models),
-    do: stock_models(config)
-
-  defp default_candidates(config, settings), do: fetch_stock_models(config, settings, {%{}, %{}})
-
+  @doc "Returns the context window token limit for `model_spec`, or `nil` if unknown."
+  @spec context_window(term(), map()) :: pos_integer() | nil
   def context_window(model_spec, config \\ %{}) do
     model =
       case Compatible.provider_for_model(config[:compatible_providers] || %{}, model_spec) do
@@ -126,12 +114,56 @@ defmodule H.Provider.ReqLLM.Catalog do
     get_nested(model, [:limits, :context])
   end
 
+  @doc "Resolves `model_spec` against discovery/override overlays and bundled `LLMDB` metadata."
+  @spec resolve_model(term(), map()) :: {:ok, LLMDB.Model.t()} | {:error, term()}
   def resolve_model(model_spec, config \\ %{}) do
     case overlay_model(model_spec, ModelDiscovery.snapshot(config[:model_discovery])) do
       %LLMDB.Model{} = model -> {:ok, model}
       nil -> resolve_bundled_model(model_spec)
     end
   end
+
+  @doc "Safely traverses a nested map or struct path (atom or string keys) without creating atoms."
+  @spec get_nested(term(), [atom() | String.t()]) :: term()
+  def get_nested(nil, _keys), do: nil
+  def get_nested(val, []), do: val
+
+  def get_nested(map, [key | rest]) when is_map(map) do
+    next =
+      case Map.fetch(map, key) do
+        {:ok, val} ->
+          val
+
+        :error ->
+          if is_atom(key), do: Map.get(map, Atom.to_string(key)), else: nil
+      end
+
+    get_nested(next, rest)
+  end
+
+  def get_nested(_, _), do: nil
+
+  defp stock_models(config) do
+    case Map.get(config, :models) do
+      list when is_list(list) ->
+        list
+        |> Enum.map(&project_model/1)
+        |> Enum.sort_by(& &1.id)
+
+      nil ->
+        fetch_stock_models(
+          config,
+          Settings.read(config),
+          ModelDiscovery.snapshot(config[:model_discovery])
+        )
+    end
+  end
+
+  # Discovery is additive; background refresh must not select a new default.
+  defp default_candidates(%{models: models} = config, _settings) when is_list(models),
+    do: stock_models(config)
+
+  defp default_candidates(config, settings), do: fetch_stock_models(config, settings, {%{}, %{}})
 
   defp resolve_bundled_model(nil), do: {:error, {:invalid_model, "model is required"}}
 
@@ -357,21 +389,6 @@ defmodule H.Provider.ReqLLM.Catalog do
        |> Map.values()
        |> Enum.sort_by(& &1.id))
   end
-
-  def get_nested(nil, _keys), do: nil
-  def get_nested(val, []), do: val
-
-  def get_nested(map, [key | rest]) when is_map(map) do
-    next =
-      case Map.fetch(map, key) do
-        {:ok, val} -> val
-        :error -> Map.get(map, Atom.to_string(key))
-      end
-
-    get_nested(next, rest)
-  end
-
-  def get_nested(_, _), do: nil
 
   # Internal catalog resolution
 

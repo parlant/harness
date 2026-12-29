@@ -64,10 +64,6 @@ defmodule H.Provider.Compatible do
 
   def parse_edit(_), do: {:error, :invalid_provider_config}
 
-  defp ensure_provider_id(id) do
-    if provider_id?(id), do: :ok, else: {:error, :invalid_provider_config}
-  end
-
   def parse_remove(%{"id" => id, "revision" => revision} = params)
       when map_size(params) == 2 and is_binary(revision) and byte_size(revision) == 43 do
     if provider_id?(id), do: {:ok, {id, revision}}, else: {:error, :invalid_provider_config}
@@ -109,6 +105,19 @@ defmodule H.Provider.Compatible do
       {:error, _} = error -> error
       _ -> {:error, :invalid_provider_config}
     end
+  end
+
+  def provider_for_model(providers, spec) when is_binary(spec) do
+    case String.split(spec, ":", parts: 2) do
+      [id, model] when is_map_key(providers, id) -> {id, providers[id], model}
+      _ -> nil
+    end
+  end
+
+  def provider_for_model(_providers, _spec), do: nil
+
+  defp ensure_provider_id(id) do
+    if provider_id?(id), do: :ok, else: {:error, :invalid_provider_config}
   end
 
   defp ensure_known_provider(providers, id) when is_map_key(providers, id), do: :ok
@@ -264,13 +273,4 @@ defmodule H.Provider.Compatible do
       end
     end)
   end
-
-  def provider_for_model(providers, spec) when is_binary(spec) do
-    case String.split(spec, ":", parts: 2) do
-      [id, model] when is_map_key(providers, id) -> {id, providers[id], model}
-      _ -> nil
-    end
-  end
-
-  def provider_for_model(_providers, _spec), do: nil
 end

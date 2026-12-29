@@ -36,22 +36,6 @@ defmodule H.Daemon.Maintenance do
     :exit, _ -> {:error, :daemon_unavailable}
   end
 
-  defp ensure_managed_runtime(opts) do
-    case opts[:maintenance_table] do
-      table when is_reference(table) ->
-        if :ets.lookup_element(table, :managed, 2, false) == true do
-          :ok
-        else
-          {:error, :shutdown_not_supported}
-        end
-
-      _ ->
-        {:error, :shutdown_not_supported}
-    end
-  rescue
-    ArgumentError -> {:error, :daemon_unavailable}
-  end
-
   def extensions_status(opts) do
     case opts[:maintenance_table] do
       table when is_reference(table) ->
@@ -82,5 +66,21 @@ defmodule H.Daemon.Maintenance do
     end
   catch
     :exit, _ -> {:error, :daemon_unavailable}
+  end
+
+  defp ensure_managed_runtime(opts) do
+    case opts[:maintenance_table] do
+      table when is_reference(table) ->
+        if :ets.lookup_element(table, :managed, 2, false) == true do
+          :ok
+        else
+          {:error, :shutdown_not_supported}
+        end
+
+      _ ->
+        {:error, :shutdown_not_supported}
+    end
+  rescue
+    ArgumentError -> {:error, :daemon_unavailable}
   end
 end

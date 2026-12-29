@@ -5,6 +5,8 @@ defmodule H.Tools.Read do
 
   @behaviour H.Tool
 
+  alias H.Schema
+
   @default_limit 2_000
   @max_image_bytes 4_718_592
 
@@ -15,8 +17,6 @@ defmodule H.Tools.Read do
     ".gif" => "image/gif",
     ".webp" => "image/webp"
   }
-
-  alias H.Schema
 
   @impl true
   def name, do: "read"

@@ -4,6 +4,26 @@ defmodule H.Submission do
   fingerprinting and status transitions (`queued`, `placed`, `done`, `unanswered`, `withdrawn`).
   """
 
+  @storage_specs [
+    {:id, default: nil},
+    {:request_id, default: nil},
+    {:fingerprint, default: nil},
+    {:kind, default: nil},
+    {:status, default: nil},
+    {:conversation_id, default: nil},
+    {:entry_id, default: nil},
+    {:answer_entry_id, default: nil},
+    {:reason, default: nil},
+    {:notify, default: nil},
+    {:when_busy, default: nil},
+    {:when_idle, default: nil},
+    {:title, default: nil},
+    {:withdrawn, default: nil},
+    {:seq, default: nil},
+    {:created_at, default: nil},
+    {:updated_at, default: nil}
+  ]
+
   @type status :: String.t()
 
   @doc """
@@ -47,26 +67,6 @@ defmodule H.Submission do
       updated_at: Map.get(attrs, :updated_at, now)
     }
   end
-
-  @storage_specs [
-    {:id, default: nil},
-    {:request_id, default: nil},
-    {:fingerprint, default: nil},
-    {:kind, default: nil},
-    {:status, default: nil},
-    {:conversation_id, default: nil},
-    {:entry_id, default: nil},
-    {:answer_entry_id, default: nil},
-    {:reason, default: nil},
-    {:notify, default: nil},
-    {:when_busy, default: nil},
-    {:when_idle, default: nil},
-    {:title, default: nil},
-    {:withdrawn, default: nil},
-    {:seq, default: nil},
-    {:created_at, default: nil},
-    {:updated_at, default: nil}
-  ]
 
   @doc "Normalizes a stored submission map (atom or string keys after file reload)."
   @spec from_storage(map()) :: map()

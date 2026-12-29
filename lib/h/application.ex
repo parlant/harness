@@ -7,15 +7,6 @@ defmodule H.Application do
   """
   use Application
 
-  @impl true
-  def start(_type, args) do
-    Supervisor.start_link(children(args),
-      strategy: :one_for_one,
-      max_restarts: 0,
-      name: H.Supervisor
-    )
-  end
-
   @doc false
   def supervisor_running?, do: Process.whereis(H.Supervisor) != nil
 
@@ -26,11 +17,6 @@ defmodule H.Application do
       result -> result
     end
   end
-
-  defp unwrap_start_reason({:shutdown, {:failed_to_start_child, _, inner}}),
-    do: unwrap_start_reason(inner)
-
-  defp unwrap_start_reason(reason), do: reason
 
   @doc false
   def stop_instance do
@@ -72,4 +58,18 @@ defmodule H.Application do
       []
     end
   end
+
+  @impl true
+  def start(_type, args) do
+    Supervisor.start_link(children(args),
+      strategy: :one_for_one,
+      max_restarts: 0,
+      name: H.Supervisor
+    )
+  end
+
+  defp unwrap_start_reason({:shutdown, {:failed_to_start_child, _, inner}}),
+    do: unwrap_start_reason(inner)
+
+  defp unwrap_start_reason(reason), do: reason
 end

@@ -1,11 +1,12 @@
 defmodule HWeb.Markdown do
   @moduledoc "Renders untrusted Markdown as a restricted set of HTML elements."
 
-  alias HWeb.{ReviewPath, WorkspaceMedia}
-
   use Phoenix.Component
+
   import HWeb.CoreComponents, only: [icon: 1]
-  import Phoenix.HTML, only: [attributes_escape: 1, html_escape: 1, raw: 1]
+  import Phoenix.HTML, only: [attributes_escape: 1, raw: 1]
+
+  alias HWeb.{ReviewPath, WorkspaceMedia}
 
   @elements ~w(p h1 h2 h3 h4 h5 h6 strong em del blockquote ul ol li pre code table thead tbody tr th td)
   @console_languages ~w(console shell-session sh-session bash-session terminal bash sh shell zsh fish powershell)
@@ -19,7 +20,9 @@ defmodule HWeb.Markdown do
 
   defp render_nodes(nodes, context), do: Enum.map(nodes, &render_node(&1, context))
 
-  defp render_node(text, _context) when is_binary(text), do: escaped(text)
+  defp render_node(text, _context) when is_binary(text),
+    do: Plug.HTML.html_escape_to_iodata(text)
+
   defp render_node({_, _, _, %{verbatim: true}}, _context), do: []
 
   defp render_node({"pre", _, [{"code", attrs, children, _}], _}, _context) do
@@ -87,7 +90,7 @@ defmodule HWeb.Markdown do
          {:ok, media} <- WorkspaceMedia.from_reference(session_id, path) do
       render_media(media, alt)
     else
-      _ -> escaped(alt)
+      _ -> Plug.HTML.html_escape_to_iodata(alt)
     end
   end
 
@@ -150,11 +153,6 @@ defmodule HWeb.Markdown do
         preload: "none"
       )
 
-    ["<video", attrs, ">", escaped(alt), "</video>"]
-  end
-
-  defp escaped(text) do
-    {:safe, iodata} = html_escape(text)
-    iodata
+    ["<video", attrs, ">", Plug.HTML.html_escape_to_iodata(alt), "</video>"]
   end
 end

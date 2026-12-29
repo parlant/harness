@@ -105,77 +105,6 @@ defmodule HWeb.ConversationComponents do
     """
   end
 
-  attr(:entry_id, :any, required: true)
-  attr(:copy_text, :string, default: nil)
-  attr(:status, :atom, default: nil)
-  attr(:can_fork?, :boolean, required: true)
-  attr(:edit?, :boolean, default: false)
-  attr(:child_sid, :string, default: nil)
-  attr(:copy_label, :string, default: "Copy message")
-
-  defp entry_toolbar(assigns) do
-    ~H"""
-    <footer class="entry-toolbar">
-      <span :if={@status == :aborted} class="entry-status is-warn">
-        <.icon name={:x} class="toolbar-icon" />
-        <span>Aborted</span>
-      </span>
-      <span :if={@status == :failed} class="entry-status is-danger">
-        <.icon name={:triangle_alert} class="toolbar-icon" />
-        <span>Failed</span>
-      </span>
-
-      <button
-        :if={@copy_text}
-        type="button"
-        class="toolbar-btn copy-btn"
-        data-copy-btn
-        data-copy-text={@copy_text}
-        aria-label={@copy_label}
-        title="Copy"
-      >
-        <.icon name={:copy} class="toolbar-icon icon-copy" />
-        <.icon name={:check} class="toolbar-icon icon-check" />
-        <span class="copy-feedback" aria-live="polite">Copied</span>
-      </button>
-
-      <button
-        :if={@can_fork? && @edit?}
-        type="button"
-        class="toolbar-btn edit-btn"
-        phx-click="edit_entry"
-        phx-value-entry_id={@entry_id}
-        aria-label={"Edit prompt at step ##{@entry_id}"}
-        title="Edit on a new branch"
-      >
-        <.icon name={:pencil} class="toolbar-icon" />
-        <span>Edit</span>
-      </button>
-      <button
-        :if={@can_fork? && !@edit?}
-        type="button"
-        class="toolbar-btn fork-btn"
-        phx-click="fork_entry"
-        phx-value-entry_id={@entry_id}
-        aria-label={"Fork from step ##{@entry_id}"}
-        title="Branch from here"
-      >
-        <.icon name={:git_branch} class="toolbar-icon" />
-        <span>Fork</span>
-      </button>
-      <.link
-        :if={@child_sid}
-        navigate={~p"/sessions/#{@child_sid}"}
-        class="toolbar-btn subagent-open-link"
-      >
-        Open subsession
-      </.link>
-
-      <span :if={@entry_id} class="entry-step-id mono">#{@entry_id}</span>
-    </footer>
-    """
-  end
-
   attr(:entry, :map, required: true)
   attr(:session_id, :string, default: nil)
   attr(:review_link, :any, default: nil)
@@ -211,16 +140,6 @@ defmodule HWeb.ConversationComponents do
       </p>
       <p :if={@kind == "user" and @text != ""} class="entry-text">{@text}</p>
     </div>
-    """
-  end
-
-  attr(:text, :string, required: true)
-  attr(:session_id, :string, default: nil)
-  attr(:review_link, :any, default: nil)
-
-  defp assistant_text(assigns) do
-    ~H"""
-    <div class="markdown">{Markdown.render(@text, @session_id, @review_link)}</div>
     """
   end
 
@@ -273,21 +192,6 @@ defmodule HWeb.ConversationComponents do
         {@label}
       </div>
     </div>
-    """
-  end
-
-  attr(:status, :atom, required: true)
-
-  defp activity_spinner(assigns) do
-    ~H"""
-    <.icon
-      :if={@status in [:working, :retrying]}
-      name={:loader_circle}
-      class="activity-spinner"
-      role="img"
-      aria-hidden={nil}
-      aria-label={if @status == :retrying, do: "Retrying", else: "Working"}
-    />
     """
   end
 
@@ -712,6 +616,102 @@ defmodule HWeb.ConversationComponents do
         </article>
       </details>
     </div>
+    """
+  end
+
+  attr(:entry_id, :any, required: true)
+  attr(:copy_text, :string, default: nil)
+  attr(:status, :atom, default: nil)
+  attr(:can_fork?, :boolean, required: true)
+  attr(:edit?, :boolean, default: false)
+  attr(:child_sid, :string, default: nil)
+  attr(:copy_label, :string, default: "Copy message")
+
+  defp entry_toolbar(assigns) do
+    ~H"""
+    <footer class="entry-toolbar">
+      <span :if={@status == :aborted} class="entry-status is-warn">
+        <.icon name={:x} class="toolbar-icon" />
+        <span>Aborted</span>
+      </span>
+      <span :if={@status == :failed} class="entry-status is-danger">
+        <.icon name={:triangle_alert} class="toolbar-icon" />
+        <span>Failed</span>
+      </span>
+
+      <button
+        :if={@copy_text}
+        type="button"
+        class="toolbar-btn copy-btn"
+        data-copy-btn
+        data-copy-text={@copy_text}
+        aria-label={@copy_label}
+        title="Copy"
+      >
+        <.icon name={:copy} class="toolbar-icon icon-copy" />
+        <.icon name={:check} class="toolbar-icon icon-check" />
+        <span class="copy-feedback" aria-live="polite">Copied</span>
+      </button>
+
+      <button
+        :if={@can_fork? && @edit?}
+        type="button"
+        class="toolbar-btn edit-btn"
+        phx-click="edit_entry"
+        phx-value-entry_id={@entry_id}
+        aria-label={"Edit prompt at step ##{@entry_id}"}
+        title="Edit on a new branch"
+      >
+        <.icon name={:pencil} class="toolbar-icon" />
+        <span>Edit</span>
+      </button>
+      <button
+        :if={@can_fork? && !@edit?}
+        type="button"
+        class="toolbar-btn fork-btn"
+        phx-click="fork_entry"
+        phx-value-entry_id={@entry_id}
+        aria-label={"Fork from step ##{@entry_id}"}
+        title="Branch from here"
+      >
+        <.icon name={:git_branch} class="toolbar-icon" />
+        <span>Fork</span>
+      </button>
+      <.link
+        :if={@child_sid}
+        navigate={~p"/sessions/#{@child_sid}"}
+        class="toolbar-btn subagent-open-link"
+      >
+        Open subsession
+      </.link>
+
+      <span :if={@entry_id} class="entry-step-id mono">#{@entry_id}</span>
+    </footer>
+    """
+  end
+
+  attr(:text, :string, required: true)
+  attr(:session_id, :string, default: nil)
+  attr(:review_link, :any, default: nil)
+
+  defp assistant_text(assigns) do
+    ~H"""
+    <div class="markdown">{Markdown.render(@text, @session_id, @review_link)}</div>
+    """
+  end
+
+  attr(:status, :atom, required: true)
+
+  defp activity_spinner(assigns) do
+    ~H"""
+    <.icon
+      :if={@status in [:working, :retrying]}
+      name={:loader_circle}
+      class="activity-spinner"
+      role="img"
+      aria-hidden={nil}
+      aria-label={if @status == :retrying, do: "Retrying", else: "Working"}
+    />
     """
   end
 

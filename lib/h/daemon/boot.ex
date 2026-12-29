@@ -84,6 +84,35 @@ defmodule H.Daemon.Boot do
     H.Daemon.backfill_catalog_branches(opts)
   end
 
+  @doc false
+  def compute_shutdown_timeout_ms(opts) do
+    base_floor_ms = env_or_opt_shutdown_timeout_ms(opts)
+    deadline = System.monotonic_time(:millisecond) + 2_000
+
+    session_remaining_ms =
+      Enum.reduce(live_session_pids(opts), 0, fn pid, acc ->
+        remaining = max(1, deadline - System.monotonic_time(:millisecond))
+        max(acc, H.Session.Server.max_worker_remaining_ms(pid, remaining))
+      end)
+
+    account_remaining_ms =
+      if H.Accounts.active_refresh_count(
+           opts[:accounts],
+           max(1, deadline - System.monotonic_time(:millisecond))
+         ) > 0 do
+        @account_refresh_timeout_ms
+      else
+        0
+      end
+
+    max_remaining_ms = max(session_remaining_ms, account_remaining_ms)
+
+    dynamic_required_ms =
+      if max_remaining_ms > 0, do: max_remaining_ms + @shutdown_commit_grace_ms, else: 0
+
+    max(base_floor_ms, dynamic_required_ms)
+  end
+
   @impl true
   def init(%{opts: opts, ext_state: ext_state}) do
     summary = H.Extensions.summarize(ext_state)
@@ -117,19 +146,6 @@ defmodule H.Daemon.Boot do
     opts = state.opts
     {pid, ref} = start_recovery_worker(opts[:daemon_task_sup], opts)
     {:noreply, %{state | recovery_pid: pid, recovery_ref: ref}}
-  end
-
-  defp start_recovery_worker(task_sup, opts) when not is_nil(task_sup) do
-    case Task.Supervisor.start_child(task_sup, __MODULE__, :run_recovery, [opts]) do
-      {:ok, pid} -> {pid, Process.monitor(pid)}
-      _ -> :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
-    end
-  catch
-    :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
-  end
-
-  defp start_recovery_worker(_task_sup, opts) do
-    :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
   end
 
   @impl true
@@ -366,41 +382,25 @@ defmodule H.Daemon.Boot do
     session_workers + account_refreshes
   end
 
+  defp start_recovery_worker(task_sup, opts) when not is_nil(task_sup) do
+    case Task.Supervisor.start_child(task_sup, __MODULE__, :run_recovery, [opts]) do
+      {:ok, pid} -> {pid, Process.monitor(pid)}
+      _ -> :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
+    end
+  catch
+    :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
+  end
+
+  defp start_recovery_worker(_task_sup, opts) do
+    :erlang.spawn_opt(__MODULE__, :run_recovery, [opts], [:monitor])
+  end
+
   defp shutdown_timeout_ms(%{drain_deadline: timer, opts: opts}) do
     if timer do
       max(Process.read_timer(timer) || 0, 1)
     else
       compute_shutdown_timeout_ms(opts)
     end
-  end
-
-  @doc false
-  def compute_shutdown_timeout_ms(opts) do
-    base_floor_ms = env_or_opt_shutdown_timeout_ms(opts)
-    deadline = System.monotonic_time(:millisecond) + 2_000
-
-    session_remaining_ms =
-      Enum.reduce(live_session_pids(opts), 0, fn pid, acc ->
-        remaining = max(1, deadline - System.monotonic_time(:millisecond))
-        max(acc, H.Session.Server.max_worker_remaining_ms(pid, remaining))
-      end)
-
-    account_remaining_ms =
-      if H.Accounts.active_refresh_count(
-           opts[:accounts],
-           max(1, deadline - System.monotonic_time(:millisecond))
-         ) > 0 do
-        @account_refresh_timeout_ms
-      else
-        0
-      end
-
-    max_remaining_ms = max(session_remaining_ms, account_remaining_ms)
-
-    dynamic_required_ms =
-      if max_remaining_ms > 0, do: max_remaining_ms + @shutdown_commit_grace_ms, else: 0
-
-    max(base_floor_ms, dynamic_required_ms)
   end
 
   defp env_or_opt_shutdown_timeout_ms(opts) do

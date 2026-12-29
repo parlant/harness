@@ -9,8 +9,6 @@ defmodule HWeb.AuthController do
 
   plug :put_sign_in_title
 
-  defp put_sign_in_title(conn, _opts), do: assign(conn, :page_title, "Owner Sign In")
-
   def new(conn, params) do
     target = Auth.return_to(params["next"])
 
@@ -88,4 +86,6 @@ defmodule HWeb.AuthController do
     |> configure_session(drop: true)
     |> redirect(to: ~p"/login")
   end
+
+  defp put_sign_in_title(conn, _opts), do: assign(conn, :page_title, "Owner Sign In")
 end

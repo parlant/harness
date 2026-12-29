@@ -16,14 +16,22 @@ defmodule H.Daemon.Validation do
   @default_read_file_bytes 51_200
   @max_read_file_bytes 65_536
 
-  def param_get(map, str_key, atom_key) when is_map(map) and is_atom(atom_key) do
-    Schema.get_field(map, atom_key, nil, from: [str_key, atom_key])
-  end
+  @signal_topic_regex ~r/\A[a-zA-Z0-9:._-]{1,80}\z/
+  @max_signal_payload_bytes 16_384
 
   def parse_bool_param(val, default) do
     case Schema.parse_query_bool(val) do
       {:ok, bool} -> bool
       {:error, _} -> default
+    end
+  end
+
+  def parse_strict_bool(val, default, _field) when val in [nil, ""], do: {:ok, default}
+
+  def parse_strict_bool(val, _default, field) do
+    case Schema.parse_query_bool(val) do
+      {:ok, bool} -> {:ok, bool}
+      {:error, _} -> {:error, {:bad_request, "invalid #{field}"}}
     end
   end
 
@@ -69,9 +77,9 @@ defmodule H.Daemon.Validation do
     do: {:error, {:bad_request, "last_event_id must be a non-negative integer"}}
 
   def parse_scan_query(params) do
-    with {:ok, order} <- parse_order(param_get(params, "order", :order)),
-         {:ok, cursor} <- parse_optional_pos_int(param_get(params, "cursor", :cursor), "cursor"),
-         {:ok, limit} <- parse_limit(param_get(params, "limit", :limit)) do
+    with {:ok, order} <- parse_order(Schema.get_field(params, :order)),
+         {:ok, cursor} <- parse_optional_pos_int(Schema.get_field(params, :cursor), "cursor"),
+         {:ok, limit} <- parse_limit(Schema.get_field(params, :limit)) do
       base = %{order: order, limit: limit}
       query = if is_nil(cursor), do: base, else: Map.put(base, :cursor, cursor)
       {:ok, query}
@@ -106,9 +114,6 @@ defmodule H.Daemon.Validation do
       {:error, _} = err -> err
     end
   end
-
-  @signal_topic_regex ~r/\A[a-zA-Z0-9:._-]{1,80}\z/
-  @max_signal_payload_bytes 16_384
 
   def validate_optional_agent(nil), do: {:ok, nil}
 
@@ -162,25 +167,25 @@ defmodule H.Daemon.Validation do
   end
 
   def parse_list_files_params(params) do
-    with {:ok, env_id} <- parse_required_env_id(param_get(params, "env_id", :env_id)),
-         {:ok, cwd} <- parse_required_abs_cwd(param_get(params, "cwd", :cwd)),
-         {:ok, query} <- parse_optional_query(param_get(params, "query", :query)),
+    with {:ok, env_id} <- parse_required_env_id(Schema.get_field(params, :env_id)),
+         {:ok, cwd} <- parse_required_abs_cwd(Schema.get_field(params, :cwd)),
+         {:ok, query} <- parse_optional_query(Schema.get_field(params, :query)),
          {:ok, include_hidden} <-
            parse_strict_bool(
-             param_get(params, "include_hidden", :include_hidden),
+             Schema.get_field(params, :include_hidden),
              false,
              "include_hidden"
            ),
          {:ok, include_dirs} <-
            parse_strict_bool(
-             param_get(params, "include_dirs", :include_dirs),
+             Schema.get_field(params, :include_dirs),
              true,
              "include_dirs"
            ),
-         {:ok, exclude} <- parse_exclude_list(param_get(params, "exclude", :exclude)),
+         {:ok, exclude} <- parse_exclude_list(Schema.get_field(params, :exclude)),
          {:ok, limit} <-
            parse_bounded_int(
-             param_get(params, "limit", :limit),
+             Schema.get_field(params, :limit),
              @default_discovery_limit,
              1,
              @max_discovery_limit,
@@ -188,7 +193,7 @@ defmodule H.Daemon.Validation do
            ),
          {:ok, max_depth} <-
            parse_bounded_int(
-             param_get(params, "max_depth", :max_depth),
+             Schema.get_field(params, :max_depth),
              @default_discovery_depth,
              1,
              @max_discovery_depth,
@@ -209,14 +214,14 @@ defmodule H.Daemon.Validation do
   end
 
   def parse_read_file_params(params) do
-    with {:ok, env_id} <- parse_required_env_id(param_get(params, "env_id", :env_id)),
-         {:ok, cwd} <- parse_required_abs_cwd(param_get(params, "cwd", :cwd)),
-         {:ok, path} <- parse_required_file_path(param_get(params, "path", :path)),
+    with {:ok, env_id} <- parse_required_env_id(Schema.get_field(params, :env_id)),
+         {:ok, cwd} <- parse_required_abs_cwd(Schema.get_field(params, :cwd)),
+         {:ok, path} <- parse_required_file_path(Schema.get_field(params, :path)),
          {:ok, offset} <-
-           parse_bounded_int(param_get(params, "offset", :offset), 1, 1, 10_000_000, "offset"),
+           parse_bounded_int(Schema.get_field(params, :offset), 1, 1, 10_000_000, "offset"),
          {:ok, limit} <-
            parse_bounded_int(
-             param_get(params, "limit", :limit),
+             Schema.get_field(params, :limit),
              @default_read_file_limit,
              1,
              @max_read_file_limit,
@@ -224,7 +229,7 @@ defmodule H.Daemon.Validation do
            ),
          {:ok, max_bytes} <-
            parse_bounded_int(
-             param_get(params, "max_bytes", :max_bytes),
+             Schema.get_field(params, :max_bytes),
              @default_read_file_bytes,
              1,
              @max_read_file_bytes,
@@ -254,10 +259,6 @@ defmodule H.Daemon.Validation do
       {:ok, validated} -> {:ok, validated}
       {:error, reason} -> {:error, {:bad_request, reason}}
     end
-  end
-
-  def parse_optional_strict_bool(val, default, field) do
-    parse_strict_bool(val, default, field)
   end
 
   def validate_signal_params(params) when is_map(params) do
@@ -494,15 +495,6 @@ defmodule H.Daemon.Validation do
   end
 
   defp parse_optional_query(_), do: {:error, {:bad_request, "query must be a string"}}
-
-  defp parse_strict_bool(val, default, _field) when val in [nil, ""], do: {:ok, default}
-
-  defp parse_strict_bool(val, _default, field) do
-    case Schema.parse_query_bool(val) do
-      {:ok, bool} -> {:ok, bool}
-      {:error, _} -> {:error, {:bad_request, "invalid #{field}"}}
-    end
-  end
 
   defp parse_exclude_list(nil), do: {:ok, []}
   defp parse_exclude_list(""), do: {:ok, []}

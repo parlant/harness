@@ -2,6 +2,10 @@ defmodule H.Daemon.WorkspaceScan do
   @moduledoc false
   use GenServer
 
+  alias H.{Catalog, EnvRegistry, ExecutionEnv, Schema}
+  alias H.Daemon.{Validation, Workspace}
+  alias H.ExecutionEnv.Host.FileSystem
+
   @batch 64
   @max_visited 100_000
   @max_rows 5_000
@@ -12,10 +16,6 @@ defmodule H.Daemon.WorkspaceScan do
   @wait_ms 60_000
   @heartbeat_ms 1_000
   @demand_ms 5_000
-
-  alias H.{Catalog, EnvRegistry, ExecutionEnv}
-  alias H.Daemon.{Validation, Workspace}
-  alias H.ExecutionEnv.Host.FileSystem
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: opts[:name] || __MODULE__)
@@ -29,8 +29,16 @@ defmodule H.Daemon.WorkspaceScan do
       {:ok, pid, ref} ->
         mon = Process.monitor(pid)
 
+        consumer = %{
+          pid: pid,
+          ref: ref,
+          mon: mon,
+          emit: emit,
+          deadline: System.monotonic_time(:millisecond) + @wait_ms
+        }
+
         try do
-          consume(pid, ref, mon, state, emit, System.monotonic_time(:millisecond) + @wait_ms)
+          consume(consumer, state)
         after
           send(pid, {ref, :cancel})
           Process.demonitor(mon, [:flush])
@@ -41,90 +49,8 @@ defmodule H.Daemon.WorkspaceScan do
     end
   end
 
-  defp admit(server, query, opts) do
-    GenServer.call(server, {:scan, query, opts})
-  catch
-    :exit, _ -> {:error, :workspace_unavailable}
-  end
-
-  @impl true
-  def init(opts) do
-    # Never let Workspace alone fill all dirty I/O schedulers. This is not a
-    # guarantee against concurrent blocked calls from elsewhere in the VM.
-    max = Keyword.get(opts, :max_workers, @max_workers)
-    limit = min(max, max(:erlang.system_info(:dirty_io_schedulers) - 1, 0))
-    {:ok, %{limit: limit, task_sup: opts[:task_sup], workers: MapSet.new()}}
-  end
-
-  @impl true
-  def handle_call({:scan, query, opts}, {owner, _}, state) do
-    if MapSet.size(state.workers) >= state.limit do
-      {:reply, {:error, :busy}, state}
-    else
-      pool = self()
-      ref = make_ref()
-      {pid, mon} = start_scan_worker(state.task_sup, [pool, owner, ref, query, opts])
-      {:reply, {:ok, pid, ref}, %{state | workers: MapSet.put(state.workers, mon)}}
-    end
-  end
-
-  defp start_scan_worker(task_sup, args) when not is_nil(task_sup) do
-    case Task.Supervisor.start_child(task_sup, __MODULE__, :run_scan_worker, args) do
-      {:ok, pid} -> {pid, Process.monitor(pid)}
-      _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
-    end
-  catch
-    :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
-  end
-
-  defp start_scan_worker(_task_sup, args) do
-    :erlang.spawn_opt(__MODULE__, :run_scan_worker, args, [:monitor])
-  end
-
-  @impl true
-  def handle_info({:DOWN, mon, :process, _pid, _reason}, state) do
-    {:noreply, %{state | workers: MapSet.delete(state.workers, mon)}}
-  end
-
-  defp consume(pid, ref, mon, state, emit, deadline) do
-    wait = deadline - System.monotonic_time(:millisecond)
-
-    if wait > 0 do
-      await_frame(pid, ref, mon, state, emit, deadline, min(@heartbeat_ms, wait))
-    else
-      emit.(error(:timeout), state)
-    end
-  end
-
-  defp await_frame(pid, ref, mon, state, emit, deadline, wait) do
-    receive do
-      {^ref, %{type: type} = frame} when type in ["done", "error"] ->
-        emit.(frame, state)
-
-      {^ref, frame} ->
-        with {:cont, state} <- emit.(frame, state) do
-          send(pid, {ref, :next})
-          consume(pid, ref, mon, state, emit, deadline)
-        end
-
-      {:DOWN, ^mon, :process, ^pid, _reason} ->
-        emit.(error(:workspace_unavailable), state)
-    after
-      wait ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          emit.(error(:timeout), state)
-        else
-          with {:cont, state} <- emit.(%{type: "waiting"}, state) do
-            consume(pid, ref, mon, state, emit, deadline)
-          end
-        end
-    end
-  end
-
   @doc false
-  def run_scan_worker(pool, owner, ref, query, opts), do: run(pool, owner, ref, query, opts)
-
-  defp run(pool, owner, ref, query, opts) do
+  def run_scan_worker(%{pool: pool, owner: owner, ref: ref, query: query, opts: opts}) do
     owner_mon = Process.monitor(owner)
     pool_mon = Process.monitor(pool)
 
@@ -160,7 +86,7 @@ defmodule H.Daemon.WorkspaceScan do
     check.()
 
     result =
-      with {:ok, env, desc, path, hidden?} <- target(query, opts) do
+      with {:ok, env, scan_target} <- target(query, opts) do
         case env do
           {adapter, _} when adapter in [ExecutionEnv.Host, ExecutionEnv.Local] ->
             scanner =
@@ -170,7 +96,7 @@ defmodule H.Daemon.WorkspaceScan do
                 close: &Scandir.close/1
               })
 
-            scan(scanner, desc.id, path, hidden?, opts, emit, check)
+            scan(scanner, scan_target, opts, %{emit: emit, check: check})
 
           _ ->
             # No new remote/custom environment protocol in this slice.
@@ -199,22 +125,99 @@ defmodule H.Daemon.WorkspaceScan do
     {^ref, :cancel} -> :ok
   end
 
+  @impl true
+  def init(opts) do
+    # Never let Workspace alone fill all dirty I/O schedulers. This is not a
+    # guarantee against concurrent blocked calls from elsewhere in the VM.
+    max = Keyword.get(opts, :max_workers, @max_workers)
+    limit = min(max, max(:erlang.system_info(:dirty_io_schedulers) - 1, 0))
+    {:ok, %{limit: limit, task_sup: opts[:task_sup], workers: MapSet.new()}}
+  end
+
+  @impl true
+  def handle_call({:scan, query, opts}, {owner, _}, state) do
+    if MapSet.size(state.workers) >= state.limit do
+      {:reply, {:error, :busy}, state}
+    else
+      ref = make_ref()
+      spec = %{pool: self(), owner: owner, ref: ref, query: query, opts: opts}
+      {pid, mon} = start_scan_worker(state.task_sup, spec)
+      {:reply, {:ok, pid, ref}, %{state | workers: MapSet.put(state.workers, mon)}}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, mon, :process, _pid, _reason}, state) do
+    {:noreply, %{state | workers: MapSet.delete(state.workers, mon)}}
+  end
+
+  defp admit(server, query, opts) do
+    GenServer.call(server, {:scan, query, opts})
+  catch
+    :exit, _ -> {:error, :workspace_unavailable}
+  end
+
+  defp start_scan_worker(task_sup, spec) when not is_nil(task_sup) do
+    case Task.Supervisor.start_child(task_sup, __MODULE__, :run_scan_worker, [spec]) do
+      {:ok, pid} -> {pid, Process.monitor(pid)}
+      _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, [spec], [:monitor])
+    end
+  catch
+    :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_scan_worker, [spec], [:monitor])
+  end
+
+  defp start_scan_worker(_task_sup, spec) do
+    :erlang.spawn_opt(__MODULE__, :run_scan_worker, [spec], [:monitor])
+  end
+
+  defp consume(consumer, state) do
+    wait = consumer.deadline - System.monotonic_time(:millisecond)
+
+    if wait > 0 do
+      await_frame(consumer, state, min(@heartbeat_ms, wait))
+    else
+      consumer.emit.(error(:timeout), state)
+    end
+  end
+
+  defp await_frame(%{pid: pid, ref: ref, mon: mon} = consumer, state, wait) do
+    receive do
+      {^ref, %{type: type} = frame} when type in ["done", "error"] ->
+        consumer.emit.(frame, state)
+
+      {^ref, frame} ->
+        with {:cont, state} <- consumer.emit.(frame, state) do
+          send(pid, {ref, :next})
+          consume(consumer, state)
+        end
+
+      {:DOWN, ^mon, :process, ^pid, _reason} ->
+        consumer.emit.(error(:workspace_unavailable), state)
+    after
+      wait ->
+        if System.monotonic_time(:millisecond) >= consumer.deadline do
+          consumer.emit.(error(:timeout), state)
+        else
+          with {:cont, state} <- consumer.emit.(%{type: "waiting"}, state) do
+            consume(consumer, state)
+          end
+        end
+    end
+  end
+
   defp target(query, opts) do
-    id = Validation.param_get(query, "env_id", :env_id)
+    id = Schema.get_field(query, :env_id)
     id = if id in [nil, ""], do: "host", else: id
-    raw = Validation.param_get(query, "path", :path)
+    raw = Schema.get_field(query, :path)
 
     hidden? =
-      Validation.parse_bool_param(
-        Validation.param_get(query, "include_hidden", :include_hidden),
-        false
-      )
+      Validation.parse_bool_param(Schema.get_field(query, :include_hidden), false)
 
     with {:ok, env, desc} <- EnvRegistry.fetch_env(id, opts),
          raw = if(raw in [nil, ""], do: desc.default_cwd, else: raw),
          :ok <- validate_raw_scan_path(raw),
          {:ok, path} <- ExecutionEnv.resolve_path(env, raw) do
-      {:ok, env, desc, path, hidden?}
+      {:ok, env, %{env_id: desc.id, path: path, hidden?: hidden?}}
     else
       {:error, :einval} -> {:error, :invalid_path}
       {:error, reason} -> {:error, reason}
@@ -228,7 +231,10 @@ defmodule H.Daemon.WorkspaceScan do
 
   defp validate_raw_scan_path(_), do: {:error, :invalid_path}
 
-  defp scan(scanner, id, path, hidden?, opts, emit, check) do
+  defp scan(scanner, %{env_id: id, path: path, hidden?: hidden?}, opts, %{
+         emit: emit,
+         check: check
+       }) do
     with {:ok, cursor} <- scanner.open.(path) do
       try do
         check.()

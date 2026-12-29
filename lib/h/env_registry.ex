@@ -6,6 +6,7 @@ defmodule H.EnvRegistry do
 
   alias H.ExecutionEnv
   alias H.ExecutionEnv.Host
+  alias H.Schema
 
   @type descriptor :: %{
           id: String.t(),
@@ -107,7 +108,7 @@ defmodule H.EnvRegistry do
 
   defp normalize_environments(envs, default_host) when is_list(envs) do
     Enum.reduce(envs, %{}, fn spec, acc ->
-      id = spec_get(spec, :id, "id")
+      id = Schema.get_field(spec, :id, nil, prefer: :atom)
 
       if is_binary(id) and id != "" do
         Map.put(acc, id, normalize_spec(spec, id, default_host))
@@ -120,14 +121,14 @@ defmodule H.EnvRegistry do
   defp normalize_spec(spec, id, default_host) when is_map(spec) do
     base = if id == "host", do: default_host, else: %{}
 
-    kind = spec_get(spec, :kind, "kind") || Map.get(base, :kind, "host")
-    label = spec_get(spec, :label, "label") || Map.get(base, :label, id)
+    kind = Schema.get_field(spec, :kind, nil, prefer: :atom) || Map.get(base, :kind, "host")
+    label = Schema.get_field(spec, :label, nil, prefer: :atom) || Map.get(base, :label, id)
 
     default_cwd =
-      spec_get(spec, :default_cwd, "default_cwd") || Map.get(base, :default_cwd, "/")
+      Schema.get_field(spec, :default_cwd, nil, prefer: :atom) || Map.get(base, :default_cwd, "/")
 
-    build = spec_get(spec, :build, "build") || Map.get(base, :build)
-    static_env = spec_get(spec, :env, "env")
+    build = Schema.get_field(spec, :build, nil, prefer: :atom) || Map.get(base, :build)
+    static_env = Schema.get_field(spec, :env, nil, prefer: :atom)
 
     %{
       id: id,
@@ -137,13 +138,6 @@ defmodule H.EnvRegistry do
       build: build,
       env: static_env
     }
-  end
-
-  defp spec_get(spec, atom_key, str_key) do
-    case Map.fetch(spec, atom_key) do
-      {:ok, val} -> val
-      :error -> Map.get(spec, str_key)
-    end
   end
 
   defp safe_build_env(spec) do

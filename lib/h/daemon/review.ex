@@ -1,8 +1,20 @@
 defmodule H.Daemon.Review do
   @moduledoc false
 
-  alias H.{ExecutionEnv, WorkspaceLease}
+  alias H.{
+    Catalog,
+    Daemon.Coordinator,
+    Daemon.Maintenance,
+    Daemon.Projections,
+    Daemon.Sessions,
+    Daemon.Validation,
+    EnvRegistry,
+    ExecutionEnv,
+    WorkspaceLease
+  }
 
+  @default_catalog_table :h_catalog
+  @default_workspace_lease H.WorkspaceLease
   @page_size 200
   @history_page_size 30
   @max_text 512 * 1024
@@ -25,6 +37,117 @@ defmodule H.Daemon.Review do
              "GIT_OPTIONAL_LOCKS" => "0",
              "GIT_TERMINAL_PROMPT" => "0"
            })
+
+  def review_workspace(session_id, params, opts \\ []) do
+    with {:ok, workspace} <- review_workspace_binding(session_id, opts),
+         {:ok, browser} <- browse(workspace, params) do
+      {:ok, Map.put(browser, :archived, workspace.archived)}
+    end
+  end
+
+  def read_review_file(session_id, path, source, opts \\ []) do
+    with {:ok, workspace} <- review_workspace_binding(session_id, opts),
+         {:ok, file} <- read(workspace, path, source, Keyword.take(opts, [:offset])) do
+      {:ok, Map.put(file, :archived, workspace.archived)}
+    end
+  end
+
+  def save_review_file(session_id, path, revision, text, opts \\ []) do
+    Maintenance.admit(opts, fn ->
+      with {:ok, %{archived: false} = workspace} <- review_workspace_binding(session_id, opts) do
+        save(
+          workspace,
+          path,
+          revision,
+          text,
+          {Keyword.get(opts, :workspace_lease, @default_workspace_lease),
+           {session_id, :file_review, make_ref()}}
+        )
+      else
+        {:ok, _} -> {:error, :read_only}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  def review_workspace_binding(session_id, opts) do
+    with {:ok, entry} <- Coordinator.lookup_active_session_entry(session_id, opts),
+         {:ok, workspace} <-
+           EnvRegistry.resolve_workspace(entry.env_id || "host", entry.cwd, opts),
+         {:ok, env} <- ExecutionEnv.bind_canonical_cwd(workspace.env, workspace.cwd) do
+      {:ok,
+       %{workspace | env: env, cwd: ExecutionEnv.cwd(env)}
+       |> Map.put(:archived, entry.status == "archived" or entry.archived == true)}
+    end
+  end
+
+  def open_workspace_review(params, opts \\ []) when is_map(params) do
+    Maintenance.admit(opts, fn ->
+      with {:ok, validated, agent} <- Validation.validate_create_session_params(params),
+           {:ok, workspace} <-
+             Sessions.resolve_session_workspace(
+               Map.get(validated, :env_id, "host"),
+               validated.cwd,
+               opts
+             ) do
+        table = Keyword.get(opts, :catalog_table, @default_catalog_table)
+        key = {workspace.env_id, workspace.cwd}
+        digest = revision(:erlang.term_to_binary(key))
+        prefix = "review-" <> binary_part(digest, 0, 24) <> "-"
+
+        # Serialize only the open/reuse decision for this workspace in this VM.
+        :global.trans(
+          {{__MODULE__, table, key}, self()},
+          fn ->
+            latest =
+              workspace.env_id
+              |> Catalog.list_sessions_for_cwd(workspace.cwd,
+                table: table,
+                include_subsessions: false
+              )
+              |> Enum.reduce(0, fn entry, latest ->
+                if String.starts_with?(entry.session_id, prefix) do
+                  case Integer.parse(String.replace_prefix(entry.session_id, prefix, "")) do
+                    {n, ""} -> max(n, latest)
+                    _ -> latest
+                  end
+                else
+                  latest
+                end
+              end)
+
+            sid = prefix <> Integer.to_string(latest)
+
+            with {:ok, %{archived: false, status: "ok", active: false} = entry} <-
+                   Catalog.get_session(sid, table),
+                 {:ok, %{items: []}} <-
+                   Projections.scan_entries(sid, entry.root_conversation_id, %{limit: 1}, opts) do
+              Sessions.session_result(entry, opts, nil)
+            else
+              {:error, error} when error != :not_found ->
+                {:error, error}
+
+              _ ->
+                create_params = %{
+                  "session_id" => prefix <> Integer.to_string(latest + 1),
+                  "title" => "File review",
+                  "env_id" => workspace.env_id,
+                  "cwd" => workspace.cwd
+                }
+
+                create_params =
+                  if is_nil(agent),
+                    do: create_params,
+                    else: Map.put(create_params, "agent", agent)
+
+                Sessions.create_session_admitted(create_params, opts)
+            end
+          end,
+          [node()]
+        )
+      end
+    end)
+  end
 
   def browse(%{env: env}, %{history: page}) when is_integer(page) and page in 0..100_000 do
     with {:ok, %{exit_code: 0, truncated: false, output: output}} <-
@@ -170,6 +293,36 @@ defmodule H.Daemon.Review do
     end
   end
 
+  def save(%{env: env, env_id: id, cwd: cwd} = workspace, path, rev, text, {lease, holder})
+      when is_binary(text) and byte_size(text) <= @max_text and is_binary(rev) do
+    key = {id, cwd}
+
+    with :ok <- ensure_text(text),
+         :ok <- WorkspaceLease.safe_acquire(lease, key, holder, self()) do
+      try do
+        with {:ok, _} <- ExecutionEnv.bind_canonical_cwd(env, cwd, exact: true),
+             {:ok, %{kind: :text, revision: ^rev}} <- read(workspace, path, :working),
+             {:ok, resolved} <- target(env, path, :file),
+             :ok <- ExecutionEnv.write_file(env, resolved, text) do
+          {:ok, revision(text)}
+        else
+          {:ok, _} -> {:error, :file_changed}
+          {:error, :enoent} -> {:error, :file_changed}
+          {:error, _} = error -> error
+        end
+      after
+        WorkspaceLease.safe_release(lease, key, holder)
+      end
+    else
+      {:error, {:workspace_busy, _}} -> {:error, :workspace_busy}
+      {:error, _} = error -> error
+    end
+  end
+
+  def save(_, _, _, _, _), do: {:error, :invalid_edit}
+
+  def revision(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
   defp read_page(env, path, source, offset)
        when source in [:working, "working"] and is_integer(offset) and offset >= 0 do
     with :ok <- ensure_valid_path(path),
@@ -233,36 +386,6 @@ defmodule H.Daemon.Review do
       _ -> {:error, :git_unavailable}
     end
   end
-
-  def save(%{env: env, env_id: id, cwd: cwd} = workspace, path, rev, text, {lease, holder})
-      when is_binary(text) and byte_size(text) <= @max_text and is_binary(rev) do
-    key = {id, cwd}
-
-    with :ok <- ensure_text(text),
-         :ok <- WorkspaceLease.safe_acquire(lease, key, holder, self()) do
-      try do
-        with {:ok, _} <- ExecutionEnv.bind_canonical_cwd(env, cwd, exact: true),
-             {:ok, %{kind: :text, revision: ^rev}} <- read(workspace, path, :working),
-             {:ok, resolved} <- target(env, path, :file),
-             :ok <- ExecutionEnv.write_file(env, resolved, text) do
-          {:ok, revision(text)}
-        else
-          {:ok, _} -> {:error, :file_changed}
-          {:error, :enoent} -> {:error, :file_changed}
-          {:error, _} = error -> error
-        end
-      after
-        WorkspaceLease.safe_release(lease, key, holder)
-      end
-    else
-      {:error, {:workspace_busy, _}} -> {:error, :workspace_busy}
-      {:error, _} = error -> error
-    end
-  end
-
-  def save(_, _, _, _, _), do: {:error, :invalid_edit}
-
-  def revision(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
   defp target(env, path, :directory) when path == "", do: ExecutionEnv.canonical_path(env, ".")
 

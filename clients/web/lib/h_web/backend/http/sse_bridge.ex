@@ -48,83 +48,25 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     )
   end
 
-  defp subscribe(topic, cfg, subscriber_pid, last_event_id, attempts \\ 2)
-
-  defp subscribe(topic, cfg, subscriber_pid, last_event_id, attempts) when attempts > 0 do
-    reg_key =
-      case topic do
-        :catalog -> {:catalog, bridge_key(cfg)}
-        {:conversation, sid, cid} -> {:conversation, sid, cid, bridge_key(cfg)}
+  @doc false
+  def run_fresh_initial(%{
+        bridge_pid: bridge_pid,
+        op_ref: op_ref,
+        cfg: cfg,
+        topic: topic,
+        parsed_last: parsed_last,
+        fallback: fallback
+      }) do
+    payload =
+      case fetch_fresh_initial(cfg, topic, parsed_last) do
+        {:ok, fresh} -> fresh
+        :error -> fallback
       end
 
-    with {:ok, bridge_pid} <- ensure_bridge(topic, reg_key, cfg) do
-      try do
-        GenServer.call(
-          bridge_pid,
-          {:subscribe, subscriber_pid, last_event_id},
-          cfg.subscribe_timeout_ms
-        )
-      catch
-        :exit, {reason, _} when reason in [:noproc, :normal, :shutdown] ->
-          subscribe(topic, cfg, subscriber_pid, last_event_id, attempts - 1)
-
-        :exit, {:timeout, _} ->
-          GenServer.cast(bridge_pid, {:unsubscribe, subscriber_pid})
-          {:error, :daemon_unavailable}
-
-        :exit, _ ->
-          {:error, :daemon_unavailable}
-      end
-    end
+    send(bridge_pid, {:fresh_initial_done, op_ref, payload})
   end
 
-  defp subscribe(_topic, _cfg, _subscriber_pid, _last_event_id, 0) do
-    {:error, :daemon_unavailable}
-  end
-
-  defp unsubscribe(reg_key, registry, subscriber_pid) do
-    case Registry.lookup(registry, reg_key) do
-      [{bridge_pid, _}] -> GenServer.cast(bridge_pid, {:unsubscribe, subscriber_pid})
-      [] -> :ok
-    end
-
-    :ok
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp ensure_bridge(topic, reg_key, cfg) do
-    case Registry.lookup(cfg.sse_registry, reg_key) do
-      [{pid, _}] ->
-        {:ok, pid}
-
-      [] ->
-        spec =
-          {__MODULE__, topic: topic, reg_key: reg_key, cfg: cfg}
-
-        case DynamicSupervisor.start_child(cfg.sse_sup, spec) do
-          {:ok, pid} ->
-            {:ok, pid}
-
-          {:error, {:already_started, pid}} ->
-            {:ok, pid}
-
-          {:error, {:shutdown, reason}} ->
-            {:error, reason}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
-    end
-  catch
-    :exit, _ -> {:error, :daemon_unavailable}
-  end
-
-  defp bridge_key(cfg) do
-    {cfg.unix_socket || cfg.base_url, cfg.host}
-  end
-
-  # --- GenServer ---
+  # --- GenServer callbacks ---
 
   @impl true
   def init(opts) do
@@ -215,14 +157,13 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
       {:async_fresh, parsed_last, fallback} ->
         state =
-          start_fresh_initial_worker(
-            state,
-            from,
-            subscriber_pid,
-            last_event_id,
-            parsed_last,
-            fallback
-          )
+          start_fresh_initial_worker(state, %{
+            from: from,
+            subscriber_pid: subscriber_pid,
+            last_event_id: last_event_id,
+            parsed_last: parsed_last,
+            fallback: fallback
+          })
 
         {:noreply, state}
 
@@ -324,6 +265,84 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  # --- Private helpers ---
+
+  defp subscribe(topic, cfg, subscriber_pid, last_event_id, attempts \\ 2)
+
+  defp subscribe(topic, cfg, subscriber_pid, last_event_id, attempts) when attempts > 0 do
+    reg_key =
+      case topic do
+        :catalog -> {:catalog, bridge_key(cfg)}
+        {:conversation, sid, cid} -> {:conversation, sid, cid, bridge_key(cfg)}
+      end
+
+    with {:ok, bridge_pid} <- ensure_bridge(topic, reg_key, cfg) do
+      try do
+        GenServer.call(
+          bridge_pid,
+          {:subscribe, subscriber_pid, last_event_id},
+          cfg.subscribe_timeout_ms
+        )
+      catch
+        :exit, {reason, _} when reason in [:noproc, :normal, :shutdown] ->
+          subscribe(topic, cfg, subscriber_pid, last_event_id, attempts - 1)
+
+        :exit, {:timeout, _} ->
+          GenServer.cast(bridge_pid, {:unsubscribe, subscriber_pid})
+          {:error, :daemon_unavailable}
+
+        :exit, _ ->
+          {:error, :daemon_unavailable}
+      end
+    end
+  end
+
+  defp subscribe(_topic, _cfg, _subscriber_pid, _last_event_id, 0) do
+    {:error, :daemon_unavailable}
+  end
+
+  defp unsubscribe(reg_key, registry, subscriber_pid) do
+    case Registry.lookup(registry, reg_key) do
+      [{bridge_pid, _}] -> GenServer.cast(bridge_pid, {:unsubscribe, subscriber_pid})
+      [] -> :ok
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp ensure_bridge(topic, reg_key, cfg) do
+    case Registry.lookup(cfg.sse_registry, reg_key) do
+      [{pid, _}] ->
+        {:ok, pid}
+
+      [] ->
+        spec =
+          {__MODULE__, topic: topic, reg_key: reg_key, cfg: cfg}
+
+        case DynamicSupervisor.start_child(cfg.sse_sup, spec) do
+          {:ok, pid} ->
+            {:ok, pid}
+
+          {:error, {:already_started, pid}} ->
+            {:ok, pid}
+
+          {:error, {:shutdown, reason}} ->
+            {:error, reason}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  catch
+    :exit, _ -> {:error, :daemon_unavailable}
+  end
+
+  defp bridge_key(cfg) do
+    {cfg.unix_socket || cfg.base_url, cfg.host}
+  end
 
   defp open_stream(state) do
     path = stream_path(state.topic)
@@ -509,14 +528,13 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
 
           {:async_fresh, parsed_last, fallback} ->
             next_cur =
-              start_fresh_initial_worker(
-                cur_state,
-                from,
-                pid,
-                last_event_id,
-                parsed_last,
-                fallback
-              )
+              start_fresh_initial_worker(cur_state, %{
+                from: from,
+                subscriber_pid: pid,
+                last_event_id: last_event_id,
+                parsed_last: parsed_last,
+                fallback: fallback
+              })
 
             {acc, next_cur}
 
@@ -592,17 +610,25 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
-  defp start_fresh_initial_worker(
-         state,
-         from,
-         subscriber_pid,
-         last_event_id,
-         parsed_last,
-         fallback
-       ) do
+  defp start_fresh_initial_worker(state, %{
+         from: from,
+         subscriber_pid: subscriber_pid,
+         last_event_id: last_event_id,
+         parsed_last: parsed_last,
+         fallback: fallback
+       }) do
     op_ref = make_ref()
-    args = [self(), op_ref, state.cfg, state.topic, parsed_last, fallback]
-    {pid, mon_ref} = spawn_fresh_initial_worker(args)
+
+    request = %{
+      bridge_pid: self(),
+      op_ref: op_ref,
+      cfg: state.cfg,
+      topic: state.topic,
+      parsed_last: parsed_last,
+      fallback: fallback
+    }
+
+    {pid, mon_ref} = spawn_fresh_initial_worker(request)
 
     entry = %{
       op_ref: op_ref,
@@ -616,7 +642,9 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     %{state | pending_fresh_initials: Map.put(state.pending_fresh_initials, mon_ref, entry)}
   end
 
-  defp spawn_fresh_initial_worker(args) do
+  defp spawn_fresh_initial_worker(request) do
+    args = [request]
+
     if Process.whereis(HWeb.TaskSupervisor) != nil do
       case Task.Supervisor.start_child(
              HWeb.TaskSupervisor,
@@ -632,18 +660,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   catch
     :exit, _ ->
-      :erlang.spawn_opt(__MODULE__, :run_fresh_initial, args, [:monitor])
-  end
-
-  @doc false
-  def run_fresh_initial(bridge_pid, op_ref, cfg, topic, parsed_last, fallback) do
-    payload =
-      case fetch_fresh_initial(cfg, topic, parsed_last) do
-        {:ok, fresh} -> fresh
-        :error -> fallback
-      end
-
-    send(bridge_pid, {:fresh_initial_done, op_ref, payload})
+      :erlang.spawn_opt(__MODULE__, :run_fresh_initial, [request], [:monitor])
   end
 
   defp fetch_fresh_initial(cfg, topic, last_event_id) do

@@ -12,6 +12,8 @@ defmodule H.RemoteAgent.Client do
 
   alias H.Credentials.Redacted
   alias H.ExecutionEnv
+  alias H.RemoteAgent.Client.ExecStream
+  alias H.RemoteAgent.Wire
 
   @default_request_timeout_ms 30_000
   @default_lease_ms 30_000
@@ -43,21 +45,6 @@ defmodule H.RemoteAgent.Client do
 
   @doc """
   Constructs a `%H.RemoteAgent.Client{}` from `url_or_opts` and optional `opts`.
-
-  Accepts:
-    * `"http://127.0.0.1:PORT"` (with `:token` in `opts`)
-    * `[unix_socket: "/path/to/agent.sock", token: "..."]`
-    * `[base_url: "http://...", token: "..."]` or `[url: "http://...", token: "..."]`
-
-  ## Options
-    * `:token` (required) - bearer token string (or `%H.Credentials.Redacted{}`)
-    * `:unix_socket` - Unix domain socket path
-    * `:base_url` / `:url` - HTTP base URL (e.g. `"http://127.0.0.1:4105"`)
-    * `:host` - optional explicit `Host` header (useful over Unix sockets)
-    * `:headers` - optional extra HTTP headers
-    * `:request_timeout_ms` - HTTP request timeout for RPC calls (default `30_000`)
-    * `:lease_ms` - default lease TTL in ms sent on `exec/3` (default `30_000`)
-    * `:heartbeat_ms` - lease renewal interval in ms during `exec/3` (default `5_000`)
   """
   @spec new(String.t() | keyword(), keyword()) :: t()
   def new(url_or_opts, opts \\ [])
@@ -93,10 +80,10 @@ defmodule H.RemoteAgent.Client do
     {base_url, unix_socket} =
       cond do
         is_binary(unix_socket) and unix_socket != "" ->
-          {normalize_base_url(raw_url || "http://localhost"), unix_socket}
+          {String.trim_trailing(raw_url || "http://localhost", "/"), unix_socket}
 
         is_binary(raw_url) and raw_url != "" ->
-          {normalize_base_url(raw_url), nil}
+          {String.trim_trailing(raw_url, "/"), nil}
 
         true ->
           raise ArgumentError, "expected either :base_url/:url or :unix_socket"
@@ -274,11 +261,8 @@ defmodule H.RemoteAgent.Client do
       {:ok, %{"content_b64" => b64, "offset" => offset, "eof" => eof?}}
       when is_binary(b64) and is_integer(offset) and offset >= 0 and is_boolean(eof?) ->
         case Base.decode64(b64) do
-          {:ok, bytes} ->
-            {:ok, %{bytes: bytes, offset: offset, eof?: eof?}}
-
-          :error ->
-            {:error, :invalid_base64}
+          {:ok, bytes} -> {:ok, %{bytes: bytes, offset: offset, eof?: eof?}}
+          :error -> {:error, :invalid_base64}
         end
 
       {:ok, _} ->
@@ -324,7 +308,7 @@ defmodule H.RemoteAgent.Client do
         if Enum.all?(entries, &is_map/1) do
           {:ok,
            %{
-             entries: Enum.map(entries, &decode_list_dir_entry/1),
+             entries: Enum.map(entries, &Wire.decode_list_dir_entry/1),
              next_cursor: Map.get(data, "next_cursor")
            }}
         else
@@ -363,7 +347,7 @@ defmodule H.RemoteAgent.Client do
         if Enum.all?(entries, &is_map/1) do
           {:ok,
            %{
-             entries: Enum.map(entries, &decode_list_files_entry/1),
+             entries: Enum.map(entries, &Wire.decode_list_files_entry/1),
              truncated: Map.get(data, "truncated", false) == true
            }}
         else
@@ -385,8 +369,8 @@ defmodule H.RemoteAgent.Client do
   @spec exec(t(), ExecutionEnv.command(), keyword()) ::
           {:ok, ExecutionEnv.exec_result()} | {:error, term()}
   def exec(%__MODULE__{} = client, command, opts \\ []) when is_list(opts) do
-    with {:ok, cmd_payload} <- encode_command(command),
-         {:ok, fence} <- resolve_fence(opts),
+    with {:ok, cmd_payload} <- Wire.encode_command(command),
+         {:ok, fence} <- Wire.resolve_fence(opts),
          {:ok, lease_ms} <- validate_lease_ms(Keyword.get(opts, :lease_ms, client.lease_ms)) do
       heartbeat_ms =
         case Keyword.get(opts, :heartbeat_ms, client.heartbeat_ms) do
@@ -394,13 +378,10 @@ defmodule H.RemoteAgent.Client do
           _ -> client.heartbeat_ms
         end
 
-      abort_ref = Keyword.get(opts, :abort_ref)
-      on_output = Keyword.get(opts, :on_output)
-
       payload =
         %{
           "command" => cmd_payload,
-          "fence" => encode_fence(fence),
+          "fence" => Wire.encode_fence(fence),
           "lease_ms" => lease_ms
         }
         |> put_optional_cwd(opts)
@@ -411,7 +392,21 @@ defmodule H.RemoteAgent.Client do
         |> maybe_put_opt("spill_output", Keyword.get(opts, :spill_output))
         |> maybe_put_env(Keyword.get(opts, :env))
 
-      start_streaming_exec(client, payload, fence, lease_ms, heartbeat_ms, abort_ref, on_output)
+      stream_req =
+        req_opts(client, "/v1/exec/stream",
+          json: payload,
+          into: :self,
+          receive_timeout: :infinity
+        )
+
+      ExecStream.run(stream_req, %{
+        client: client,
+        fence: fence,
+        lease_ms: lease_ms,
+        heartbeat_ms: heartbeat_ms,
+        abort_ref: Keyword.get(opts, :abort_ref),
+        on_output: Keyword.get(opts, :on_output)
+      })
     end
   end
 
@@ -420,7 +415,7 @@ defmodule H.RemoteAgent.Client do
           :ok | {:error, :not_found | :invalid_lease_ms | {:agent_down, term()} | term()}
   def renew_lease(%__MODULE__{} = client, {_s, _i, _t, _a} = fence, lease_ms) do
     if is_integer(lease_ms) and lease_ms > 0 do
-      payload = %{"fence" => encode_fence(fence), "lease_ms" => lease_ms}
+      payload = %{"fence" => Wire.encode_fence(fence), "lease_ms" => lease_ms}
 
       case post_json(client, "/v1/exec/renew", payload) do
         {:ok, _} -> :ok
@@ -434,7 +429,7 @@ defmodule H.RemoteAgent.Client do
   @doc "Aborts an active fenced execution and waits for its process group to be reaped."
   @spec abort(t(), tuple()) :: :ok | {:error, :not_found | {:agent_down, term()} | term()}
   def abort(%__MODULE__{} = client, {_s, _i, _t, _a} = fence) do
-    payload = %{"fence" => encode_fence(fence)}
+    payload = %{"fence" => Wire.encode_fence(fence)}
 
     case post_json(client, "/v1/exec/abort", payload, @default_abort_timeout_ms) do
       {:ok, _} -> :ok
@@ -447,8 +442,8 @@ defmodule H.RemoteAgent.Client do
   def active_fences(%__MODULE__{} = client) do
     case get_json(client, "/v1/exec/fences") do
       {:ok, %{"fences" => fences}} when is_list(fences) ->
-        if Enum.all?(fences, &valid_wire_fence?/1) do
-          Enum.map(fences, &decode_fence/1)
+        if Enum.all?(fences, &Wire.valid_wire_fence?/1) do
+          Enum.map(fences, &Wire.decode_wire_fence/1)
         else
           exit({:invalid_fences_response, fences})
         end
@@ -461,291 +456,13 @@ defmodule H.RemoteAgent.Client do
     end
   end
 
-  # --- Streaming exec + heartbeat loop ---
-
-  defp start_streaming_exec(client, payload, fence, lease_ms, heartbeat_ms, abort_ref, on_output) do
-    case Req.post(
-           req_opts(client, "/v1/exec/stream",
-             json: payload,
-             into: :self,
-             receive_timeout: :infinity
-           )
-         ) do
-      {:ok, %Req.Response{status: 200, body: %Req.Response.Async{} = async} = resp} ->
-        heartbeat_pid = spawn_heartbeat_loop(client, fence, lease_ms, heartbeat_ms)
-
-        try do
-          stream_exec_loop(
-            client,
-            resp,
-            async,
-            fence,
-            abort_ref,
-            on_output,
-            "",
-            heartbeat_pid
-          )
-        after
-          stop_heartbeat_loop(heartbeat_pid)
-          Req.cancel_async_response(resp)
-        end
-
-      {:ok, %Req.Response{status: status, body: %Req.Response.Async{} = async} = resp} ->
-        body =
-          try do
-            collect_async_body(resp, async, "")
-          after
-            Req.cancel_async_response(resp)
-          end
-
-        decode_http_error(status, body)
-
-      {:ok, %Req.Response{status: status, body: body}} ->
-        decode_http_error(status, body)
-
-      {:error, reason} ->
-        {:error, {:agent_down, reason}}
-    end
-  end
-
-  defp stream_exec_loop(
-         client,
-         resp,
-         %Req.Response.Async{ref: ref} = async,
-         fence,
-         abort_ref,
-         on_output,
-         buffer,
-         heartbeat_pid
-       ) do
-    receive do
-      {:abort_exec, ^abort_ref} when not is_nil(abort_ref) ->
-        stop_heartbeat_loop(heartbeat_pid)
-
-        # Send abort asynchronously so we keep draining the stream in the calling
-        # process, avoiding mailbox deadlock if the server flushes trailing chunks
-        # before sending the terminal frame and replying to POST /v1/exec/abort.
-        Task.start(__MODULE__, :abort, [client, fence])
-
-        stream_exec_loop(client, resp, async, fence, nil, on_output, buffer, nil)
-
-      {^ref, _} = msg ->
-        case Req.parse_message(resp, msg) do
-          {:ok, parts} ->
-            handle_stream_parts(
-              parts,
-              client,
-              resp,
-              async,
-              fence,
-              abort_ref,
-              on_output,
-              buffer,
-              heartbeat_pid
-            )
-
-          {:error, reason} ->
-            Req.cancel_async_response(resp)
-            {:error, {:agent_down, reason}}
-        end
-    end
-  end
-
-  defp handle_stream_parts(
-         [],
-         client,
-         resp,
-         async,
-         fence,
-         abort_ref,
-         on_output,
-         buffer,
-         heartbeat_pid
-       ) do
-    stream_exec_loop(client, resp, async, fence, abort_ref, on_output, buffer, heartbeat_pid)
-  end
-
-  defp handle_stream_parts(
-         [{:data, chunk} | rest],
-         client,
-         resp,
-         async,
-         fence,
-         abort_ref,
-         on_output,
-         buffer,
-         heartbeat_pid
-       ) do
-    case consume_ndjson_lines(buffer <> chunk, on_output) do
-      {:done, result} ->
-        Req.cancel_async_response(resp)
-        result
-
-      {:cont, next_buffer} ->
-        handle_stream_parts(
-          rest,
-          client,
-          resp,
-          async,
-          fence,
-          abort_ref,
-          on_output,
-          next_buffer,
-          heartbeat_pid
-        )
-    end
-  end
-
-  defp handle_stream_parts(
-         [:done | _rest],
-         _client,
-         _resp,
-         _async,
-         _fence,
-         _abort_ref,
-         on_output,
-         buffer,
-         _heartbeat_pid
-       ) do
-    case consume_ndjson_lines(buffer <> "\n", on_output) do
-      {:done, result} -> result
-      {:cont, _} -> {:error, {:agent_down, :stream_closed}}
-    end
-  end
-
-  defp handle_stream_parts(
-         [_other | rest],
-         client,
-         resp,
-         async,
-         fence,
-         abort_ref,
-         on_output,
-         buffer,
-         heartbeat_pid
-       ) do
-    handle_stream_parts(
-      rest,
-      client,
-      resp,
-      async,
-      fence,
-      abort_ref,
-      on_output,
-      buffer,
-      heartbeat_pid
-    )
-  end
-
-  defp consume_ndjson_lines(buffer, on_output) do
-    case :binary.split(buffer, "\n") do
-      [line, rest] ->
-        trimmed = String.trim(line)
-
-        if trimmed == "" do
-          consume_ndjson_lines(rest, on_output)
-        else
-          case JSON.decode(trimmed) do
-            {:ok, %{"type" => "output", "data_b64" => b64}} when is_binary(b64) ->
-              case Base.decode64(b64) do
-                {:ok, bytes} ->
-                  if is_function(on_output, 1) and bytes != "", do: on_output.(bytes)
-                  consume_ndjson_lines(rest, on_output)
-
-                :error ->
-                  {:done, {:error, :invalid_base64}}
-              end
-
-            {:ok, %{"type" => "result", "result" => res_map}} when is_map(res_map) ->
-              {:done, decode_exec_result(res_map)}
-
-            {:ok, %{"type" => "error", "error" => err_payload}} ->
-              {:done, decode_exec_error(err_payload)}
-
-            {:ok, other} ->
-              {:done, {:error, {:invalid_stream_frame, other}}}
-
-            {:error, reason} ->
-              {:done, {:error, {:invalid_stream_frame, reason}}}
-          end
-        end
-
-      [_incomplete] ->
-        {:cont, buffer}
-    end
-  end
-
-  defp collect_async_body(resp, %Req.Response.Async{ref: ref} = async, acc) do
-    receive do
-      {^ref, _} = msg ->
-        case Req.parse_message(resp, msg) do
-          {:ok, parts} ->
-            parts
-            |> Enum.reduce_while(acc, fn
-              {:data, chunk}, buf -> {:cont, buf <> chunk}
-              :done, buf -> {:halt, {:done, buf}}
-              _, buf -> {:cont, buf}
-            end)
-            |> case do
-              {:done, body} -> body
-              next_acc -> collect_async_body(resp, async, next_acc)
-            end
-
-          {:error, _reason} ->
-            acc
-        end
-    after
-      2_000 ->
-        Req.cancel_async_response(resp)
-        acc
-    end
-  end
-
-  defp spawn_heartbeat_loop(_client, _fence, nil, _heartbeat_ms), do: nil
-
-  defp spawn_heartbeat_loop(client, fence, lease_ms, heartbeat_ms) do
-    interval = max(10, min(heartbeat_ms, max(10, div(lease_ms, 2))))
-    parent = self()
-    spawn(__MODULE__, :heartbeat_loop, [parent, client, fence, lease_ms, interval])
-  end
-
-  @doc false
-  def heartbeat_loop(parent, client, fence, lease_ms, interval) do
-    parent_mon = Process.monitor(parent)
-    heartbeat_tick(client, fence, lease_ms, interval, parent_mon)
-  end
-
-  defp heartbeat_tick(client, fence, lease_ms, interval, parent_mon) do
-    receive do
-      :stop ->
-        Process.demonitor(parent_mon, [:flush])
-        :ok
-
-      {:DOWN, ^parent_mon, :process, _pid, _reason} ->
-        :ok
-    after
-      interval ->
-        _ = renew_lease(client, fence, lease_ms)
-        heartbeat_tick(client, fence, lease_ms, interval, parent_mon)
-    end
-  end
-
-  defp stop_heartbeat_loop(nil), do: :ok
-
-  defp stop_heartbeat_loop(pid) when is_pid(pid) do
-    send(pid, :stop)
-    :ok
-  end
-
-  # --- HTTP helpers ---
-
   defp get_json(client, path) do
     case Req.get(req_opts(client, path, receive_timeout: client.request_timeout_ms)) do
       {:ok, %Req.Response{status: 200, body: body}} when is_map(body) ->
         {:ok, body}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        decode_http_error(status, body)
+        Wire.decode_http_error(status, body)
 
       {:error, reason} ->
         {:error, {:agent_down, reason}}
@@ -760,7 +477,7 @@ defmodule H.RemoteAgent.Client do
         {:ok, body}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        decode_http_error(status, body)
+        Wire.decode_http_error(status, body)
 
       {:error, reason} ->
         {:error, {:agent_down, reason}}
@@ -788,232 +505,6 @@ defmodule H.RemoteAgent.Client do
       opts
     end
   end
-
-  # --- Wire encoding / decoding ---
-
-  defp resolve_fence(opts) do
-    session_id = Keyword.get(opts, :session_id)
-    incarnation = Keyword.get(opts, :incarnation)
-    task_id = Keyword.get(opts, :task_id)
-    attempt_id = Keyword.get(opts, :attempt_id)
-
-    cond do
-      not is_nil(session_id) and not is_nil(incarnation) and not is_nil(task_id) and
-          not is_nil(attempt_id) ->
-        {:ok, {session_id, incarnation, task_id, attempt_id}}
-
-      is_nil(session_id) and is_nil(incarnation) and is_nil(task_id) and is_nil(attempt_id) ->
-        {:ok,
-         {"client-#{System.pid()}", 0, "auto",
-          "auto-#{System.unique_integer([:positive, :monotonic])}-#{System.system_time(:microsecond)}"}}
-
-      true ->
-        {:ok,
-         {session_id || "anon", incarnation || 0, task_id || 0,
-          attempt_id ||
-            "auto-#{System.unique_integer([:positive, :monotonic])}-#{System.system_time(:microsecond)}"}}
-    end
-  end
-
-  defp encode_fence({session_id, incarnation, task_id, attempt_id}) do
-    %{
-      "session_id" => session_id,
-      "incarnation" => incarnation,
-      "task_id" => task_id,
-      "attempt_id" => attempt_id
-    }
-  end
-
-  defp valid_wire_fence?(%{
-         "session_id" => _,
-         "incarnation" => _,
-         "task_id" => _,
-         "attempt_id" => _
-       }),
-       do: true
-
-  defp valid_wire_fence?(_), do: false
-
-  defp decode_fence(%{
-         "session_id" => session_id,
-         "incarnation" => incarnation,
-         "task_id" => task_id,
-         "attempt_id" => attempt_id
-       }) do
-    {session_id, incarnation, task_id, attempt_id}
-  end
-
-  defp encode_command({:shell, cmd}) when is_binary(cmd),
-    do: {:ok, %{"type" => "shell", "command" => cmd}}
-
-  defp encode_command({:argv, [exe | _] = argv}) when is_binary(exe) and is_list(argv) do
-    if Enum.all?(argv, &is_binary/1) do
-      {:ok, %{"type" => "argv", "argv" => argv}}
-    else
-      {:error, :invalid_command}
-    end
-  end
-
-  defp encode_command(_), do: {:error, :invalid_command}
-
-  defp decode_list_dir_entry(entry) when is_map(entry) do
-    base = %{
-      name: entry["name"],
-      path: entry["path"],
-      type: entry["type"],
-      size: entry["size"]
-    }
-
-    base =
-      case Map.fetch(entry, "target_type") do
-        {:ok, tt} when is_binary(tt) -> Map.put(base, :target_type, tt)
-        _ -> base
-      end
-
-    case Map.fetch(entry, "markers") do
-      {:ok, markers} when is_list(markers) -> Map.put(base, :markers, markers)
-      _ -> base
-    end
-  end
-
-  defp decode_list_files_entry(entry) when is_map(entry) do
-    %{
-      path: entry["path"],
-      type: entry["type"],
-      size: entry["size"]
-    }
-  end
-
-  defp decode_exec_result(map) when is_map(map) do
-    with {:ok, output} <- decode_optional_output(map) do
-      {:ok,
-       %{
-         exit_code: map["exit_code"],
-         output: output,
-         truncated: map["truncated"] == true,
-         skipped_bytes: map["skipped_bytes"] || 0,
-         full_output_path: map["full_output_path"]
-       }}
-    end
-  end
-
-  defp decode_exec_error(%{"reason" => reason} = err) when is_map(err) do
-    if Map.has_key?(err, "output_b64") or Map.has_key?(err, "output") do
-      case decode_optional_output(err) do
-        {:ok, output} ->
-          {:error,
-           %{
-             reason: decode_reason(reason),
-             output: output,
-             truncated: err["truncated"] == true,
-             skipped_bytes: err["skipped_bytes"] || 0,
-             full_output_path: err["full_output_path"]
-           }}
-
-        {:error, _} = decode_err ->
-          decode_err
-      end
-    else
-      {:error, decode_reason(reason)}
-    end
-  end
-
-  defp decode_exec_error(other), do: {:error, decode_reason(other)}
-
-  defp decode_optional_output(%{"output_b64" => b64}) when is_binary(b64) do
-    case Base.decode64(b64) do
-      {:ok, bytes} -> {:ok, bytes}
-      :error -> {:error, :invalid_base64}
-    end
-  end
-
-  defp decode_optional_output(%{"output_b64" => _}), do: {:error, :invalid_base64}
-  defp decode_optional_output(%{"output" => out}) when is_binary(out), do: {:ok, out}
-  defp decode_optional_output(_), do: {:ok, ""}
-
-  defp decode_http_error(status, body) when is_binary(body) do
-    case JSON.decode(body) do
-      {:ok, decoded} -> decode_http_error(status, decoded)
-      {:error, _} -> {:error, {:http_error, status, body}}
-    end
-  end
-
-  defp decode_http_error(401, %{"error" => "unauthorized"}) do
-    {:error, :unauthorized}
-  end
-
-  defp decode_http_error(503, %{"error" => "agent_down"}) do
-    {:error, {:agent_down, :remote_agent_down}}
-  end
-
-  defp decode_http_error(_status, %{"error" => reason} = body) when is_binary(reason) do
-    case Map.get(body, "detail") do
-      detail when is_binary(detail) and reason == "enoent" ->
-        {:error, {:enoent, detail}}
-
-      detail when is_binary(detail) ->
-        {:error, {decode_reason(reason), detail}}
-
-      _ ->
-        {:error, decode_reason(reason)}
-    end
-  end
-
-  defp decode_http_error(status, body), do: {:error, {:http_error, status, body}}
-
-  @known_reasons %{
-    "stale_fence" => :stale_fence,
-    "invalid_lease_ms" => :invalid_lease_ms,
-    "not_found" => :not_found,
-    "aborted" => :aborted,
-    "timeout" => :timeout,
-    "lease_expired" => :lease_expired,
-    "client_down" => :client_down,
-    "invalid_command" => :invalid_command,
-    "einval" => :einval,
-    "enoent" => :enoent,
-    "enotdir" => :enotdir,
-    "eisdir" => :eisdir,
-    "eacces" => :eacces,
-    "eperm" => :eperm,
-    "eio" => :eio,
-    "enospc" => :enospc,
-    "erofs" => :erofs,
-    "emfile" => :emfile,
-    "eexist" => :eexist,
-    "eloop" => :eloop,
-    "symlink_not_followed" => :symlink_not_followed,
-    "not_regular_file" => :not_regular_file,
-    "binary_file" => :binary_file,
-    "file_too_large" => :file_too_large,
-    "invalid_offset" => :invalid_offset,
-    "invalid_limit" => :invalid_limit,
-    "invalid_max_bytes" => :invalid_max_bytes,
-    "invalid_cursor" => :invalid_cursor,
-    "invalid_include_hidden" => :invalid_include_hidden,
-    "invalid_only_dirs" => :invalid_only_dirs,
-    "invalid_markers" => :invalid_markers,
-    "invalid_max_depth" => :invalid_max_depth,
-    "invalid_max_scanned" => :invalid_max_scanned,
-    "invalid_timeout_ms" => :invalid_timeout_ms,
-    "invalid_include_dirs" => :invalid_include_dirs,
-    "invalid_exclude" => :invalid_exclude,
-    "invalid_query" => :invalid_query,
-    "invalid_no_follow" => :invalid_no_follow,
-    "partial_unsupported" => :partial_unsupported,
-    "file_changed" => :file_changed,
-    "unauthorized" => :unauthorized,
-    "bad_request" => :bad_request
-  }
-
-  defp decode_reason("agent_down"), do: {:agent_down, :remote_agent_down}
-  defp decode_reason("worker_crashed"), do: {:worker_crashed, :remote_worker_crashed}
-
-  defp decode_reason(reason) when is_binary(reason) do
-    Map.get(@known_reasons, reason, reason)
-  end
-
-  defp decode_reason(other), do: other
 
   defp put_optional_cwd(payload, opts) do
     case Keyword.get(opts, :cwd) do
@@ -1046,9 +537,5 @@ defmodule H.RemoteAgent.Client do
 
   defp validate_pos_int!(val, key) do
     raise ArgumentError, "expected positive integer #{inspect(key)}, got: #{inspect(val)}"
-  end
-
-  defp normalize_base_url(url) do
-    String.trim_trailing(url, "/")
   end
 end

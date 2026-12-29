@@ -1,4 +1,8 @@
 defmodule HWeb.AccountKeyController do
+  @moduledoc """
+  CSRF-protected POST endpoints for storing, selecting, and removing write-only
+  provider API-key aliases in the daemon vault.
+  """
   use HWeb, :controller
 
   alias HWeb.Backend

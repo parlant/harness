@@ -157,6 +157,7 @@ defmodule Extensions.TurnMetrics.Sidebar do
   @doc """
   Renders the session sidebar turn metrics card from `assigns.sidebar[:turn_metrics]`.
   """
+  @spec render(map()) :: Phoenix.LiveView.Rendered.t()
   def render(assigns) do
     render_with_max_turns(assigns, Map.get(assigns, :max_turns, @default_max_turns))
   end

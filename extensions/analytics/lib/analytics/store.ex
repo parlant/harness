@@ -18,6 +18,7 @@ defmodule Extensions.Analytics.Store do
   @default_sync_interval_ms 5_000
   @index_version 1
 
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
     _data_dir = Keyword.fetch!(opts, :data_dir)
     gen_opts = if name = Keyword.get(opts, :name, __MODULE__), do: [name: name], else: []

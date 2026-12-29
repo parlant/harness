@@ -6,6 +6,13 @@ defmodule HWeb.Backend.InVM do
 
   @behaviour HWeb.Backend
 
+  @harness_specs [
+    {:id, default: nil},
+    {:name, default: nil},
+    {:description, default: nil},
+    {:aliases, omit_nil: true, cast: :list_or_nil}
+  ]
+
   @doc "Uses the booted daemon options, with a fixture fallback when no instance is running."
   @spec daemon_opts(keyword()) :: keyword()
   def daemon_opts(opts \\ []) when is_list(opts) do
@@ -17,13 +24,6 @@ defmodule HWeb.Backend.InVM do
   def list_environments(opts \\ []) do
     H.Daemon.list_environments(daemon_opts(opts))
   end
-
-  @harness_specs [
-    {:id, default: nil},
-    {:name, default: nil},
-    {:description, default: nil},
-    {:aliases, omit_nil: true, cast: :list_or_nil}
-  ]
 
   @impl HWeb.Backend
   def list_harnesses(opts \\ []) do

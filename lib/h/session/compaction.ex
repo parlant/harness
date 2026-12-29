@@ -41,6 +41,14 @@ defmodule H.Session.Compaction do
   Preserve still-relevant facts, update completed/in-progress work, decisions, and next steps, and keep exact file paths, function names, and error messages.\
   """
 
+  @type auto_boundary_opts :: %{
+          required(:cwd) => String.t() | nil,
+          required(:limits) => map(),
+          required(:keep_recent_chars) => non_neg_integer(),
+          required(:provider) => module(),
+          optional(:provider_config) => map()
+        }
+
   @type preparation :: %{
           kept_from_id: pos_integer(),
           previous_summary: String.t() | nil,
@@ -58,6 +66,7 @@ defmodule H.Session.Compaction do
         }
 
   @doc "Validates the daemon's scoped token budgets before accepting work."
+  @spec validate_limits!(term()) :: map()
   def validate_limits!(limits) when is_map(limits) do
     Enum.each(limits, fn {scope, limit} ->
       valid_scope =
@@ -79,10 +88,15 @@ defmodule H.Session.Compaction do
     do: raise(ArgumentError, "auto_compaction must be a map of scoped thresholds")
 
   @doc "Returns a safe cut when the projected request exceeds its scoped token budget."
-  def auto_boundary(entries, request, cwd, limits, keep_chars, adapter, config \\ %{})
-
-  def auto_boundary(entries, %{model: model} = request, cwd, limits, keep_chars, adapter, config)
-      when is_binary(model) do
+  @spec auto_boundary([map()], map(), auto_boundary_opts()) :: pos_integer() | nil
+  def auto_boundary(
+        entries,
+        %{model: model} = request,
+        %{cwd: cwd, limits: limits, keep_recent_chars: keep_chars, provider: adapter} = opts
+      )
+      when is_list(entries) and is_binary(model) and is_map(limits) and is_integer(keep_chars) and
+             is_atom(adapter) do
+    config = Map.get(opts, :provider_config, %{})
     [provider | _] = String.split(model, ":", parts: 2)
 
     limit =
@@ -102,7 +116,206 @@ defmodule H.Session.Compaction do
     end
   end
 
-  def auto_boundary(_, _, _, _, _, _, _), do: nil
+  def auto_boundary(_, _, _), do: nil
+
+  @doc "Validates external `compact` command arguments."
+  @spec validate_args(term()) :: {:ok, map()} | {:error, String.t()}
+  def validate_args(raw_args) do
+    Schema.validate_map(raw_args, [
+      {:expected_seq, {:int, min: 0}, required: true},
+      {:instructions, :string,
+       default: nil, nullable: true, blank_as_nil: true, cast: &non_empty_string/1},
+      {:when_busy, {:enum, ["reject", "queue"]}, default: "queue"}
+    ])
+  end
+
+  @doc """
+  Prepares a manual compaction plan from ordered transcript `entries` without
+  mutating any entry.
+
+  Options:
+    * `:keep_recent_chars` - character budget kept verbatim at the tail (default #{@default_keep_recent_chars})
+    * `:kept_from_id` - explicit entry ID boundary (must be a visible `"user"` or `"assistant"` entry)
+    * `:max_tokens` - output token cap for the summarization call (default #{@default_max_summary_tokens})
+  """
+  @spec prepare([map()], keyword()) ::
+          {:ok, preparation()}
+          | {:error, :already_compacted | :nothing_to_compact | :invalid_boundary}
+  def prepare(entries, opts \\ []) when is_list(entries) and is_list(opts) do
+    case List.last(entries) do
+      nil ->
+        {:error, :nothing_to_compact}
+
+      last ->
+        if entry_kind(last) in ["compaction", "reset"] do
+          {:error, :already_compacted}
+        else
+          do_prepare(entries, opts)
+        end
+    end
+  end
+
+  @doc """
+  Serializes projected provider-visible messages into plain text for summarization.
+  Omits thinking blocks, provider metadata, and raw image binaries, and
+  truncates long tool results at #{@tool_result_max_chars} characters.
+  """
+  @spec serialize_messages([map()]) :: String.t()
+  def serialize_messages(messages) when is_list(messages) do
+    messages
+    |> Enum.flat_map(&serialize_message/1)
+    |> Enum.join("\n\n")
+  end
+
+  @doc """
+  Builds the single provider-neutral request map for summarizing `preparation`.
+  """
+  @spec build_request(preparation(), map(), keyword()) :: map()
+  def build_request(preparation, agent, opts \\ [])
+      when is_map(preparation) and is_map(agent) and is_list(opts) do
+    previous_summary = non_empty_string(preparation.previous_summary)
+    instructions = normalize_instructions(opts)
+
+    conversation_messages =
+      if is_binary(previous_summary) and preparation.projected_messages != [] do
+        tl(preparation.projected_messages)
+      else
+        preparation.projected_messages
+      end
+
+    conversation_text = serialize_messages(conversation_messages)
+
+    base_prompt =
+      if previous_summary, do: @update_summarization_prompt, else: @summarization_prompt
+
+    prompt =
+      if instructions do
+        "#{base_prompt}\n\nUser instructions: #{instructions}"
+      else
+        base_prompt
+      end
+
+    prompt_sections =
+      if previous_summary do
+        [
+          "<conversation>\n#{conversation_text}\n</conversation>",
+          "<previous-summary>\n#{previous_summary}\n</previous-summary>",
+          prompt
+        ]
+      else
+        ["<conversation>\n#{conversation_text}\n</conversation>", prompt]
+      end
+
+    prompt_text = Enum.join(prompt_sections, "\n\n")
+
+    %{
+      model: Keyword.get(opts, :model) || Schema.get_field(agent, :model, nil, prefer: :atom),
+      thinking: summarization_thinking(agent),
+      max_tokens: Keyword.get(opts, :max_tokens, preparation.max_tokens),
+      messages: [
+        %{role: "system", content: [%{type: "text", text: @summarization_system_prompt}]},
+        %{role: "user", content: [%{type: "text", text: prompt_text}]}
+      ],
+      tools: []
+    }
+  end
+
+  @doc """
+  Runs the single `provider_mod.stream_turn/3` summarization call for `preparation`
+  and rejects incomplete, truncated, tool-calling, or empty responses.
+  """
+  @spec summarize(preparation(), map(), module(), map(), keyword()) ::
+          {:ok, compaction_result()} | {:error, map()}
+  def summarize(preparation, agent, provider_mod, provider_config \\ %{}, opts \\ [])
+      when is_map(preparation) and is_map(agent) and is_atom(provider_mod) and
+             is_map(provider_config) and is_list(opts) do
+    model = Keyword.get(opts, :model) || Schema.get_field(agent, :model, nil, prefer: :atom)
+
+    if not (is_binary(model) and model != "") do
+      {:error,
+       %{code: "missing_model", message: "No model configured for compaction", retryable: false}}
+    else
+      emit = Keyword.get(opts, :emit, fn _ev -> :ok end)
+
+      request =
+        Keyword.get(opts, :request) ||
+          build_request(preparation, agent, Keyword.put(opts, :model, model))
+
+      case provider_mod.stream_turn(provider_config, request, emit) do
+        {:ok, resp} ->
+          with {:ok, summary, usage} <- validate_response(resp) do
+            {:ok,
+             %{
+               summary: summary,
+               kept_from_id: preparation.kept_from_id,
+               instructions: normalize_instructions(opts),
+               usage: usage
+             }
+             |> maybe_put_openrouter_model(resp)}
+          end
+
+        {:cancelled, _partial} ->
+          {:error, %{code: "cancelled", message: "Summarization was cancelled", retryable: false}}
+
+        {:error, reason} when is_map(reason) ->
+          {:error, reason}
+
+        {:error, reason} ->
+          {:error, %{code: "provider_error", message: inspect(reason), retryable: false}}
+      end
+    end
+  end
+
+  @doc """
+  Prepares and executes manual compaction in one call.
+  """
+  @spec compact([map()], map(), module(), map(), keyword()) ::
+          {:ok, compaction_result()}
+          | {:error, :already_compacted | :nothing_to_compact | :invalid_boundary | map()}
+  def compact(entries, agent, provider_mod, provider_config \\ %{}, opts \\ [])
+      when is_list(entries) and is_map(agent) and is_atom(provider_mod) and
+             is_map(provider_config) and is_list(opts) do
+    with {:ok, preparation} <- prepare(entries, opts) do
+      summarize(preparation, agent, provider_mod, provider_config, opts)
+    end
+  end
+
+  @doc """
+  Formats a `compaction_result` into plain JSON-compatible `"compaction"` entry
+  `data` consumed by `H.Context`.
+  """
+  @spec entry_data(compaction_result()) :: map()
+  def entry_data(result) when is_map(result) do
+    %{
+      "summary" => result.summary,
+      "kept_from_id" => result.kept_from_id
+    }
+    |> maybe_put_non_empty_instructions(result[:instructions])
+    |> maybe_put_non_empty_json_map("usage", result[:usage])
+    |> maybe_put_non_empty_json_map("provider_meta", result[:provider_meta])
+  end
+
+  @doc """
+  Returns `true` when `entry` is part of the provider-visible conversation
+  (never aborted assistant turns, system entries, or `!!`/excluded entries).
+  """
+  @spec provider_visible_entry?(map()) :: boolean()
+  def provider_visible_entry?(entry) when is_map(entry) do
+    data = entry_data_map(entry)
+
+    not excluded_entry?(data) and
+      case entry_kind(entry) do
+        "user" -> true
+        "user_shell" -> Schema.get_field(data, :include_in_context, nil, prefer: :atom) == true
+        "assistant" -> not Context.aborted_assistant?(entry)
+        "tool_result" -> true
+        _ -> false
+      end
+  end
+
+  def provider_visible_entry?(_), do: false
+
+  # Auto-compaction JSON byte estimation
 
   defp estimated_json_bytes_exceed?(term, max_bytes) do
     rem = estimate_json_bytes(term, max_bytes + 1, :fast)
@@ -236,190 +449,13 @@ defmodule H.Session.Compaction do
 
   defp model_threshold(_, _, _), do: 96_000
 
-  @doc "Validates external `compact` command arguments."
-  @spec validate_args(term()) :: {:ok, map()} | {:error, String.t()}
-  def validate_args(raw_args) do
-    Schema.validate_map(raw_args, [
-      {:expected_seq, {:int, min: 0}, required: true},
-      {:instructions, :string,
-       default: nil, nullable: true, blank_as_nil: true, cast: &non_empty_string/1},
-      {:when_busy, {:enum, ["reject", "queue"]}, default: "queue"}
-    ])
-  end
-
-  @doc """
-  Prepares a manual compaction plan from ordered transcript `entries` without
-  mutating any entry.
-
-  Options:
-    * `:keep_recent_chars` - character budget kept verbatim at the tail (default #{@default_keep_recent_chars})
-    * `:kept_from_id` - explicit entry ID boundary (must be a visible `"user"` or `"assistant"` entry)
-    * `:max_tokens` - output token cap for the summarization call (default #{@default_max_summary_tokens})
-  """
-  @spec prepare([map()], keyword()) ::
-          {:ok, preparation()}
-          | {:error, :already_compacted | :nothing_to_compact | :invalid_boundary}
-  def prepare(entries, opts \\ []) when is_list(entries) and is_list(opts) do
-    case List.last(entries) do
-      nil ->
-        {:error, :nothing_to_compact}
-
-      last ->
-        if entry_kind(last) in ["compaction", "reset"] do
-          {:error, :already_compacted}
-        else
-          do_prepare(entries, opts)
-        end
-    end
-  end
-
-  @doc """
-  Serializes projected provider-visible messages into plain text for summarization.
-  Omits thinking blocks, provider metadata, and raw image binaries, and
-  truncates long tool results at #{@tool_result_max_chars} characters.
-  """
-  @spec serialize_messages([map()]) :: String.t()
-  def serialize_messages(messages) when is_list(messages) do
-    messages
-    |> Enum.flat_map(&serialize_message/1)
-    |> Enum.join("\n\n")
-  end
-
-  @doc """
-  Builds the single provider-neutral request map for summarizing `preparation`.
-  """
-  @spec build_request(preparation(), map(), keyword()) :: map()
-  def build_request(preparation, agent, opts \\ [])
-      when is_map(preparation) and is_map(agent) and is_list(opts) do
-    previous_summary = non_empty_string(preparation.previous_summary)
-    instructions = normalize_instructions(opts)
-
-    conversation_messages =
-      if is_binary(previous_summary) and preparation.projected_messages != [] do
-        tl(preparation.projected_messages)
-      else
-        preparation.projected_messages
-      end
-
-    conversation_text = serialize_messages(conversation_messages)
-
-    base_prompt =
-      if previous_summary, do: @update_summarization_prompt, else: @summarization_prompt
-
-    prompt =
-      if instructions do
-        "#{base_prompt}\n\nUser instructions: #{instructions}"
-      else
-        base_prompt
-      end
-
-    prompt_sections =
-      if previous_summary do
-        [
-          "<conversation>\n#{conversation_text}\n</conversation>",
-          "<previous-summary>\n#{previous_summary}\n</previous-summary>",
-          prompt
-        ]
-      else
-        ["<conversation>\n#{conversation_text}\n</conversation>", prompt]
-      end
-
-    prompt_text = Enum.join(prompt_sections, "\n\n")
-
-    %{
-      model: Keyword.get(opts, :model) || fetch(agent, :model),
-      thinking: summarization_thinking(agent),
-      max_tokens: Keyword.get(opts, :max_tokens, preparation.max_tokens),
-      messages: [
-        %{role: "system", content: [%{type: "text", text: @summarization_system_prompt}]},
-        %{role: "user", content: [%{type: "text", text: prompt_text}]}
-      ],
-      tools: []
-    }
-  end
-
-  @doc """
-  Runs the single `provider_mod.stream_turn/3` summarization call for `preparation`
-  and rejects incomplete, truncated, tool-calling, or empty responses.
-  """
-  @spec summarize(preparation(), map(), module(), map(), keyword()) ::
-          {:ok, compaction_result()} | {:error, map()}
-  def summarize(preparation, agent, provider_mod, provider_config \\ %{}, opts \\ [])
-      when is_map(preparation) and is_map(agent) and is_atom(provider_mod) and
-             is_map(provider_config) and is_list(opts) do
-    model = Keyword.get(opts, :model) || fetch(agent, :model)
-
-    if not (is_binary(model) and model != "") do
-      {:error,
-       %{code: "missing_model", message: "No model configured for compaction", retryable: false}}
-    else
-      emit = Keyword.get(opts, :emit, fn _ev -> :ok end)
-
-      request =
-        Keyword.get(opts, :request) ||
-          build_request(preparation, agent, Keyword.put(opts, :model, model))
-
-      case provider_mod.stream_turn(provider_config, request, emit) do
-        {:ok, resp} ->
-          with {:ok, summary, usage} <- validate_response(resp) do
-            {:ok,
-             %{
-               summary: summary,
-               kept_from_id: preparation.kept_from_id,
-               instructions: normalize_instructions(opts),
-               usage: usage
-             }
-             |> maybe_put_openrouter_model(resp)}
-          end
-
-        {:cancelled, _partial} ->
-          {:error, %{code: "cancelled", message: "Summarization was cancelled", retryable: false}}
-
-        {:error, reason} when is_map(reason) ->
-          {:error, reason}
-
-        {:error, reason} ->
-          {:error, %{code: "provider_error", message: inspect(reason), retryable: false}}
-      end
-    end
-  end
-
-  @doc """
-  Prepares and executes manual compaction in one call.
-  """
-  @spec compact([map()], map(), module(), map(), keyword()) ::
-          {:ok, compaction_result()}
-          | {:error, :already_compacted | :nothing_to_compact | :invalid_boundary | map()}
-  def compact(entries, agent, provider_mod, provider_config \\ %{}, opts \\ [])
-      when is_list(entries) and is_map(agent) and is_atom(provider_mod) and
-             is_map(provider_config) and is_list(opts) do
-    with {:ok, preparation} <- prepare(entries, opts) do
-      summarize(preparation, agent, provider_mod, provider_config, opts)
-    end
-  end
-
-  @doc """
-  Formats a `compaction_result` into plain JSON-compatible `"compaction"` entry
-  `data` consumed by `H.Context`.
-  """
-  @spec entry_data(compaction_result()) :: map()
-  def entry_data(result) when is_map(result) do
-    %{
-      "summary" => result.summary,
-      "kept_from_id" => result.kept_from_id
-    }
-    |> maybe_put_non_empty_instructions(result[:instructions])
-    |> maybe_put_non_empty_json_map("usage", result[:usage])
-    |> maybe_put_non_empty_json_map("provider_meta", result[:provider_meta])
-  end
-
   defp maybe_put_non_empty_instructions(map, text) when is_binary(text) and text != "",
     do: Map.put(map, "instructions", text)
 
   defp maybe_put_non_empty_instructions(map, _), do: map
 
   defp maybe_put_non_empty_json_map(map, key, raw) do
-    normalized = stringify_json(raw || %{})
+    normalized = Schema.to_json_map(raw || %{})
     if map_size(normalized) > 0, do: Map.put(map, key, normalized), else: map
   end
 
@@ -432,26 +468,6 @@ defmodule H.Session.Compaction do
         result
     end
   end
-
-  @doc """
-  Returns `true` when `entry` is part of the provider-visible conversation
-  (never aborted assistant turns, system entries, or `!!`/excluded entries).
-  """
-  @spec provider_visible_entry?(map()) :: boolean()
-  def provider_visible_entry?(entry) when is_map(entry) do
-    data = entry_data_map(entry)
-
-    not excluded_entry?(data) and
-      case entry_kind(entry) do
-        "user" -> true
-        "user_shell" -> fetch(data, :include_in_context) == true
-        "assistant" -> not Context.aborted_assistant?(entry)
-        "tool_result" -> true
-        _ -> false
-      end
-  end
-
-  def provider_visible_entry?(_), do: false
 
   # Preparation & boundary selection
 
@@ -505,7 +521,7 @@ defmodule H.Session.Compaction do
         {summary, raw_active} =
           case entry_kind(marker) do
             "compaction" ->
-              kept_from_id = fetch(data, :kept_from_id)
+              kept_from_id = Schema.get_field(data, :kept_from_id, nil, prefer: :atom)
 
               active =
                 entries
@@ -517,7 +533,11 @@ defmodule H.Session.Compaction do
                 end)
                 |> Enum.map(&elem(&1, 0))
 
-              {extract_summary_text(fetch_any(data, [:summary, :text])), active}
+              raw_summary =
+                Schema.get_field(data, :summary, nil, prefer: :atom) ||
+                  Schema.get_field(data, :text, nil, prefer: :atom)
+
+              {extract_summary_text(raw_summary), active}
 
             "reset" ->
               active =
@@ -525,7 +545,13 @@ defmodule H.Session.Compaction do
                 |> Enum.drop(marker_idx + 1)
                 |> Enum.reject(&(entry_kind(&1) in ["compaction", "reset"]))
 
-              {extract_summary_text(fetch_any(data, [:handoff, :note, :text, :summary])), active}
+              raw_handoff =
+                Enum.find_value(
+                  [:handoff, :note, :text, :summary],
+                  &Schema.get_field(data, &1, nil, prefer: :atom)
+                )
+
+              {extract_summary_text(raw_handoff), active}
           end
 
         {summary, Enum.filter(raw_active, &provider_visible_entry?/1)}
@@ -595,14 +621,25 @@ defmodule H.Session.Compaction do
   # Response validation
 
   defp validate_response(resp) when is_map(resp) do
-    finish_reason = to_string(fetch_any(resp, [:finish_reason, :stop_reason]) || "stop")
-    tool_calls = fetch(resp, :tool_calls, []) |> List.wrap()
-    content = fetch(resp, :content, []) |> List.wrap()
+    finish_reason =
+      to_string(
+        Schema.get_field(resp, :finish_reason, nil, prefer: :atom) ||
+          Schema.get_field(resp, :stop_reason, nil, prefer: :atom) ||
+          "stop"
+      )
+
+    tool_calls = resp |> Schema.get_field(:tool_calls, [], prefer: :atom) |> List.wrap()
+    content = resp |> Schema.get_field(:content, [], prefer: :atom) |> List.wrap()
 
     has_tool_block? =
       Enum.any?(content, fn
         block when is_map(block) ->
-          fetch(block, :type) in ["tool_call", :tool_call, "toolCall", :toolCall]
+          Schema.get_field(block, :type, nil, prefer: :atom) in [
+            "tool_call",
+            :tool_call,
+            "toolCall",
+            :toolCall
+          ]
 
         _ ->
           false
@@ -640,7 +677,7 @@ defmodule H.Session.Compaction do
              retryable: false
            }}
         else
-          {:ok, text, fetch(resp, :usage, %{}) || %{}}
+          {:ok, text, Schema.get_field(resp, :usage, %{}, prefer: :atom) || %{}}
         end
     end
   end
@@ -679,8 +716,8 @@ defmodule H.Session.Compaction do
   defp maybe_prepend_line(acc, false, _build_fn), do: acc
 
   defp format_tool_call(tc) when is_map(tc) do
-    name = fetch(tc, :name, "") |> to_string()
-    args = fetch(tc, :arguments, %{})
+    name = tc |> Schema.get_field(:name, "", prefer: :atom) |> to_string()
+    args = Schema.get_field(tc, :arguments, %{}, prefer: :atom)
 
     args_str =
       if is_map(args) do
@@ -715,11 +752,11 @@ defmodule H.Session.Compaction do
   end
 
   defp excluded_entry?(data) when is_map(data) do
-    fetch(data, :exclude_from_context) == true or
-      fetch(data, :excluded_from_context) == true or
-      fetch(data, :include_in_context) == false or
-      fetch(data, :mode) == "!!" or
-      fetch(data, :prefix) == "!!"
+    Schema.get_field(data, :exclude_from_context, nil, prefer: :atom) == true or
+      Schema.get_field(data, :excluded_from_context, nil, prefer: :atom) == true or
+      Schema.get_field(data, :include_in_context, nil, prefer: :atom) == false or
+      Schema.get_field(data, :mode, nil, prefer: :atom) == "!!" or
+      Schema.get_field(data, :prefix, nil, prefer: :atom) == "!!"
   end
 
   defp entry_chars(entry) do
@@ -727,11 +764,11 @@ defmodule H.Session.Compaction do
 
     content_chars =
       if entry_kind(entry) == "user_shell" do
-        cmd = fetch(data, :command) || ""
-        out = fetch(data, :output) || ""
+        cmd = Schema.get_field(data, :command, nil, prefer: :atom) || ""
+        out = Schema.get_field(data, :output, nil, prefer: :atom) || ""
         byte_size_or_len(cmd) + byte_size_or_len(out)
       else
-        case fetch(data, :content) do
+        case Schema.get_field(data, :content, nil, prefer: :atom) do
           blocks when is_list(blocks) ->
             Enum.reduce(blocks, 0, fn
               t, acc when is_binary(t) -> acc + String.length(t)
@@ -744,10 +781,11 @@ defmodule H.Session.Compaction do
             String.length(t)
 
           _ ->
-            case fetch_any(data, [:text, :output]) do
-              t when is_binary(t) -> String.length(t)
-              _ -> 0
-            end
+            fallback =
+              Schema.get_field(data, :text, nil, prefer: :atom) ||
+                Schema.get_field(data, :output, nil, prefer: :atom)
+
+            if is_binary(fallback), do: String.length(fallback), else: 0
         end
       end
 
@@ -764,8 +802,8 @@ defmodule H.Session.Compaction do
         if t == "", do: [], else: [t]
 
       block when is_map(block) ->
-        if fetch(block, :type) in ["text", :text] do
-          case fetch(block, :text) do
+        if Schema.get_field(block, :type, nil, prefer: :atom) in ["text", :text] do
+          case Schema.get_field(block, :text, nil, prefer: :atom) do
             t when is_binary(t) and t != "" -> [t]
             _ -> []
           end
@@ -782,7 +820,7 @@ defmodule H.Session.Compaction do
   defp extract_visible_text(_), do: ""
 
   defp summarization_thinking(agent) do
-    case fetch(agent, :thinking) do
+    case Schema.get_field(agent, :thinking, nil, prefer: :atom) do
       val when val in [nil, "", "off", :off, "none", :none] -> nil
       _ -> "low"
     end
@@ -833,21 +871,4 @@ defmodule H.Session.Compaction do
   defp entry_data_map(%{data: data}) when is_map(data), do: data
   defp entry_data_map(%{"data" => data}) when is_map(data), do: data
   defp entry_data_map(_), do: %{}
-
-  defp fetch(map, key, default \\ nil)
-
-  defp fetch(map, key, default) when is_map(map) and is_atom(key) do
-    case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Atom.to_string(key), default)
-    end
-  end
-
-  defp fetch(_other, _key, default), do: default
-
-  defp fetch_any(map, keys) when is_map(map) do
-    Enum.find_value(keys, fn key -> fetch(map, key) end)
-  end
-
-  defp stringify_json(val), do: Schema.to_json_map(val)
 end

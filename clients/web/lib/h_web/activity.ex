@@ -1,12 +1,14 @@
 defmodule HWeb.Activity do
   @moduledoc "Compact transcript activity with references for on-demand tool inspection."
 
-  defstruct [:id, tools: %{}, other: 0]
+  @active_slots ~w(pending running waiting retrying)
 
   @type t :: %__MODULE__{id: String.t() | nil, tools: map(), other: non_neg_integer()}
 
-  @active_slots ~w(pending running waiting retrying)
+  defstruct [:id, tools: %{}, other: 0]
 
+  @doc "Extracts non-message activity (tool calls/results or non-prose steps) from a normalized entry."
+  @spec from_entry(map()) :: t()
   def from_entry(%{"id" => id, "kind" => kind, "data" => data}) do
     activity = %__MODULE__{id: id}
 
@@ -24,6 +26,7 @@ defmodule HWeb.Activity do
   end
 
   @doc "Returns tool activity attached to an otherwise visible message, if any."
+  @spec after_message(map()) :: t() | nil
   def after_message(%{"kind" => "assistant", "id" => id, "data" => data}) do
     tools =
       for {call, index} <- Enum.with_index(List.wrap(data["tool_calls"])),
@@ -38,7 +41,8 @@ defmodule HWeb.Activity do
 
   def after_message(_), do: nil
 
-  # Keep the ID of the row already in the browser when joining older pages.
+  @doc "Merges two adjacent activity groups, preserving the earlier group's row ID."
+  @spec merge(t() | nil, t() | nil) :: t() | nil
   def merge(nil, activity), do: activity
   def merge(activity, nil), do: activity
 
@@ -50,6 +54,8 @@ defmodule HWeb.Activity do
     }
   end
 
+  @doc "Projects an `%HWeb.Activity{}` into a sorted summary map for `activity_line/1`."
+  @spec summary(t()) :: %{id: String.t() | nil, count: non_neg_integer(), tools: [map()]}
   def summary(activity) do
     tools =
       activity.tools
@@ -67,6 +73,7 @@ defmodule HWeb.Activity do
   end
 
   @doc "Adds streaming calls and active tool slots to the trailing activity."
+  @spec live_summary(t() | nil, map(), map(), boolean()) :: map() | nil
   def live_summary(tail, live, message, streaming_text?) do
     slots = live_slots(live["tools"])
     active_slots = Enum.filter(slots, fn {_id, slot} -> slot["status"] in @active_slots end)
@@ -127,6 +134,7 @@ defmodule HWeb.Activity do
   end
 
   @doc "Resolves a tool from the selected conversation's entries and its live document."
+  @spec inspect_tool(map(), map(), (String.t() | nil -> map() | nil)) :: map() | nil
   def inspect_tool(params, live, fetch_entry) do
     call =
       with index when is_binary(index) <- params["call_index"],

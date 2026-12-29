@@ -124,26 +124,10 @@ defmodule H.Session.Supervisor do
     end
   end
 
-  defp await_registry_cleanup(_registry, _session_id, 0), do: :ok
-
-  defp await_registry_cleanup(registry, session_id, attempts) do
-    if Registry.lookup(registry, {:session, session_id}) == [] and
-         Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
-      :ok
-    else
-      :erlang.yield()
-
-      if Registry.lookup(registry, {:session, session_id}) == [] and
-           Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
-        :ok
-      else
-        receive do
-        after
-          2 -> await_registry_cleanup(registry, session_id, attempts - 1)
-        end
-      end
-    end
-  end
+  @doc false
+  @spec idly_retired?(term()) :: boolean()
+  def idly_retired?(marker) when is_reference(marker), do: :atomics.get(marker, 1) == 1
+  def idly_retired?(_marker), do: false
 
   @impl true
   def init({opts, idle_exit}) do
@@ -202,10 +186,6 @@ defmodule H.Session.Supervisor do
     end
   end
 
-  @doc false
-  def idly_retired?(marker) when is_reference(marker), do: :atomics.get(marker, 1) == 1
-  def idly_retired?(_marker), do: false
-
   @impl true
   def handle_info({:EXIT, sup_pid, reason}, %{sup: sup_pid} = state) do
     cond do
@@ -223,6 +203,7 @@ defmodule H.Session.Supervisor do
     {:stop, :normal, %{state | sup: nil}}
   end
 
+  @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
   @impl true
@@ -238,7 +219,29 @@ defmodule H.Session.Supervisor do
     :ok
   end
 
+  @impl true
   def terminate(_reason, _state), do: :ok
+
+  defp await_registry_cleanup(_registry, _session_id, 0), do: :ok
+
+  defp await_registry_cleanup(registry, session_id, attempts) do
+    if Registry.lookup(registry, {:session, session_id}) == [] and
+         Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
+      :ok
+    else
+      :erlang.yield()
+
+      if Registry.lookup(registry, {:session, session_id}) == [] and
+           Registry.lookup(registry, {:session_supervisor, session_id}) == [] do
+        :ok
+      else
+        receive do
+        after
+          2 -> await_registry_cleanup(registry, session_id, attempts - 1)
+        end
+      end
+    end
+  end
 
   defp unwrap_start_error({:shutdown, {:failed_to_start_child, H.Session.Server, reason}}),
     do: reason

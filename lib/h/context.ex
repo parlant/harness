@@ -4,12 +4,9 @@ defmodule H.Context do
   and tool descriptors into a provider-neutral request map and `ReqLLM` structs.
   """
 
-  alias ReqLLM.Message
-  alias ReqLLM.Message.{ContentPart, ReasoningDetails}
-  alias ReqLLM.ToolCall
+  alias H.Schema
 
   @interrupted_tool_text "Tool call interrupted by conversation fork."
-  @tool_wire_id ~r/\A[A-Za-z0-9_-]{1,64}\z/
   @pi_historical_messages ~w(custom hookMessage branchSummary compactionSummary)
 
   @type tool_descriptor :: %{
@@ -38,8 +35,8 @@ defmodule H.Context do
     transcript_messages =
       active_entries
       |> Enum.reject(&aborted_assistant?/1)
-      |> project_entries()
-      |> inject_missing_tool_results()
+      |> Enum.flat_map(&project_entry/1)
+      |> do_inject_tool_results([])
 
     tools = select_tools(agent, tool_specs)
 
@@ -51,9 +48,9 @@ defmodule H.Context do
         transcript_messages
 
     %{
-      model: fetch(agent, :model),
-      thinking: fetch(agent, :thinking),
-      max_tokens: fetch(agent, :max_tokens),
+      model: Schema.get_field(agent, :model, nil, prefer: :atom),
+      thinking: Schema.get_field(agent, :thinking, nil, prefer: :atom),
+      max_tokens: Schema.get_field(agent, :max_tokens, nil, prefer: :atom),
       messages: messages,
       tools: tools
     }
@@ -63,27 +60,35 @@ defmodule H.Context do
   Converts a provider-neutral `request_map` into `{%ReqLLM.Context{}, [%ReqLLM.Tool{}]}`.
   """
   @spec to_req_llm(map()) :: {ReqLLM.Context.t(), [ReqLLM.Tool.t()]}
-  def to_req_llm(request_map) when is_map(request_map) do
-    req_tools =
-      request_map
-      |> fetch(:tools, [])
-      |> Enum.map(&to_req_llm_tool/1)
+  defdelegate to_req_llm(request_map), to: H.Context.ReqLLM
 
-    google_model = google_model_id(fetch(request_map, :model))
+  @doc false
+  @spec aborted_assistant?(map()) :: boolean()
+  def aborted_assistant?(entry) do
+    data = entry_data(entry)
 
-    req_messages =
-      request_map
-      |> fetch(:messages, [])
-      |> normalize_wire_call_ids()
-      |> Enum.map(&to_req_llm_message(&1, google_model))
-
-    req_context = %ReqLLM.Context{
-      messages: req_messages,
-      tools: req_tools
-    }
-
-    {req_context, req_tools}
+    entry_kind(entry) == "assistant" and
+      (Schema.get_field(data, :aborted, nil, prefer: :atom) == true or
+         empty_assistant_data?(data) or
+         (pi_assistant?(data) and
+            Schema.get_field(data, :finish_reason, nil, prefer: :atom) in ["aborted", "error"]))
   end
+
+  # Bookkeeping records can occur between a call and its result. They and
+  # system-like roles imported from old pi logs are not live H instructions.
+  @doc false
+  @spec pi_transcript_only?(term()) :: boolean()
+  def pi_transcript_only?(%{"source_data" => %{"type" => type}, "text" => "pi: " <> type}),
+    do: true
+
+  def pi_transcript_only?(%{"text" => "pi: custom extension state omitted", "custom_type" => _}),
+    do: true
+
+  def pi_transcript_only?(%{"archive_fragment" => fragment}) when is_integer(fragment), do: true
+
+  def pi_transcript_only?(%{"role" => role}) when role not in @pi_historical_messages, do: true
+
+  def pi_transcript_only?(_), do: false
 
   # Head cut: compaction / reset
 
@@ -98,8 +103,13 @@ defmodule H.Context do
 
         case kind do
           "compaction" ->
-            seed = seed_message(fetch_any(data, [:summary, :text]))
-            kept_from_id = fetch(data, :kept_from_id)
+            seed =
+              seed_message(
+                Schema.get_field(data, :summary, nil, prefer: :atom) ||
+                  Schema.get_field(data, :text, nil, prefer: :atom)
+              )
+
+            kept_from_id = Schema.get_field(data, :kept_from_id, nil, prefer: :atom)
 
             kept =
               entries
@@ -114,7 +124,14 @@ defmodule H.Context do
             {seed, kept}
 
           "reset" ->
-            seed = seed_message(fetch_any(data, [:handoff, :note, :text, :summary]))
+            seed =
+              seed_message(
+                Enum.find_value(
+                  [:handoff, :note, :text, :summary],
+                  &Schema.get_field(data, &1, nil, prefer: :atom)
+                )
+              )
+
             rest = Enum.drop(entries, marker_idx + 1)
             {seed, rest}
         end
@@ -147,8 +164,8 @@ defmodule H.Context do
   # Leading system baseline
 
   defp leading_system_messages(agent, cwd) do
-    system_prompt = fetch(agent, :system_prompt)
-    instructions = fetch(agent, :instructions)
+    system_prompt = Schema.get_field(agent, :system_prompt, nil, prefer: :atom)
+    instructions = Schema.get_field(agent, :instructions, nil, prefer: :atom)
 
     workspace_note = if is_binary(cwd), do: "Session workspace: #{inspect(cwd)}"
 
@@ -164,28 +181,19 @@ defmodule H.Context do
 
   # Entry projection
 
-  @doc false
-  def aborted_assistant?(entry) do
-    data = entry_data(entry)
-
-    entry_kind(entry) == "assistant" and
-      (fetch(data, :aborted) == true or
-         empty_assistant_data?(data) or
-         (pi_assistant?(data) and fetch(data, :finish_reason) in ["aborted", "error"]))
-  end
-
   defp empty_assistant_data?(data) do
-    normalize_tool_calls(fetch(data, :tool_calls, [])) == [] and
-      extract_content_blocks(data)
-      |> Enum.all?(fn
-        %{type: "thinking"} -> true
-        %{type: "text", text: text} when is_binary(text) -> String.trim(text) == ""
-        _ -> false
-      end)
+    tool_calls =
+      data
+      |> Schema.get_field(:tool_calls, [], prefer: :atom)
+      |> normalize_tool_calls()
+
+    tool_calls == [] and empty_assistant_blocks?(extract_content_blocks(data))
   end
 
-  defp pi_assistant?(data),
-    do: fetch(data, :role) == "assistant" and is_binary(fetch(data, :api))
+  defp pi_assistant?(data) do
+    Schema.get_field(data, :role, nil, prefer: :atom) == "assistant" and
+      is_binary(Schema.get_field(data, :api, nil, prefer: :atom))
+  end
 
   defp empty_assistant_blocks?(blocks) when is_list(blocks) do
     Enum.all?(blocks, fn
@@ -193,10 +201,6 @@ defmodule H.Context do
       %{type: "text", text: text} when is_binary(text) -> String.trim(text) == ""
       _ -> false
     end)
-  end
-
-  defp project_entries(entries) do
-    Enum.flat_map(entries, &project_entry/1)
   end
 
   defp project_entry(entry) do
@@ -211,7 +215,10 @@ defmodule H.Context do
         project_system_entry(data)
 
       "assistant" ->
-        tool_calls = normalize_tool_calls(fetch(data, :tool_calls, []))
+        tool_calls =
+          data
+          |> Schema.get_field(:tool_calls, [], prefer: :atom)
+          |> normalize_tool_calls()
 
         msg =
           %{
@@ -219,8 +226,14 @@ defmodule H.Context do
             content: extract_content_blocks(data),
             tool_calls: tool_calls
           }
-          |> maybe_put_field(:provider_meta, fetch(data, :provider_meta))
-          |> maybe_put_field(:reasoning_details, fetch(data, :reasoning_details))
+          |> maybe_put_field(
+            :provider_meta,
+            Schema.get_field(data, :provider_meta, nil, prefer: :atom)
+          )
+          |> maybe_put_field(
+            :reasoning_details,
+            Schema.get_field(data, :reasoning_details, nil, prefer: :atom)
+          )
           |> maybe_put_meta(data)
 
         if tool_calls == [] and empty_assistant_blocks?(msg.content) do
@@ -230,9 +243,9 @@ defmodule H.Context do
         end
 
       "tool_result" ->
-        call_id = fetch(data, :tool_call_id)
-        name = fetch(data, :name)
-        is_error = fetch(data, :is_error, false) == true
+        call_id = Schema.get_field(data, :tool_call_id, nil, prefer: :atom)
+        name = Schema.get_field(data, :name, nil, prefer: :atom)
+        is_error = Schema.get_field(data, :is_error, false, prefer: :atom) == true
 
         msg =
           %{
@@ -247,7 +260,7 @@ defmodule H.Context do
         [msg]
 
       "user_shell" ->
-        if fetch(data, :include_in_context) == true do
+        if Schema.get_field(data, :include_in_context, nil, prefer: :atom) == true do
           text = format_user_shell_text(data)
           [%{role: "user", content: [%{type: "text", text: text}]} |> maybe_put_meta(data)]
         else
@@ -285,30 +298,15 @@ defmodule H.Context do
 
   defp pi_system_context?(_), do: false
 
-  # Bookkeeping records can occur between a call and its result. They and
-  # system-like roles imported from old pi logs are not live H instructions.
-  @doc false
-  def pi_transcript_only?(%{"source_data" => %{"type" => type}, "text" => "pi: " <> type}),
-    do: true
-
-  def pi_transcript_only?(%{"text" => "pi: custom extension state omitted", "custom_type" => _}),
-    do: true
-
-  def pi_transcript_only?(%{"archive_fragment" => fragment}) when is_integer(fragment), do: true
-
-  def pi_transcript_only?(%{"role" => role}) when role not in @pi_historical_messages, do: true
-
-  def pi_transcript_only?(_), do: false
-
   defp format_user_shell_text(data) do
-    command = fetch(data, :command) || ""
-    output = fetch(data, :output)
-    cancelled? = fetch(data, :cancelled, false) == true
-    exit_code = fetch(data, :exit_code)
-    truncated? = fetch(data, :truncated, false) == true
-    skipped_bytes = fetch(data, :skipped_bytes)
-    full_output_path = fetch(data, :full_output_path)
-    diagnostic = fetch(data, :diagnostic)
+    command = Schema.get_field(data, :command, nil, prefer: :atom) || ""
+    output = Schema.get_field(data, :output, nil, prefer: :atom)
+    cancelled? = Schema.get_field(data, :cancelled, false, prefer: :atom) == true
+    exit_code = Schema.get_field(data, :exit_code, nil, prefer: :atom)
+    truncated? = Schema.get_field(data, :truncated, false, prefer: :atom) == true
+    skipped_bytes = Schema.get_field(data, :skipped_bytes, nil, prefer: :atom)
+    full_output_path = Schema.get_field(data, :full_output_path, nil, prefer: :atom)
+    diagnostic = Schema.get_field(data, :diagnostic, nil, prefer: :atom)
 
     body =
       if is_binary(output) and output != "" do
@@ -358,7 +356,7 @@ defmodule H.Context do
   end
 
   defp extract_content_blocks(data) do
-    case fetch(data, :content) do
+    case Schema.get_field(data, :content, nil, prefer: :atom) do
       blocks when is_list(blocks) ->
         normalize_blocks(blocks)
 
@@ -366,7 +364,7 @@ defmodule H.Context do
         [%{type: "text", text: text}]
 
       _ ->
-        case fetch(data, :text) do
+        case Schema.get_field(data, :text, nil, prefer: :atom) do
           text when is_binary(text) and text != "" -> [%{type: "text", text: text}]
           _ -> []
         end
@@ -374,7 +372,7 @@ defmodule H.Context do
   end
 
   defp extract_tool_result_blocks(data) do
-    case fetch(data, :content) do
+    case Schema.get_field(data, :content, nil, prefer: :atom) do
       blocks when is_list(blocks) ->
         normalize_blocks(blocks)
 
@@ -382,7 +380,10 @@ defmodule H.Context do
         [%{type: "text", text: text}]
 
       _ ->
-        case fetch_any(data, [:text, :output]) do
+        fallback =
+          Enum.find_value([:text, :output], &Schema.get_field(data, &1, nil, prefer: :atom))
+
+        case fallback do
           text when is_binary(text) -> [%{type: "text", text: text}]
           other when not is_nil(other) -> [%{type: "text", text: JSON.encode!(other)}]
           nil -> []
@@ -408,51 +409,64 @@ defmodule H.Context do
 
   defp normalize_block(block) do
     type =
-      case fetch(block, :type) do
-        t when is_atom(t) -> Atom.to_string(t)
+      case Schema.get_field(block, :type, nil, prefer: :atom) do
+        t when is_atom(t) and not is_nil(t) -> Atom.to_string(t)
         t when is_binary(t) -> t
         _ -> nil
       end
 
     case type do
       "text" ->
-        text = fetch(block, :text, "")
+        text = Schema.get_field(block, :text, "", prefer: :atom)
 
         %{type: "text", text: text}
-        |> maybe_put_field(:metadata, fetch(block, :metadata))
-        |> maybe_put_field(:provider_meta, fetch(block, :provider_meta))
+        |> maybe_put_field(:metadata, Schema.get_field(block, :metadata, nil, prefer: :atom))
+        |> maybe_put_field(
+          :provider_meta,
+          Schema.get_field(block, :provider_meta, nil, prefer: :atom)
+        )
 
       "thinking" ->
-        text = fetch_any(block, [:text, :thinking]) || ""
+        text =
+          Schema.get_field(block, :text, nil, prefer: :atom) ||
+            Schema.get_field(block, :thinking, nil, prefer: :atom) ||
+            ""
 
         %{type: "thinking", text: text}
-        |> maybe_put_field(:signature, fetch(block, :signature))
-        |> maybe_put_field(:encrypted?, fetch(block, :encrypted?))
-        |> maybe_put_field(:provider, fetch(block, :provider))
-        |> maybe_put_field(:format, fetch(block, :format))
-        |> maybe_put_field(:index, fetch(block, :index))
-        |> maybe_put_field(:provider_meta, fetch(block, :provider_meta))
-        |> maybe_put_field(:metadata, fetch(block, :metadata))
+        |> maybe_put_field(:signature, Schema.get_field(block, :signature, nil, prefer: :atom))
+        |> maybe_put_field(:encrypted?, Schema.get_field(block, :encrypted?, nil, prefer: :atom))
+        |> maybe_put_field(:provider, Schema.get_field(block, :provider, nil, prefer: :atom))
+        |> maybe_put_field(:format, Schema.get_field(block, :format, nil, prefer: :atom))
+        |> maybe_put_field(:index, Schema.get_field(block, :index, nil, prefer: :atom))
+        |> maybe_put_field(
+          :provider_meta,
+          Schema.get_field(block, :provider_meta, nil, prefer: :atom)
+        )
+        |> maybe_put_field(:metadata, Schema.get_field(block, :metadata, nil, prefer: :atom))
 
       "image" ->
+        media_type =
+          Schema.get_field(block, :media_type, nil, prefer: :atom) ||
+            Schema.get_field(block, :mime_type, nil, prefer: :atom)
+
         %{type: "image"}
-        |> maybe_put_field(:data, fetch(block, :data))
-        |> maybe_put_field(:encoding, fetch(block, :encoding))
-        |> maybe_put_field(:url, fetch(block, :url))
+        |> maybe_put_field(:data, Schema.get_field(block, :data, nil, prefer: :atom))
+        |> maybe_put_field(:encoding, Schema.get_field(block, :encoding, nil, prefer: :atom))
+        |> maybe_put_field(:url, Schema.get_field(block, :url, nil, prefer: :atom))
         # The built-in read tool persists `mime_type`; legacy attachments use
         # `media_type`. Preserve both when projecting cross-provider history.
-        |> maybe_put_field(:media_type, fetch_any(block, [:media_type, :mime_type]))
-        |> maybe_put_field(:metadata, fetch(block, :metadata))
+        |> maybe_put_field(:media_type, media_type)
+        |> maybe_put_field(:metadata, Schema.get_field(block, :metadata, nil, prefer: :atom))
 
       "image_url" ->
-        %{type: "image_url", url: fetch(block, :url)}
-        |> maybe_put_field(:media_type, fetch(block, :media_type))
-        |> maybe_put_field(:metadata, fetch(block, :metadata))
+        %{type: "image_url", url: Schema.get_field(block, :url, nil, prefer: :atom)}
+        |> maybe_put_field(:media_type, Schema.get_field(block, :media_type, nil, prefer: :atom))
+        |> maybe_put_field(:metadata, Schema.get_field(block, :metadata, nil, prefer: :atom))
 
       "provider_block" ->
-        %{type: "provider_block", data: fetch(block, :data)}
-        |> maybe_put_field(:provider, fetch(block, :provider))
-        |> maybe_put_field(:metadata, fetch(block, :metadata))
+        %{type: "provider_block", data: Schema.get_field(block, :data, nil, prefer: :atom)}
+        |> maybe_put_field(:provider, Schema.get_field(block, :provider, nil, prefer: :atom))
+        |> maybe_put_field(:metadata, Schema.get_field(block, :metadata, nil, prefer: :atom))
 
       nil ->
         nil
@@ -466,14 +480,16 @@ defmodule H.Context do
     tool_calls
     |> Enum.filter(fn
       tc when is_map(tc) ->
-        is_binary(fetch(tc, :id)) and is_binary(fetch(tc, :name)) and fetch(tc, :name) != ""
+        id = Schema.get_field(tc, :id, nil, prefer: :atom)
+        name = Schema.get_field(tc, :name, nil, prefer: :atom)
+        is_binary(id) and is_binary(name) and name != ""
 
       _ ->
         false
     end)
     |> Enum.map(fn tc ->
       arguments =
-        case fetch(tc, :arguments, %{}) do
+        case Schema.get_field(tc, :arguments, %{}, prefer: :atom) do
           json when is_binary(json) ->
             case JSON.decode(json) do
               {:ok, decoded} when is_map(decoded) -> decoded
@@ -488,11 +504,11 @@ defmodule H.Context do
         end
 
       %{
-        id: fetch(tc, :id),
-        name: fetch(tc, :name),
+        id: Schema.get_field(tc, :id, nil, prefer: :atom),
+        name: Schema.get_field(tc, :name, nil, prefer: :atom),
         arguments: arguments
       }
-      |> maybe_put_field(:metadata, fetch(tc, :metadata))
+      |> maybe_put_field(:metadata, Schema.get_field(tc, :metadata, nil, prefer: :atom))
     end)
     |> Enum.uniq_by(& &1.id)
   end
@@ -500,10 +516,6 @@ defmodule H.Context do
   defp normalize_tool_calls(_), do: []
 
   # Fork tool-call pairing
-
-  defp inject_missing_tool_results(messages) do
-    do_inject_tool_results(messages, [])
-  end
 
   defp do_inject_tool_results([], acc), do: Enum.reverse(acc)
 
@@ -564,12 +576,15 @@ defmodule H.Context do
   # Tool selection & normalization
 
   defp select_tools(agent, tool_specs) do
-    selected = fetch(agent, :tools)
+    selected = Schema.get_field(agent, :tools, nil, prefer: :atom)
 
     raw_tools =
       cond do
         tool_specs != [] ->
-          Enum.filter(tool_specs, &H.Tool.selected?(fetch(&1, :name), selected))
+          Enum.filter(
+            tool_specs,
+            &H.Tool.selected?(Schema.get_field(&1, :name, nil, prefer: :atom), selected)
+          )
 
         is_list(selected) and Enum.all?(selected, &is_map/1) ->
           selected
@@ -580,398 +595,17 @@ defmodule H.Context do
 
     Enum.map(raw_tools, fn spec ->
       schema =
-        fetch_any(spec, [:parameters_schema, :parameter_schema]) ||
+        Schema.get_field(spec, :parameters_schema, nil, prefer: :atom) ||
+          Schema.get_field(spec, :parameter_schema, nil, prefer: :atom) ||
           %{"type" => "object", "properties" => %{}}
 
       %{
-        name: fetch(spec, :name),
-        description: fetch(spec, :description, ""),
+        name: Schema.get_field(spec, :name, nil, prefer: :atom),
+        description: Schema.get_field(spec, :description, "", prefer: :atom),
         parameters_schema: schema
       }
     end)
   end
-
-  # ReqLLM conversion
-
-  # Pi saves a combined call|item ID; Responses takes only a bounded call ID
-  # (and ReqLLM does not need the old item ID). Hash the full original instead
-  # of truncating or splitting, which could collapse distinct calls. Reserve
-  # existing valid IDs so an imported alias never takes a native call's ID.
-  defp normalize_wire_call_ids(messages) do
-    ids =
-      Enum.flat_map(messages, fn
-        %{role: "assistant"} = msg -> Enum.map(fetch(msg, :tool_calls, []), &fetch(&1, :id))
-        %{role: "tool"} = msg -> [fetch(msg, :tool_call_id)]
-        _ -> []
-      end)
-      |> Enum.filter(&is_binary/1)
-      |> Enum.uniq()
-
-    {valid, invalid} = Enum.split_with(ids, &Regex.match?(@tool_wire_id, &1))
-
-    {aliases, _used} =
-      Enum.reduce(invalid, {%{}, MapSet.new(valid)}, fn id, {aliases, used} ->
-        alias_id = unused_wire_call_id(id, used, 0)
-        {Map.put(aliases, id, alias_id), MapSet.put(used, alias_id)}
-      end)
-
-    if map_size(aliases) == 0 do
-      messages
-    else
-      Enum.map(messages, fn
-        %{role: "assistant", tool_calls: calls} = msg ->
-          %{msg | tool_calls: Enum.map(calls, &replace_call_id(&1, :id, aliases))}
-
-        %{role: "tool"} = msg ->
-          replace_call_id(msg, :tool_call_id, aliases)
-
-        msg ->
-          msg
-      end)
-    end
-  end
-
-  defp replace_call_id(map, key, aliases) do
-    case Map.fetch(aliases, fetch(map, key)) do
-      {:ok, id} -> Map.put(map, key, id)
-      :error -> map
-    end
-  end
-
-  defp unused_wire_call_id(id, used, salt) do
-    digest = :crypto.hash(:sha256, [Integer.to_string(salt), <<0>>, id])
-    alias_id = "call_h_" <> Base.url_encode64(digest, padding: false)
-
-    if MapSet.member?(used, alias_id),
-      do: unused_wire_call_id(id, used, salt + 1),
-      else: alias_id
-  end
-
-  defp to_req_llm_tool(tool) do
-    schema = fetch_any(tool, [:parameters_schema, :parameter_schema]) || []
-
-    ReqLLM.Tool.new!(
-      name: fetch(tool, :name),
-      description: fetch(tool, :description, ""),
-      parameter_schema: schema,
-      callback: fn _ -> {:error, :managed_by_harness} end
-    )
-  end
-
-  defp to_req_llm_message(%{role: "system"} = msg, _google_model) do
-    %Message{
-      role: :system,
-      content: to_req_llm_parts(fetch(msg, :content, [])),
-      metadata: fetch(msg, :metadata, %{})
-    }
-  end
-
-  defp to_req_llm_message(%{role: "user"} = msg, _google_model) do
-    %Message{
-      role: :user,
-      content: to_req_llm_parts(fetch(msg, :content, [])),
-      metadata: fetch(msg, :metadata, %{})
-    }
-  end
-
-  defp to_req_llm_message(%{role: "assistant"} = msg, google_model) do
-    blocks = fetch(msg, :content, [])
-    tool_calls = to_req_llm_tool_calls(fetch(msg, :tool_calls, []))
-    tool_calls = restore_google_call_signatures(tool_calls, msg, google_model)
-    reasoning_details = build_reasoning_details(msg, blocks)
-
-    %Message{
-      role: :assistant,
-      content: to_req_llm_parts(blocks),
-      tool_calls: if(tool_calls == [], do: nil, else: tool_calls),
-      metadata: fetch(msg, :metadata, %{}),
-      reasoning_details: reasoning_details
-    }
-  end
-
-  defp to_req_llm_message(%{role: "tool"} = msg, _google_model) do
-    metadata = fetch(msg, :metadata, %{})
-
-    metadata =
-      if fetch(msg, :is_error, false) == true do
-        Map.put(metadata, :is_error, true)
-      else
-        metadata
-      end
-
-    %Message{
-      role: :tool,
-      name: fetch(msg, :name),
-      tool_call_id: fetch(msg, :tool_call_id),
-      content: to_req_llm_parts(fetch(msg, :content, [])),
-      metadata: metadata
-    }
-  end
-
-  defp to_req_llm_parts(blocks) when is_list(blocks) do
-    Enum.flat_map(blocks, fn block ->
-      case to_req_llm_part(block) do
-        nil -> []
-        part -> [part]
-      end
-    end)
-  end
-
-  defp to_req_llm_part(%{type: "text"} = block) do
-    meta = merge_part_metadata(block)
-    ContentPart.text(fetch(block, :text, ""), meta)
-  end
-
-  defp to_req_llm_part(%{type: "thinking"} = block) do
-    meta =
-      block
-      |> merge_part_metadata()
-      |> maybe_put_atom_key(:signature, fetch(block, :signature))
-
-    ContentPart.thinking(fetch(block, :text, ""), meta)
-  end
-
-  # JSON-safe transcript attachments become binary only at the provider boundary.
-  defp to_req_llm_part(%{type: "image", encoding: "base64", data: encoded} = block)
-       when is_binary(encoded) do
-    case Base.decode64(encoded) do
-      {:ok, bytes} -> to_req_llm_part(%{block | data: bytes, encoding: nil})
-      :error -> nil
-    end
-  end
-
-  defp to_req_llm_part(%{type: "image"} = block) do
-    meta = merge_part_metadata(block)
-    data = fetch(block, :data)
-
-    # Older hi clients persisted base64 without an encoding marker. Decode only
-    # recognizable image bytes so raw binary callers keep their existing meaning.
-    data =
-      if is_binary(data) and is_nil(fetch(block, :encoding)) do
-        case Base.decode64(data) do
-          {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>> = bytes} ->
-            bytes
-
-          {:ok, <<255, 216, 255, _::binary>> = bytes} ->
-            bytes
-
-          {:ok, <<"GIF", version::binary-size(3), _::binary>> = bytes}
-          when version in ["87a", "89a"] ->
-            bytes
-
-          {:ok, <<"RIFF", _::binary-size(4), "WEBP", _::binary>> = bytes} ->
-            bytes
-
-          _ ->
-            data
-        end
-      else
-        data
-      end
-
-    url = fetch(block, :url)
-    media_type = fetch(block, :media_type) || "image/png"
-
-    cond do
-      is_binary(data) ->
-        ContentPart.image(data, media_type, meta)
-
-      is_binary(url) and url != "" ->
-        part = ContentPart.image_url(url, meta)
-        if media_type != "", do: %{part | media_type: media_type}, else: part
-
-      true ->
-        nil
-    end
-  end
-
-  defp to_req_llm_part(%{type: "image_url", url: url} = block) when is_binary(url) do
-    meta = merge_part_metadata(block)
-    part = ContentPart.image_url(url, meta)
-
-    case fetch(block, :media_type) do
-      mt when is_binary(mt) and mt != "" -> %{part | media_type: mt}
-      _ -> part
-    end
-  end
-
-  defp to_req_llm_part(%{type: "provider_block", data: data} = block) when is_map(data) do
-    provider = normalize_provider_atom(fetch(block, :provider)) || :unknown
-    ContentPart.provider_block(provider, data, fetch(block, :metadata, %{}))
-  end
-
-  defp to_req_llm_part(_other), do: nil
-
-  defp merge_part_metadata(block) do
-    meta = fetch(block, :metadata, %{})
-
-    case fetch(block, :provider_meta) do
-      %{} = pmeta when map_size(pmeta) > 0 -> Map.merge(meta, atomize_known_meta(pmeta))
-      _ -> meta
-    end
-  end
-
-  defp atomize_known_meta(pmeta) do
-    Enum.reduce(pmeta, %{}, fn
-      {k, v}, acc when k in [:thought_signature, "thought_signature"] ->
-        Map.put(acc, :thought_signature, v)
-
-      {k, v}, acc when k in [:signature, "signature"] ->
-        Map.put(acc, :signature, v)
-
-      {k, v}, acc ->
-        Map.put(acc, k, v)
-    end)
-  end
-
-  # ReqLLM's normal Gemini history encoder uses a dummy thought signature when
-  # H reconstructs a tool call. Completed Gemini streams already retain the
-  # original signed parts in provider_meta, but the canonical tool call does
-  # not retain its signature. Restore only a signature whose original call is
-  # identical to the committed call; sanitized write arguments, forks with
-  # altered IDs, and history imported from another model must not be signed.
-  # The raw parts are never replayed (they can contain redacted arguments).
-  defp google_model_id("google:" <> model), do: model
-  defp google_model_id("google_vertex:" <> model), do: model
-  defp google_model_id("google-vertex:" <> model), do: model
-  defp google_model_id(_), do: nil
-
-  defp restore_google_call_signatures(calls, _msg, nil), do: calls
-
-  defp restore_google_call_signatures(calls, msg, model) do
-    meta = fetch(msg, :provider_meta, %{})
-
-    case {fetch(meta, :model), fetch(meta, :google_tool_history)} do
-      {^model, parts} when is_list(parts) and length(parts) <= 64 ->
-        Enum.map(calls, &restore_google_call_signature(&1, parts))
-
-      _ ->
-        calls
-    end
-  end
-
-  defp restore_google_call_signature(call, parts) do
-    matches =
-      Enum.filter(parts, fn
-        %{
-          "functionCall" => %{"id" => id, "name" => name, "args" => args},
-          "thoughtSignature" => signature
-        }
-        when is_binary(id) and is_binary(name) and is_map(args) and
-               is_binary(signature) and byte_size(signature) in 1..4096 ->
-          id == call.id and name == call.function.name and
-            args == decoded_call_arguments(call) and valid_google_signature?(signature)
-
-        _ ->
-          false
-      end)
-
-    case matches do
-      [%{"thoughtSignature" => signature}] ->
-        ToolCall.put_metadata(call, %{thought_signature: signature})
-
-      _ ->
-        call
-    end
-  end
-
-  defp decoded_call_arguments(call) do
-    case JSON.decode(call.function.arguments) do
-      {:ok, args} when is_map(args) -> args
-      _ -> nil
-    end
-  end
-
-  defp valid_google_signature?(signature) do
-    Regex.match?(~r/\A[A-Za-z0-9+\/_-]+={0,2}\z/, signature)
-  end
-
-  defp to_req_llm_tool_calls(tool_calls) do
-    Enum.map(tool_calls, fn tc ->
-      args_json =
-        case fetch(tc, :arguments, %{}) do
-          json when is_binary(json) -> json
-          args -> JSON.encode!(args)
-        end
-
-      call = ToolCall.new(fetch(tc, :id), fetch(tc, :name), args_json)
-
-      case fetch(tc, :metadata) do
-        %{} = meta when map_size(meta) > 0 -> ToolCall.put_metadata(call, meta)
-        _ -> call
-      end
-    end)
-  end
-
-  defp build_reasoning_details(msg, blocks) do
-    case fetch(msg, :reasoning_details) do
-      details when is_list(details) and details != [] ->
-        Enum.map(details, &to_reasoning_detail_struct/1)
-
-      _ ->
-        msg_provider =
-          msg
-          |> fetch(:provider_meta, %{})
-          |> fetch(:provider)
-          |> normalize_provider_atom()
-
-        blocks
-        |> Enum.filter(&(&1.type == "thinking"))
-        |> Enum.with_index()
-        |> Enum.flat_map(fn {block, idx} ->
-          pmeta = fetch(block, :provider_meta, %{})
-          signature = fetch(block, :signature) || fetch(pmeta, :signature)
-
-          if is_binary(signature) or (is_map(pmeta) and map_size(pmeta) > 0) do
-            [
-              %ReasoningDetails{
-                text: fetch(block, :text, ""),
-                signature: signature,
-                encrypted?: fetch(block, :encrypted?, false) == true,
-                provider: normalize_provider_atom(fetch(block, :provider)) || msg_provider,
-                format: fetch(block, :format) || fetch(pmeta, :format),
-                index: fetch(block, :index, idx),
-                provider_data: if(is_map(pmeta), do: pmeta, else: %{})
-              }
-            ]
-          else
-            []
-          end
-        end)
-        |> case do
-          [] -> nil
-          list -> list
-        end
-    end
-  end
-
-  defp to_reasoning_detail_struct(%ReasoningDetails{} = detail), do: detail
-
-  defp to_reasoning_detail_struct(detail) when is_map(detail) do
-    %ReasoningDetails{
-      text: fetch(detail, :text),
-      signature: fetch(detail, :signature),
-      encrypted?: fetch(detail, :encrypted?, false) == true,
-      provider: normalize_provider_atom(fetch(detail, :provider)),
-      format: fetch(detail, :format),
-      index: fetch(detail, :index, 0),
-      provider_data: fetch(detail, :provider_data, %{})
-    }
-  end
-
-  defp normalize_provider_atom(atom) when is_atom(atom) and not is_nil(atom), do: atom
-  defp normalize_provider_atom("anthropic"), do: :anthropic
-  defp normalize_provider_atom("google"), do: :google
-
-  defp normalize_provider_atom(name) when name in ["openai_codex", "openai-codex"],
-    do: :openai_codex
-
-  defp normalize_provider_atom("google_vertex"), do: :google_vertex
-  defp normalize_provider_atom("openai"), do: :openai
-  defp normalize_provider_atom("openrouter"), do: :openrouter
-  defp normalize_provider_atom("deepseek"), do: :deepseek
-  defp normalize_provider_atom("ollama"), do: :ollama
-  defp normalize_provider_atom(_), do: nil
 
   # Field helpers (atom or string keys without dynamic atom creation)
 
@@ -987,27 +621,11 @@ defmodule H.Context do
   defp entry_data(%{"data" => data}) when is_map(data), do: data
   defp entry_data(_), do: %{}
 
-  defp fetch(map, key, default \\ nil)
-
-  defp fetch(map, key, default) when is_map(map) and is_atom(key) do
-    case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Atom.to_string(key), default)
-    end
-  end
-
-  defp fetch_any(map, keys) when is_map(map) do
-    Enum.find_value(keys, fn key -> fetch(map, key) end)
-  end
-
   defp maybe_put_field(map, _key, nil), do: map
   defp maybe_put_field(map, key, value), do: Map.put(map, key, value)
 
-  defp maybe_put_atom_key(map, _key, nil), do: map
-  defp maybe_put_atom_key(map, key, value), do: Map.put(map, key, value)
-
   defp maybe_put_meta(msg, data) do
-    case fetch(data, :metadata) do
+    case Schema.get_field(data, :metadata, nil, prefer: :atom) do
       %{} = meta when map_size(meta) > 0 -> Map.put(msg, :metadata, meta)
       _ -> msg
     end

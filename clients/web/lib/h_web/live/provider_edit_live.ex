@@ -1,4 +1,8 @@
 defmodule HWeb.ProviderEditLive do
+  @moduledoc """
+  LiveView for staging or editing custom OpenAI-compatible provider entries
+  stored in `openai-compatible.json`.
+  """
   use HWeb, :live_view
 
   alias HWeb.{Backend, Layouts}
@@ -81,31 +85,6 @@ defmodule HWeb.ProviderEditLive do
        missing?: missing?,
        editor: editor
      )}
-  end
-
-  defp build_editor(catalog, selected) do
-    provider = catalog.providers[selected] || %{}
-
-    to_form(
-      %{
-        "id" => selected || "",
-        "name" => provider["name"] || "",
-        "base_url" => provider["base_url"] || "",
-        "models" => Jason.encode!(provider["models"] || @example_model, pretty: true),
-        "revision" => catalog.revision
-      },
-      as: :provider
-    )
-  end
-
-  defp safe_provider_catalog do
-    impl = Application.get_env(:harness_web, :backend, HWeb.Backend.InVM)
-
-    if function_exported?(impl, :provider_catalog, 1) do
-      Backend.provider_catalog()
-    else
-      {:error, :unavailable}
-    end
   end
 
   @impl true
@@ -283,5 +262,30 @@ defmodule HWeb.ProviderEditLive do
       </main>
     </div>
     """
+  end
+
+  defp build_editor(catalog, selected) do
+    provider = catalog.providers[selected] || %{}
+
+    to_form(
+      %{
+        "id" => selected || "",
+        "name" => provider["name"] || "",
+        "base_url" => provider["base_url"] || "",
+        "models" => Jason.encode!(provider["models"] || @example_model, pretty: true),
+        "revision" => catalog.revision
+      },
+      as: :provider
+    )
+  end
+
+  defp safe_provider_catalog do
+    impl = Backend.impl()
+
+    if function_exported?(impl, :provider_catalog, 1) do
+      Backend.provider_catalog()
+    else
+      {:error, :unavailable}
+    end
   end
 end

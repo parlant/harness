@@ -10,19 +10,6 @@ defmodule HWeb.Transcript do
 
   alias HWeb.{Activity, ConversationComponents, SubagentCards}
 
-  @enforce_keys [:reducer]
-  defstruct [
-    :reducer,
-    :head_activity,
-    :tail_activity,
-    subagent_events: [],
-    subagent_rows: %{},
-    turn_metrics: [],
-    last_entry_at: nil,
-    has_visible_message?: false,
-    has_boundary?: false
-  ]
-
   @type turn_metric :: %{
           entry_id: String.t(),
           input_tokens: non_neg_integer(),
@@ -43,6 +30,19 @@ defmodule HWeb.Transcript do
           has_visible_message?: boolean(),
           has_boundary?: boolean()
         }
+
+  @enforce_keys [:reducer]
+  defstruct [
+    :reducer,
+    :head_activity,
+    :tail_activity,
+    subagent_events: [],
+    subagent_rows: %{},
+    turn_metrics: [],
+    last_entry_at: nil,
+    has_visible_message?: false,
+    has_boundary?: false
+  ]
 
   @doc "Creates a new empty `HWeb.Transcript`."
   @spec new(keyword() | map()) :: t()
@@ -200,86 +200,6 @@ defmodule HWeb.Transcript do
     with_subagent_rows(wrapper, rows, nil, :prepend)
   end
 
-  # Subagent rows do not close ordinary tool activity. When prose and calls share
-  # an entry, the prose is still its own message before the individual cards.
-  defp project(entries, tail) do
-    {rows, tail, head} =
-      Enum.reduce(entries, {[], tail, nil}, fn raw, {rows, pending, head} ->
-        entry = normalize_entry(raw)
-        calls = SubagentCards.calls(entry)
-
-        marks = for {call, index} <- calls, do: {:subagent_call, entry["id"], call, index}
-
-        cond do
-          SubagentCards.result?(entry) ->
-            {[{:subagent_result, entry} | rows], pending, head}
-
-          ConversationComponents.message?(entry) or entry["kind"] == "compaction" ->
-            head = if Enum.any?(rows, &ordinary_row?/1), do: head, else: pending
-            rows = if pending, do: [activity_row(pending) | rows], else: rows
-            {Enum.reverse(marks, [entry | rows]), Activity.after_message(entry), head}
-
-          calls != [] ->
-            {Enum.reverse(marks, rows), Activity.merge(pending, Activity.after_message(entry)),
-             head}
-
-          true ->
-            {rows, Activity.merge(pending, Activity.from_entry(entry)), head}
-        end
-      end)
-
-    {Enum.reverse(rows), if(Enum.any?(rows, &ordinary_row?/1), do: head, else: tail), tail}
-  end
-
-  defp ordinary_row?(row), do: is_map(row)
-
-  defp with_subagent_rows(wrapper, rows, previous_live, direction) do
-    previous_slots = SubagentCards.slots(previous_live)
-
-    {rows, new_events} =
-      Enum.map_reduce(rows, [], fn
-        {:subagent_call, id, call, index}, events ->
-          event = SubagentCards.call_event(id, call, index)
-          {event.id, [event | events]}
-
-        {:subagent_result, entry}, events ->
-          event = SubagentCards.result_event(entry, previous_slots)
-          {event.id, [event | events]}
-
-        row, events ->
-          {row, events}
-      end)
-
-    new_events = Enum.reverse(new_events)
-
-    events =
-      case direction do
-        :append ->
-          if new_events == [],
-            do: wrapper.subagent_events,
-            else: wrapper.subagent_events ++ new_events
-
-        :prepend ->
-          new_events ++ wrapper.subagent_events
-      end
-
-    slots = SubagentCards.slots(wrapper.reducer.docs["live"])
-
-    cards =
-      if new_events == [] and slots == previous_slots,
-        do: wrapper.subagent_rows,
-        else: SubagentCards.project(events, slots)
-
-    rows = Enum.map(rows, fn row -> if is_binary(row), do: cards[row], else: row end)
-    {Enum.reject(rows, &is_nil/1), %{wrapper | subagent_events: events, subagent_rows: cards}}
-  end
-
-  defp activity_row(activity),
-    do: %{"id" => "activity-#{activity.id}", "activity" => Activity.summary(activity)}
-
-  defp same_group?(%Activity{id: id}, %Activity{id: id}), do: true
-  defp same_group?(_, _), do: false
-
   @doc "Extracts compact Phoenix assigns from the underlying `H.Transcript`."
   @spec compact_assigns(t()) :: map()
   def compact_assigns(%__MODULE__{
@@ -339,11 +259,95 @@ defmodule HWeb.Transcript do
     }
   end
 
+  # Subagent rows do not close ordinary tool activity. When prose and calls share
+  # an entry, the prose is still its own message before the individual cards.
+  defp project(entries, tail) do
+    {rows, tail, head} =
+      Enum.reduce(entries, {[], tail, nil}, fn raw, {rows, pending, head} ->
+        entry = normalize_entry(raw)
+        calls = SubagentCards.calls(entry)
+
+        marks = for {call, index} <- calls, do: {:subagent_call, entry["id"], call, index}
+
+        cond do
+          SubagentCards.result?(entry) ->
+            {[{:subagent_result, entry} | rows], pending, head}
+
+          ConversationComponents.message?(entry) or entry["kind"] == "compaction" ->
+            head = if Enum.any?(rows, &ordinary_row?/1), do: head, else: pending
+            rows = if pending, do: [activity_row(pending) | rows], else: rows
+            {Enum.reverse(marks, [entry | rows]), Activity.after_message(entry), head}
+
+          calls != [] ->
+            {Enum.reverse(marks, rows), Activity.merge(pending, Activity.after_message(entry)),
+             head}
+
+          true ->
+            {rows, Activity.merge(pending, Activity.from_entry(entry)), head}
+        end
+      end)
+
+    {Enum.reverse(rows), if(Enum.any?(rows, &ordinary_row?/1), do: head, else: tail), tail}
+  end
+
+  # During `project/2`, ordinary message/compaction/activity stream rows are maps,
+  # whereas subagent calls/results are deferred as tagged `{:subagent_*, ...}` tuples
+  # that do not close or delimit surrounding tool-activity groups.
+  defp ordinary_row?(%{}), do: true
+  defp ordinary_row?(_subagent_marker), do: false
+
+  defp with_subagent_rows(wrapper, rows, previous_live, direction) do
+    previous_slots = SubagentCards.slots(previous_live)
+
+    {rows, new_events} =
+      Enum.map_reduce(rows, [], fn
+        {:subagent_call, id, call, index}, events ->
+          event = SubagentCards.call_event(id, call, index)
+          {event.id, [event | events]}
+
+        {:subagent_result, entry}, events ->
+          event = SubagentCards.result_event(entry, previous_slots)
+          {event.id, [event | events]}
+
+        row, events ->
+          {row, events}
+      end)
+
+    new_events = Enum.reverse(new_events)
+
+    events =
+      case direction do
+        :append ->
+          if new_events == [],
+            do: wrapper.subagent_events,
+            else: wrapper.subagent_events ++ new_events
+
+        :prepend ->
+          new_events ++ wrapper.subagent_events
+      end
+
+    slots = SubagentCards.slots(wrapper.reducer.docs["live"])
+
+    cards =
+      if new_events == [] and slots == previous_slots,
+        do: wrapper.subagent_rows,
+        else: SubagentCards.project(events, slots)
+
+    rows = Enum.map(rows, fn row -> if is_binary(row), do: cards[row], else: row end)
+    {Enum.reject(rows, &is_nil/1), %{wrapper | subagent_events: events, subagent_rows: cards}}
+  end
+
+  defp activity_row(activity),
+    do: %{"id" => "activity-#{activity.id}", "activity" => Activity.summary(activity)}
+
+  defp same_group?(%Activity{id: id}, %Activity{id: id}), do: true
+  defp same_group?(_, _), do: false
+
   defp extract_turn_metrics(entries, prev_at) do
     {rev_metrics, last_at} =
       Enum.reduce(entries, {[], prev_at}, fn raw, {acc, prev} ->
         entry = normalize_entry(raw)
-        created_at = parse_timestamp(entry["created_at"])
+        created_at = positive_int(entry["created_at"])
 
         acc =
           if entry["kind"] == "assistant" do
@@ -415,7 +419,4 @@ defmodule HWeb.Transcript do
 
   defp positive_int(n) when is_integer(n) and n > 0, do: n
   defp positive_int(_), do: nil
-
-  defp parse_timestamp(n) when is_integer(n) and n > 0, do: n
-  defp parse_timestamp(_), do: nil
 end

@@ -32,10 +32,7 @@ defmodule H.Session.CompactionTest do
       Compaction.auto_boundary(
         entries,
         Context.build_request(entries, %{model: model}),
-        cwd,
-        limits,
-        0,
-        Fake
+        %{cwd: cwd, limits: limits, keep_recent_chars: 0, provider: Fake}
       )
     end
 
@@ -55,8 +52,20 @@ defmodule H.Session.CompactionTest do
 
     for model <- ["openai_codex:gpt-6.2-sol", "openai-codex:gpt-6.2-astra"] do
       request = Context.build_request(entries, %{model: model})
-      refute Compaction.auto_boundary(entries, request, "/work", %{}, 0, H.Provider.ReqLLM)
-      assert Compaction.auto_boundary(entries, request, "/work", %{}, 0, Fake) == 2
+
+      refute Compaction.auto_boundary(entries, request, %{
+               cwd: "/work",
+               limits: %{},
+               keep_recent_chars: 0,
+               provider: H.Provider.ReqLLM
+             })
+
+      assert Compaction.auto_boundary(entries, request, %{
+               cwd: "/work",
+               limits: %{},
+               keep_recent_chars: 0,
+               provider: Fake
+             }) == 2
     end
   end
 
@@ -603,7 +612,7 @@ defmodule H.Session.CompactionTest do
     end
   end
 
-  describe "auto_boundary/7 and validate_limits!/1 boundaries and escaped JSON byte estimation" do
+  describe "auto_boundary/3 and validate_limits!/1 boundaries and escaped JSON byte estimation" do
     test "validate_limits!/1 rejects malformed maps, bad scopes, and non-positive thresholds" do
       for bad <- [
             nil,
@@ -624,7 +633,7 @@ defmodule H.Session.CompactionTest do
       assert Compaction.validate_limits!(valid) == valid
     end
 
-    test "auto_boundary/7 handles exact 4*limit boundary, heavy JSON escaping, UTF-8, structs, and nothing_to_compact" do
+    test "auto_boundary/3 handles exact 4*limit boundary, heavy JSON escaping, UTF-8, structs, and nothing_to_compact" do
       entries = [
         entry(1, "user", %{"text" => "Turn 1 old context"}),
         entry(2, "assistant", %{"text" => "Turn 1 old answer"}),
@@ -646,25 +655,21 @@ defmodule H.Session.CompactionTest do
       # When 4 * limit >= exact_bytes, returns nil; when 4 * limit < exact_bytes, triggers cut!
       high_limit = div(exact_bytes, 4) + 1
 
-      assert Compaction.auto_boundary(
-               entries,
-               base_req,
-               "/repo",
-               %{default: high_limit},
-               10,
-               Fake
-             ) == nil
+      assert Compaction.auto_boundary(entries, base_req, %{
+               cwd: "/repo",
+               limits: %{default: high_limit},
+               keep_recent_chars: 10,
+               provider: Fake
+             }) == nil
 
       low_limit = max(1, div(exact_bytes - 1, 4))
 
-      assert Compaction.auto_boundary(
-               entries,
-               base_req,
-               "/repo",
-               %{default: low_limit},
-               10,
-               Fake
-             ) == 3
+      assert Compaction.auto_boundary(entries, base_req, %{
+               cwd: "/repo",
+               limits: %{default: low_limit},
+               keep_recent_chars: 10,
+               provider: Fake
+             }) == 3
 
       # Heavy JSON escaping (quotes, backslashes, newlines, control chars \u0000) expands serialized
       # JSON well past raw byte_size(bin); exact mode must catch the expansion and trigger cut!
@@ -694,28 +699,28 @@ defmodule H.Session.CompactionTest do
       mid_limit = div(raw_unescaped_approx + 40, 4)
       assert 4 * mid_limit < escaped_actual
 
-      assert Compaction.auto_boundary(
-               entries,
-               escaped_req,
-               "/repo",
-               %{default: mid_limit},
-               10,
-               Fake
-             ) == 3
+      assert Compaction.auto_boundary(entries, escaped_req, %{
+               cwd: "/repo",
+               limits: %{default: mid_limit},
+               keep_recent_chars: 10,
+               provider: Fake
+             }) == 3
 
       # Exceeds threshold but nothing to compact (single user entry) -> nil
-      assert Compaction.auto_boundary(
-               [hd(entries)],
-               escaped_req,
-               "/repo",
-               %{default: 5},
-               10,
-               Fake
-             ) == nil
+      assert Compaction.auto_boundary([hd(entries)], escaped_req, %{
+               cwd: "/repo",
+               limits: %{default: 5},
+               keep_recent_chars: 10,
+               provider: Fake
+             }) == nil
 
       # Missing model -> nil
-      assert Compaction.auto_boundary(entries, %{messages: []}, "/repo", %{default: 1}, 10, Fake) ==
-               nil
+      assert Compaction.auto_boundary(entries, %{messages: []}, %{
+               cwd: "/repo",
+               limits: %{default: 1},
+               keep_recent_chars: 10,
+               provider: Fake
+             }) == nil
     end
   end
 end

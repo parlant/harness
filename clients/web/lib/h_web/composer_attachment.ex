@@ -7,14 +7,22 @@ defmodule HWeb.ComposerAttachment do
   @max_text_bytes 64 * 1024
   @image_extensions ~w(.png .jpg .jpeg .webp)
 
+  @doc "Maximum number of attachments allowed per composer submission."
+  @spec max_entries() :: pos_integer()
   def max_entries, do: @max_entries
 
+  @doc "Returns `Phoenix.LiveView.allow_upload/3` options for composer attachments."
+  @spec upload_options() :: keyword()
   def upload_options do
     [accept: :any, max_entries: @max_entries, max_file_size: @max_image_bytes]
   end
 
+  @doc "Returns `true` when `name` has a supported raster image extension (`.png`, `.jpg`, `.jpeg`, `.webp`)."
+  @spec image_name?(String.t()) :: boolean()
   def image_name?(name), do: String.downcase(Path.extname(name)) in @image_extensions
 
+  @doc "Reads and validates postponed LiveView upload `{meta, entry}` pairs into transcript content blocks."
+  @spec read_all([{map(), map()}]) :: {:ok, [map()]} | {:error, String.t()}
   def read_all(uploads) when is_list(uploads) do
     uploads
     |> Enum.reduce_while({:ok, [], 0}, fn {meta, entry}, {:ok, blocks, total} ->

@@ -8,9 +8,9 @@ defmodule HWeb.Plugs.ExtensionAssets do
   other request paths through untouched.
   """
 
-  import Plug.Conn
-
   @behaviour Plug
+
+  import Plug.Conn
 
   @impl Plug
   def init(opts), do: opts

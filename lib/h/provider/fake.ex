@@ -40,6 +40,7 @@ defmodule H.Provider.Fake do
 
   # Client API
 
+  @doc "Starts a `H.Provider.Fake` script server."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     {gen_opts, init_opts} = Keyword.split(opts, [:name])
@@ -70,7 +71,7 @@ defmodule H.Provider.Fake do
     GenServer.call(server, {:push_step, step})
   end
 
-  @impl H.Provider
+  @impl true
   def stream_turn(config, request, emit)
       when is_map(config) and is_map(request) and is_function(emit, 1) do
     server = resolve_server(config)
@@ -90,7 +91,7 @@ defmodule H.Provider.Fake do
     end
   end
 
-  @impl H.Provider
+  @impl true
   def list_models(config) when is_map(config) do
     Map.get(config, :models, @default_models)
   end
@@ -108,18 +109,22 @@ defmodule H.Provider.Fake do
     {:reply, :empty, %{state | requests: state.requests ++ [request]}}
   end
 
+  @impl true
   def handle_call({:next_step, request}, _from, %{script: [step | rest]} = state) do
     {:reply, {:ok, step}, %{state | script: rest, requests: state.requests ++ [request]}}
   end
 
+  @impl true
   def handle_call(:requests, _from, state) do
     {:reply, state.requests, state}
   end
 
+  @impl true
   def handle_call(:remaining, _from, state) do
     {:reply, state.script, state}
   end
 
+  @impl true
   def handle_call({:push_step, step}, _from, state) do
     {:reply, :ok, %{state | script: state.script ++ [step]}}
   end
