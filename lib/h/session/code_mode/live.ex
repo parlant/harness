@@ -134,8 +134,9 @@ defmodule H.Session.CodeMode.Live do
     cid = task.checkpoint["conversation_id"]
     scope = CodeMode.catalogue_scope(state, cid)
 
-    with {:ok, module, defaults, fingerprint} <- resolve_function(function, scope),
+    with {:ok, module, defaults, fingerprint, schema} <- resolve_function(function, scope),
          :ok <- supported(module),
+         :ok <- validate_contract(args, schema),
          {:ok, args} <- validate(module, Map.merge(args, defaults)),
          :ok <- approved(module, state.docs[cid]["agent"]) do
       {:ok,
@@ -159,34 +160,40 @@ defmodule H.Session.CodeMode.Live do
 
   defp resolve_function("$discover", scope) do
     if "discover" in scope.capabilities do
-      {:ok, H.Tools.Discover, %{}, "discover"}
+      {:ok, H.Tools.Discover, %{}, "discover", H.Tools.Discover.parameters_schema()}
     else
       {:error, "function_unavailable", "Discovery is not authorized for this conversation."}
     end
   end
 
-  defp resolve_function(function, _scope) when function in ["agents.wait", "signals.wait"],
-    do:
-      {:error, "unsupported_function",
-       "Use the direct subagent or wait_signal tool outside code."}
-
   defp resolve_function(function, scope) do
     with {:ok, snapshot} <- Catalogue.snapshot(scope),
          {:ok, module, defaults} <- Catalogue.resolve(function, snapshot),
          {:ok, fingerprint} <- Catalogue.fingerprint(function, snapshot) do
-      {:ok, module, defaults, fingerprint}
+      {:ok, module, defaults, fingerprint, snapshot.by_id[function].definition["input_schema"]}
     else
       {:error, _} ->
         {:error, "function_unavailable", "Function is unavailable under current grants."}
     end
   end
 
-  defp supported(module) when module in [H.Tools.Subagent, H.Tools.WaitSignal, H.Tools.Code],
+  defp supported(module) when module in [H.Tools.Code],
     do:
       {:error, "unsupported_function",
        "This tool requires direct coordinator dispatch outside code."}
 
   defp supported(_), do: :ok
+
+  defp validate_contract(args, schema) do
+    case JSV.validate(args, JSV.build!(schema)) do
+      {:ok, _} ->
+        :ok
+
+      {:error, _} ->
+        {:error, "invalid_arguments",
+         "Arguments do not match the advertised live function schema. Describe the function before retrying."}
+    end
+  end
 
   defp validate(module, args) do
     case Tool.validate_args(module, args) do

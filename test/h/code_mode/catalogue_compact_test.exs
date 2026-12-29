@@ -9,9 +9,11 @@ defmodule H.CodeMode.CatalogueCompactTest do
     assert {:ok, page} = Catalogue.namespaces(@names, limit: 20)
 
     assert page["results"] == [
+             %{"namespace" => "agents", "count" => 3},
              %{"namespace" => "exec", "count" => 1},
              %{"namespace" => "fs", "count" => 3},
-             %{"namespace" => "history", "count" => 1}
+             %{"namespace" => "history", "count" => 1},
+             %{"namespace" => "signals", "count" => 1}
            ]
 
     assert {:ok, %{"results" => [%{"namespace" => "fs", "count" => 1}]}} =

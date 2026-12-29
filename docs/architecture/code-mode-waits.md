@@ -1,9 +1,9 @@
 # Live Code Mode waits and subagents — implementation plan
 
-**Status: proposal, not implemented.** Live JavaScript currently supports ordinary
-worker tools; signal/subagent tools remain directly available outside JavaScript.
-This document separates the next slice from the implemented cancellation boundary
-in [Code Mode](code-mode.md). Ownership defaults require agreement before rollout.
+**Status: accepted design, implementation in progress.** The user selected
+**minimal durable cancellation ownership**. This document records the agreed
+boundary; [Code Mode](code-mode.md) describes the validated execution surface.
+No durable inner-call workflow or replay is introduced.
 
 ## Invariants
 
@@ -38,20 +38,17 @@ an earlier invocation. `start` is the explicit handoff for work intended to outl
 JavaScript. A caught tool error does not cancel unrelated work; uncaught failure,
 outer cancellation/deadline and invocation termination close its owned scope.
 
-In-memory cleanup alone cannot promise cancellation after a VM restart. Two
-honest choices need discussion:
+## Accepted minimal durable ownership
 
-1. Persist bounded ownership identities/policy on the outer task or child
-   submission. Recovery may **cancel existing work only**, never create/resubmit
-   or resume source. This is cancellation bookkeeping, not a durable call log.
-2. Keep ownership entirely ephemeral. Runtime cancellation works, but after a VM
-   crash admitted child work can remain running/recover independently. Document
-   that limitation rather than implying crash-safe scope cancellation.
+Persist bounded ownership identities/policy on the outer task. Recovery may
+**cancel existing work only**, never create/resubmit or resume source. This is
+cancellation bookkeeping, not a durable call log. Store submission identities and
+cleanup state only; never callback/PID/arguments/promises. Ownership concerns the
+exact child request, not the entire session. Retain pending cleanup obligations
+until resolved even after the outer invocation becomes terminal.
 
-The recommendation is (1), with a narrow concrete representation selected during
-implementation. Store IDs and policy only; never callback/PID/arguments/promises.
-The prior discussion's no-inner-persistence requirement must not be silently
-expanded to include such ownership records without agreement.
+The rejected alternative was entirely ephemeral ownership, which would let
+admitted children survive the parent after VM failure without a cleanup record.
 
 ## Implementation milestones
 
@@ -97,7 +94,7 @@ terminal work is a no-op; active work requires an exact owning-request/run match
 For submissions merged into one run, define shared cancellation explicitly or
 prevent invocation-owned submissions joining unrelated work.
 
-If crash-safe ownership is selected, close cancel-before-submit races using
+Close cancel-before-submit races using
 fenced child admission or a narrow request cancellation tombstone. Recovery must
 not treat a transient lookup failure as permission to resubmit. Ownership cleanup
 obligations survive outer terminal state until resolved, without reviving JS.
@@ -111,11 +108,12 @@ writable children, exact-request cancellation, no ownership transfer on await,
 background survival, cleanup on uncaught errors, child failures, daemon restart
 and ambiguous admission. No paid calls, transport or workflow framework.
 
-## Open decisions
+## Accepted limits
 
-- Crash-safe cancellation ownership metadata versus intentionally ephemeral
-  ownership across VM failure.
-- `start` explicitly background by default (recommended to match direct-tool
-  semantics), versus a separate explicit detach flag.
-- Initial resident-wait timeout and concurrency limits. These must support useful
-  subagent durations without silently consuming unbounded runner capacity.
+`start` is explicitly background by default, matching direct-tool semantics.
+Live waits retain a runner admission slot and the existing 120-second invocation
+wall deadline; they are not zero-worker parked waits. Keep the 121-second native
+watchdog and 125-second coordinator deadline. Direct tools remain the option for
+longer durable parking. The bridge permits at most 32 concurrent calls and 256
+total calls. Guest fuel and job budgets remain separate and are never reset by
+waiting or receiving replies.

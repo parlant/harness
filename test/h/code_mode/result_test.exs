@@ -3,6 +3,29 @@ defmodule H.CodeMode.ResultTest do
 
   alias H.CodeMode.Result
 
+  test "all live child adapters project exact public submission identifiers without inner IDs" do
+    for function <- ~w(agents.wait agents.start agents.await) do
+      result =
+        Result.from_output(function, %{
+          content: [%{"type" => "text", "text" => "public answer"}],
+          details: %{
+            "session_id" => "child",
+            "conversation_id" => 1,
+            "request_id" => "request",
+            "status" => "settled",
+            "private" => "hidden"
+          }
+        })
+
+      assert result["value"]["session_id"] == "child"
+      assert result["value"]["conversation_id"] == "1"
+      assert result["value"]["request_id"] == "request"
+      assert result["value"]["answer"] == "public answer"
+      refute Map.has_key?(result, "task_id")
+      refute inspect(result) =~ "hidden"
+    end
+  end
+
   test "live results have public content but no durable call identity" do
     result =
       Result.from_output("fs.read", %{

@@ -85,6 +85,32 @@ defmodule H.CodeMode.ContractsTest do
     end
   end
 
+  test "resident wait examples validate against narrowed live schemas" do
+    ids = ~w(agents.wait agents.start agents.await signals.wait)
+    assert {:ok, %{"definitions" => definitions}} = Catalogue.describe(ids, @names)
+
+    for definition <- definitions do
+      [example] = definition["examples"]
+      schema = JSV.build!(definition["input_schema"])
+      assert {:ok, _} = JSV.validate(example["input"], schema)
+      assert {:error, _} = JSV.validate(Map.put(example["input"], "mode", "abort"), schema)
+      assert example["source"] =~ "await tools.#{definition["id"]}(input)"
+    end
+
+    await = Enum.find(definitions, &(&1["id"] == "agents.await"))
+
+    assert {:error, _} =
+             JSV.validate(%{"session_id" => "child"}, JSV.build!(await["input_schema"]))
+
+    signal = Enum.find(definitions, &(&1["id"] == "signals.wait"))
+
+    assert {:error, _} =
+             JSV.validate(
+               %{"topic" => "ready", "timeout_ms" => 120_001},
+               JSV.build!(signal["input_schema"])
+             )
+  end
+
   test "extensions use tools.call and only the generic public-text envelope" do
     id = "extension.special-name"
     definition = %{"id" => id, "input_schema" => %{"type" => "object"}}

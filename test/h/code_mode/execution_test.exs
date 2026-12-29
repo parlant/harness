@@ -249,11 +249,11 @@ defmodule H.CodeMode.ExecutionTest do
     assert state.held_leases == %{}
   end
 
-  test "unsupported parked tools, bad schemas and missing grants fail closed" do
+  test "invalid wait schemas, bad tool schemas and missing grants fail closed" do
     s =
       stack([
-        op("agents.wait", %{"prompt" => "no"}),
-        op("signals.wait", %{"topic" => "no"}),
+        op("agents.await", %{"session_id" => "missing-request"}),
+        op("signals.wait", %{"topic" => "invalid topic"}),
         op("fs.write", %{"path" => "never"}),
         op("exec.bash", %{"command" => "false"})
       ])
@@ -261,7 +261,6 @@ defmodule H.CodeMode.ExecutionTest do
     assert {:ok, _} = submit(s)
     assert_receive {:final_request, request}, 5000
     text = inspect(request.messages)
-    assert text =~ "unsupported_function"
     assert text =~ "invalid_arguments"
     assert text =~ "function_unavailable"
     state = await_terminal(s.server)

@@ -127,9 +127,21 @@ defmodule H.CodeMode.Catalogue.Builtins do
         _ -> {~w(prompt session_id title cwd model thinking read_only), ~w(prompt)}
       end
 
+    properties =
+      properties
+      |> Map.take(fields)
+      |> Map.update("request_id", nil, fn schema ->
+        Map.put(
+          schema,
+          "description",
+          "Exact child submission request ID to observe; required, never inferred from the latest request."
+        )
+      end)
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
     %{
       "type" => "object",
-      "properties" => Map.take(properties, fields),
+      "properties" => properties,
       "required" => required,
       "additionalProperties" => false
     }
