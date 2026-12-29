@@ -1,6 +1,6 @@
 defmodule H.Harness.CodeMode do
   @moduledoc """
-  Opt-in coding profile with explicit WASM preparation and durable effect plans.
+  Opt-in coding profile with live async JavaScript/WASM tool calls.
   The legacy coding profile is unchanged. History remains in the authorization
   registry but is discovered through Code Mode rather than directly advertised.
 
@@ -23,7 +23,7 @@ defmodule H.Harness.CodeMode do
       id: id(),
       name: "Code Mode",
       description:
-        "Coding tools plus bounded JavaScript/WASM plans, discovery and reductions. Discovery needs no runner; execution requires the optional runner."
+        "Coding tools plus bounded live JavaScript/WASM calls and discovery. Discovery needs no runner; execution requires the optional runner."
     }
   end
 

@@ -9,9 +9,7 @@ defmodule H.CodeMode.CatalogueTest do
     {"fs.write", H.Tools.Write, %{}},
     {"fs.edit", H.Tools.Edit, %{}},
     {"exec.bash", H.Tools.Bash, %{}},
-    {"history.search", H.Tools.SearchHistory, %{}},
-    {"agents.wait", H.Tools.Subagent, %{"mode" => "wait", "read_only" => true}},
-    {"signals.wait", H.Tools.WaitSignal, %{}}
+    {"history.search", H.Tools.SearchHistory, %{}}
   ]
 
   test "only fixed IDs resolve, with explicit underlying tool grants" do
@@ -56,8 +54,6 @@ defmodule H.CodeMode.CatalogueTest do
     end
 
     assert first_id("OPEN FILE") == "fs.read"
-    assert first_id("wait_signal") == "signals.wait"
-    assert first_id("subagent") == "agents.wait"
     assert first_id("FS.EDIT") == "fs.edit"
     assert Catalogue.search("café", @names) == Catalogue.search("cafe\u0301", @names)
   end
@@ -69,9 +65,7 @@ defmodule H.CodeMode.CatalogueTest do
           {"save content overwrite", "fs.write"},
           {"modify replacement patch", "fs.edit"},
           {"terminal process command", "exec.bash"},
-          {"previous transcript before reset", "history.search"},
-          {"delegate child task answer", "agents.wait"},
-          {"notification topic timeout", "signals.wait"}
+          {"previous transcript before reset", "history.search"}
         ] do
       assert first_id(query) == id
     end
@@ -136,31 +130,35 @@ defmodule H.CodeMode.CatalogueTest do
       assert definition["mutating"] == module.mutating?()
       assert definition["replay_policy"] == Atom.to_string(module.replay())
       assert definition["capabilities"] == [module.name()]
-      assert definition["execution"] == "explicit_sequential_plan"
+      assert definition["execution"] == "async_host_call"
       assert definition["effects"] != []
       assert JSON.decode!(JSON.encode!(definition)) == definition
       refute JSON.encode!(definition) =~ "Elixir."
 
-      if id == "agents.wait" do
-        schema = definition["input_schema"]
-        assert schema["properties"]["mode"]["enum"] == ["wait"]
-        assert schema["properties"]["prompt"]["minLength"] == 1
-        assert schema["properties"]["read_only"]["const"] == true
-        refute Map.has_key?(schema["properties"], "session_id")
-        refute Map.has_key?(schema["properties"], "request_id")
-
-        for field <- ~w(model thinking title cwd) do
-          assert schema["properties"][field] == module.parameters_schema()["properties"][field]
-        end
-
-        assert schema["required"] == ["prompt"]
-        assert definition["wait_behavior"] == "coordinator_managed"
-      else
-        assert definition["input_schema"] == module.parameters_schema()
-      end
+      assert definition["input_schema"] == module.parameters_schema()
+      assert definition["wait_behavior"] == "bounded_call"
     end
 
     assert {:ok, %{"definitions" => [_]}} = Catalogue.describe(["fs.read", "fs.read"], @names)
+  end
+
+  test "coordinator-owned controls stay direct and are absent from live discovery" do
+    modules = H.Harness.CodeMode.tools()
+    assert H.Tools.Subagent in modules
+    assert H.Tools.WaitSignal in modules
+    tools = Map.new(modules, &{&1.name(), &1})
+
+    for scope <- [@names, %{capabilities: @names, tools: tools}] do
+      for id <- ["agents.wait", "signals.wait"] do
+        assert {:error, "function unavailable"} = Catalogue.resolve(id, scope)
+        assert {:error, "function unavailable"} = Catalogue.describe([id], scope)
+        refute id in Catalogue.function_ids(scope)
+      end
+
+      assert {:ok, %{"results" => []}} = Catalogue.search("subagent", scope)
+      assert {:ok, %{"results" => results}} = Catalogue.search("wait_signal", scope)
+      refute Enum.any?(results, &(&1["id"] in ["agents.wait", "signals.wait"]))
+    end
   end
 
   defp first_id(query) do

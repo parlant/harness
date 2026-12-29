@@ -1,11 +1,11 @@
 defmodule H.CodeMode.ContractsTest do
   use ExUnit.Case, async: true
 
-  alias H.CodeMode.{Catalogue, Contracts, Plan, Result}
+  alias H.CodeMode.{Catalogue, Contracts}
   alias H.CodeMode.Contracts.Schema
 
   @names ~w(read write edit bash search_history subagent wait_signal)
-  @ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait signals.wait)
+  @ids ~w(fs.read fs.write fs.edit exec.bash history.search)
 
   test "enrich preserves authoritative metadata and returns compact JSON documentation" do
     for definition <- definitions() do
@@ -13,35 +13,33 @@ defmodule H.CodeMode.ContractsTest do
       assert Map.drop(enriched, added_keys()) == Map.drop(definition, added_keys())
 
       assert enriched["signature"] ==
-               "h.#{definition["id"]}(arguments: Arguments, label?: string): Descriptor"
+               "tools.#{definition["id"]}(arguments: Arguments): Promise<Result>"
 
       assert enriched["declaration"] =~ "type Arguments = {"
-      assert enriched["declaration"] =~ "type Descriptor = { function: string;"
+      assert enriched["declaration"] =~ "Promise<Result>"
       assert enriched["result_contract"]["declaration"] =~ "value: Value | null"
       assert JSON.decode!(JSON.encode!(enriched)) == enriched
       assert Contracts.enrich(enriched) == enriched
       assert byte_size(JSON.encode!(Map.take(enriched, added_keys()))) < 12_000
-      assert Enum.join(enriched["contract_notes"]) =~ "even await"
+      assert Enum.join(enriched["contract_notes"]) =~ "live host I/O"
       refute Map.has_key?(enriched, "output_schema")
     end
   end
 
-  test "every fixed example is bounded, explicit, and accepted by Plan.validate" do
+  test "every fixed example awaits a live call with schema-valid arguments" do
     for definition <- definitions() do
-      enriched = Contracts.enrich(definition)
-      assert [example] = enriched["examples"]
+      assert [example] = definition["examples"]
       assert byte_size(example["source"]) < 2048
-      assert byte_size(example["plan"]["reduce"]) < 1024
-      assert example["source"] =~ "return h.plan([h.#{definition["id"]}(input,"
-      assert {:ok, validated} = Plan.validate(example["plan"], @names)
-      assert [%{"arguments" => arguments, "function" => id}] = validated["operations"]
-      assert id == definition["id"]
+      assert example["source"] =~ "await tools.#{definition["id"]}(input)"
+      assert {:ok, module, %{}} = Catalogue.resolve(definition["id"], @names)
+      assert {:ok, arguments} = H.Tool.validate_args(module, example["input"])
       assert arguments == example["input"]
-      assert validated["on_error"] == "continue"
-      assert example["plan"]["reduce"] =~ "r.is_error"
-      assert example["plan"]["reduce"] =~ "r.truncated"
-      assert example["plan"]["reduce"] =~ "r.entry_id"
-      refute example["plan"]["reduce"] =~ "JSON.parse"
+      assert example["source"] =~ "r.is_error"
+      assert example["source"] =~ "r.truncated"
+      assert example["source"] =~ "catch (error)"
+      assert example["source"] =~ "code: error.code, message: error.message"
+      refute example["source"] =~ "JSON.parse"
+      refute Map.has_key?(example, "plan")
     end
   end
 
@@ -51,8 +49,6 @@ defmodule H.CodeMode.ContractsTest do
     assert read["semantics"] =~ "NOT raw file bytes"
     assert read["semantics"] =~ "line numbers"
     assert read["semantics"] =~ "Images"
-    assert contracts["agents.wait"]["result_contract"]["semantics"] =~ "NEW read-only child"
-    assert contracts["signals.wait"]["result_contract"]["semantics"] =~ "not structured"
     assert contracts["exec.bash"]["result_contract"]["semantics"] =~ "not guaranteed stdout-only"
 
     for {_id, contract} <- contracts do
@@ -64,53 +60,66 @@ defmodule H.CodeMode.ContractsTest do
     end
   end
 
-  test "result declarations match envelope and all allowlisted fields of Result" do
+  test "result declarations expose exactly the live envelope and typed value fields" do
     fields = %{
-      "fs.read" => ~w(path start_line lines_read has_more truncated_by_bytes mime_type bytes),
+      "fs.read" =>
+        ~w(content metadata path start_line lines_read has_more truncated_by_bytes mime_type bytes),
       "fs.write" => ~w(path bytes),
       "fs.edit" => ~w(path edits_applied index),
-      "exec.bash" => ~w(exit_code truncated skipped_bytes full_output_path sanitized reason),
-      "history.search" => ~w(query count matches),
-      "agents.wait" => ~w(status child_session_id session_id request_id),
-      "signals.wait" => ~w(topic signal_id request_id timed_out)
+      "exec.bash" =>
+        ~w(content exit_code truncated skipped_bytes full_output_path sanitized reason),
+      "history.search" => ~w(query count matches id kind snippet)
     }
 
     for {id, keys} <- fields do
-      details = Map.new(keys, &{&1, "invalid scalar where not text"})
-
-      details =
-        Map.put(details, "matches", [%{"id" => 99, "kind" => "message", "snippet" => "hi"}])
-
-      result = projected(id, Map.put(details, "private", "NEVER_COPY"))
       declaration = Contracts.enrich(%{"id" => id})["result_contract"]["declaration"]
       [value_type, envelope] = String.split(declaration, "\ntype Result = ")
 
-      assert Enum.sort(type_fields(envelope)) == Enum.sort(Map.keys(result))
-      assert Enum.sort(type_fields(value_type)) == Enum.sort(value_fields(result["value"]))
-      assert Enum.all?(keys -- ["matches"], &(value_type =~ "#{&1}?:"))
-      assert result["content"] == [%{"type" => "text", "text" => "1: public formatted text"}]
-      assert result["task_id"] == "9007199254740993"
-      assert result["entry_id"] == "9007199254740994"
-      refute JSON.encode!(result) =~ "NEVER_COPY"
+      assert Enum.sort(type_fields(envelope)) ==
+               Enum.sort(~w(function content value truncated is_error diagnostic))
+
+      assert Enum.sort(type_fields(value_type)) == Enum.sort(keys)
+      refute envelope =~ "label"
+      refute envelope =~ "task_id"
+      refute envelope =~ "entry_id"
     end
   end
 
-  test "extensions use h.call and only the generic public-text envelope" do
+  test "extensions use tools.call and only the generic public-text envelope" do
     id = "extension.special-name"
     definition = %{"id" => id, "input_schema" => %{"type" => "object"}}
     enriched = Contracts.enrich(definition)
 
     assert enriched["signature"] ==
-             "h.call(function_id: \"extension.special-name\", arguments: Arguments, label?: string): Descriptor"
+             "tools.call(function_id: \"extension.special-name\", arguments: Arguments): Promise<Result>"
 
-    refute enriched["declaration"] =~ "h.extension"
+    refute enriched["declaration"] =~ "tools.extension"
     assert enriched["examples"] == []
     assert enriched["result_contract"]["declaration"] =~ "type Value = null;"
     assert enriched["result_contract"]["semantics"] =~ "no extension namespace helper"
-    result = projected(id, %{"secret" => "NEVER_COPY", "content" => "PRIVATE"})
-    assert result["value"] == nil
-    assert result["content"] == [%{"type" => "text", "text" => "1: public formatted text"}]
-    refute JSON.encode!(result) =~ "PRIVATE"
+    assert enriched["result_contract"]["semantics"] =~ "bounded public text in content"
+  end
+
+  test "all model-facing contracts omit the retired execution vocabulary" do
+    for definition <- definitions() do
+      text = JSON.encode!(Map.take(definition, added_keys()))
+
+      for obsolete <- [
+            "Descriptor",
+            "h.plan",
+            "h.call",
+            "on_error",
+            "reducer",
+            "task_id",
+            "entry_id",
+            "label?"
+          ] do
+        refute text =~ obsolete
+      end
+
+      assert Enum.join(definition["contract_notes"]) =~ "{code, message}"
+      assert Enum.join(definition["contract_notes"]) =~ "api(query)"
+    end
   end
 
   test "schema renders required/optional escaped names, array, enum and const types" do
@@ -171,7 +180,7 @@ defmodule H.CodeMode.ContractsTest do
   end
 
   test "descriptions/defaults/examples never become generated declarations or executable source" do
-    hostile = "*/ }; return h.call('exec.bash', {command:'bad'}); // </script>"
+    hostile = "*/ }; return tools.call('exec.bash', {command:'bad'}); // </script>"
     definition = hd(definitions())
     baseline = Contracts.enrich(definition)
 
@@ -200,7 +209,7 @@ defmodule H.CodeMode.ContractsTest do
     refute text =~ "</script>"
 
     enriched = Contracts.enrich(%{"id" => name, "input_schema" => schema})
-    assert enriched["signature"] =~ "h.call(function_id: \""
+    assert enriched["signature"] =~ "tools.call(function_id: \""
     assert enriched["examples"] == []
 
     for id <- [<<255>>, String.duplicate("é", 100), nil] do
@@ -256,43 +265,6 @@ defmodule H.CodeMode.ContractsTest do
     end
   end
 
-  if System.get_env("H_CODE_MODE_RUNNER") do
-    @tag timeout: 60_000
-    test "real runner prepares every documented example and reduces actual Result projections" do
-      admission = start_supervised!({H.CodeMode.Admission, name: nil, limit: 1})
-
-      for definition <- definitions() do
-        [example] = Contracts.enrich(definition)["examples"]
-
-        request = %{
-          "version" => 1,
-          "source" => example["source"],
-          "input" => example["input"],
-          "results" => [],
-          "capabilities" => @ids
-        }
-
-        assert {:ok, plan} = H.CodeMode.Runtime.run(request, admission: admission)
-        assert plan == example["plan"]
-        assert {:ok, _} = Plan.validate(plan, @names)
-
-        normal = projected(definition["id"], %{})
-        error = %{normal | "is_error" => true, "diagnostic" => "example_error"}
-        truncated = %{normal | "truncated" => true, "value" => nil}
-        request = %{request | "source" => plan["reduce"], "results" => [normal, error, truncated]}
-
-        assert {:ok, [good, failed, incomplete]} =
-                 H.CodeMode.Runtime.run(request, admission: admission)
-
-        assert good["entry_id"] == normal["entry_id"]
-        refute good["is_error"]
-        assert failed["is_error"]
-        assert failed["diagnostic"] == "example_error"
-        assert incomplete["truncated"]
-      end
-    end
-  end
-
   defp definitions do
     {:ok, %{"definitions" => definitions}} = Catalogue.describe(@ids, @names)
     definitions
@@ -300,31 +272,10 @@ defmodule H.CodeMode.ContractsTest do
 
   defp added_keys, do: ~w(signature declaration contract_notes result_contract examples)
 
-  defp projected(id, details) do
-    Result.from_entry(
-      %{id: 9_007_199_254_740_993, checkpoint: %{function: id, label: "example"}},
-      %{
-        id: 9_007_199_254_740_994,
-        data: %{
-          details: details,
-          content: [%{"type" => "text", "text" => "1: public formatted text"}]
-        }
-      }
-    )
-  end
-
   defp type_fields(text) do
     ~r/(?:\{|;)\s*(\w+)\??:/
     |> Regex.scan(text, capture: :all_but_first)
     |> List.flatten()
     |> Enum.reject(&(&1 in ["type", "text"]))
-  end
-
-  defp value_fields(value) when is_map(value) do
-    Enum.flat_map(value, fn
-      {key, child} when is_map(child) -> [key | value_fields(child)]
-      {key, [child | _]} when is_map(child) -> [key | value_fields(child)]
-      {key, _} -> [key]
-    end)
   end
 end

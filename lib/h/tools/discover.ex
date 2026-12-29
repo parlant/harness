@@ -5,8 +5,9 @@ defmodule H.Tools.Discover do
   Only atom-keyed `context.code_mode_capabilities` and `context.code_mode_tools`
   select the host-owned scope. Submitted arguments, metadata, model-facing tool
   selections and string-keyed context data cannot grant authority. Discovery
-  needs no WASM runner and performs no tool execution. Legacy manual contexts
-  without `:code_mode_tools` retain fixed built-in list-scope compatibility;
+  needs no WASM runner and performs no tool execution. Inside Code Mode,
+  `await api(query)` uses this same argument schema, including `op`. Legacy manual
+  contexts without `:code_mode_tools` retain fixed built-in list-scope compatibility;
   an explicit empty or invalid runtime map never falls back to those bindings.
   """
 
@@ -31,7 +32,7 @@ defmodule H.Tools.Discover do
 
   @impl true
   def description do
-    "Browse authorized Code Mode namespaces and cards, search, describe exact contracts, or batch discovery requests. No tool effects or WASM required."
+    "Browse authorized Code Mode namespaces and cards, search, describe exact contracts, or batch discovery requests. No tool effects or WASM required. Inside code, await api(query) uses these same arguments, including op."
   end
 
   @impl true

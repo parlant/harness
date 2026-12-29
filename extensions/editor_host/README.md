@@ -39,27 +39,36 @@ Configure in `<data_dir>/extensions.json` using the built artifact path:
 
 Installing this extension registers **both** profiles; it does not switch existing
 sessions. Select `"harness_id": "editor_code_mode"` when creating a session to use
-Code Mode discovery and plans with the editor adapter. `editor_coding` retains its
+Code Mode discovery and live calls with the editor adapter. `editor_coding` retains its
 existing tools and behavior. Explicit profile tool selections and agent `tools`
 overrides are preserved, including an empty selection.
 
 The adapter's trusted, static `H.Tool.code_mode/0` metadata identifies
 `editor.buffer_summary` (version 1). Its argument schema, read-only status, and
 safe replay policy come from the existing tool callbacks. Discover the contract
-with `discover` search/describe, then construct a descriptor such as:
+with `discover` search/describe or `await api(query)` inside code, using the same
+argument schema:
 
 ```javascript
-return h.plan([
-  h.call('editor.buffer_summary', {
+await api({op: 'describe', ids: ['editor.buffer_summary']});
+try {
+  const result = await tools.call('editor.buffer_summary', {
     path: input.path,
     expected_revision: input.expected_revision,
     max_lines: 20
-  }, 'buffer')
-], {on_error: 'stop'});
+  });
+  return {content: result.content, truncated: result.truncated,
+          is_error: result.is_error, diagnostic: result.diagnostic};
+} catch (error) {
+  return {code: error.code, message: error.message};
+}
 ```
 
-This is a plan descriptor, not a live JavaScript editor call. Code evaluation
-requires the optional Code Mode runner (see the core
+This awaits a live editor call returning the six-field envelope
+`{function, content, value, truncated, is_error, diagnostic}`. Extension `value`
+is null; only bounded public text is projected in `content`, not arbitrary broker
+details. Tool failures reject with `{code, message}`. Code evaluation requires
+the optional Code Mode runner (see the core
 [Code Mode documentation](../../docs/architecture/code-mode.md)); discovery and
 direct tool calls do not require that runner. No MCP or new network dependency
 is involved.
@@ -73,7 +82,7 @@ is involved.
 - Catalogue scope is the intersection of selected tool capabilities and the
   host's registered tool map. The installed contract can be discoverable without
   a live editor connection. Discovery neither pairs a host nor grants execution
-  authority. Module bindings stay runtime-only; public metadata and plans contain
+  authority. Module bindings stay runtime-only; public metadata and live results contain
   no broker PID, host handle, pairing token, or credentials.
 - An unpaired/unavailable host produces `tool_unavailable` on execution, not a
   synthetic pending connection. Installed catalogue metadata is not a connection
@@ -82,12 +91,12 @@ is involved.
   its workspace and generation.
 - Execution still requires a non-empty `expected_revision`; the broker checks
   the reply's revision and bounds/sanitizes the summary. The existing safe replay
-  contract does not waive that precondition. A discovered definition or validated
-  plan does not bypass current grants, dispatch-time contract checks, approvals,
-  or ordinary coordinator recovery rules.
+  contract does not waive that precondition. A discovered definition does not bypass current grants or argument validation.
+  Live JavaScript is not automatically restarted after interruption; do not infer
+  replay of editor calls from the adapter’s safe replay metadata.
 
 The extension tests cover static metadata, profile selection/overrides, and
-catalogue discovery → plan validation → direct `H.Tool.execute/2` against a
+catalogue discovery → argument validation → direct `H.Tool.execute/2` against a
 paired fake host with a disposable broker/workspace. That direct adapter test
-is **not** a durability, WASM-runner, or coordinator restart test; the core owns
-runtime scope, persisted contract fencing, and coordinator execution coverage.
+is **not** a durability, WASM-runner, or coordinator restart test; core owns
+live bridge integration and interruption coverage.

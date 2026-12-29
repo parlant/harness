@@ -2,7 +2,7 @@ defmodule Extensions.EditorHost.CodeModeTest do
   use ExUnit.Case, async: true
 
   alias Extensions.EditorHost.{Broker, BufferSummaryTool, CodeModeHarness, Harness}
-  alias H.CodeMode.{Catalogue, Plan}
+  alias H.CodeMode.Catalogue
   alias H.ExecutionEnv
   alias H.Harness.{CodeMode, Coding}
 
@@ -81,13 +81,13 @@ defmodule Extensions.EditorHost.CodeModeTest do
   end
 
   describe "CodeModeHarness.prepare_context/2" do
-    test "retains Code Mode preparation guidance" do
+    test "retains Code Mode live-call guidance" do
       assert CodeModeHarness.prepare_context(%{}, []) == CodeMode.prepare_context(%{}, [])
     end
   end
 
   describe "installed catalogue and live execution" do
-    test "discovers, validates, then executes against an owner-paired fake host", ctx do
+    test "discovers, validates arguments, then executes against an owner-paired fake host", ctx do
       broker = start_supervised!({Broker, name: nil})
       scope = scope()
       args = %{"path" => "main.ex", "expected_revision" => "rev-1", "max_lines" => 20}
@@ -99,9 +99,6 @@ defmodule Extensions.EditorHost.CodeModeTest do
       assert {:ok, %{"definitions" => [definition]} = description} =
                Catalogue.describe(["editor.buffer_summary"], scope)
 
-      assert {:ok, fingerprint} = Catalogue.fingerprint("editor.buffer_summary", scope)
-      assert is_binary(fingerprint)
-
       assert definition["input_schema"] == BufferSummaryTool.parameters_schema()
       assert definition["capabilities"] == [BufferSummaryTool.name()]
       assert definition["replay_policy"] == "safe"
@@ -109,7 +106,11 @@ defmodule Extensions.EditorHost.CodeModeTest do
       assert JSON.decode!(JSON.encode!(definition)) == definition
 
       # An installed, selected contract is discoverable even with no live host.
-      assert {:ok, validated} = Plan.validate(plan(args), scope)
+      assert {:ok, ^args} = H.Tool.validate_args(BufferSummaryTool, args)
+      assert definition["execution"] == "async_host_call"
+      assert definition["signature"] =~ "tools.call"
+      assert definition["signature"] =~ "Promise<Result>"
+      assert definition["result_contract"]["declaration"] =~ "type Value = null;"
       assert {:ok, BufferSummaryTool, %{}} = Catalogue.resolve("editor.buffer_summary", scope)
 
       assert {:error, %{diagnostic: "tool_unavailable"}} =
@@ -135,9 +136,10 @@ defmodule Extensions.EditorHost.CodeModeTest do
                )
 
       # Validation and discovery do not invoke the host or broaden grants.
-      assert {:error, _} = Plan.validate(plan(Map.delete(args, "expected_revision")), scope)
+      assert {:error, _} =
+               H.Tool.validate_args(BufferSummaryTool, Map.delete(args, "expected_revision"))
+
       denied = %{scope | capabilities: []}
-      assert {:error, "function unavailable"} = Plan.validate(plan(args), denied)
       assert {:error, "function unavailable"} = Catalogue.resolve("editor.buffer_summary", denied)
 
       assert {:error, "function unavailable"} =
@@ -150,9 +152,8 @@ defmodule Extensions.EditorHost.CodeModeTest do
 
       refute_received {:host_invoked, _}
 
-      [operation] = validated["operations"]
-      assert {:ok, tool, base} = Catalogue.resolve(operation["function"], scope)
-      assert {:ok, result} = tool.execute(Map.merge(operation["arguments"], base), context)
+      assert {:ok, tool, base} = Catalogue.resolve("editor.buffer_summary", scope)
+      assert {:ok, result} = tool.execute(Map.merge(args, base), context)
       assert result.content == [%{"type" => "text", "text" => "unsaved buffer summary"}]
       assert result.details["host_generation"] == 1
       refute result.is_error
@@ -164,10 +165,9 @@ defmodule Extensions.EditorHost.CodeModeTest do
       assert :ok = Broker.disconnect_host(ctx.cwd, server: broker)
 
       assert {:error, %{diagnostic: "tool_unavailable"}} =
-               tool.execute(operation["arguments"], context)
+               tool.execute(args, context)
 
       assert Catalogue.describe(["editor.buffer_summary"], scope) == {:ok, description}
-      assert Catalogue.fingerprint("editor.buffer_summary", scope) == {:ok, fingerprint}
     end
   end
 
@@ -175,15 +175,6 @@ defmodule Extensions.EditorHost.CodeModeTest do
     %{
       capabilities: [BufferSummaryTool.name()],
       tools: %{BufferSummaryTool.name() => BufferSummaryTool}
-    }
-  end
-
-  defp plan(args) do
-    %{
-      "type" => "h.code.plan",
-      "version" => 1,
-      "operations" => [%{"function" => "editor.buffer_summary", "arguments" => args}],
-      "on_error" => "stop"
     }
   end
 

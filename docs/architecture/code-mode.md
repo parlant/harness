@@ -1,16 +1,17 @@
 # Code Mode
 
-Implemented in core. Code Mode is an opt-in harness, not a change
-to the default `coding`/`pi` profile. The implementation uses **prepare → execute
-→ reduce**, not transparent durable JavaScript continuations.
+Code Mode is an opt-in harness, not a change to the default `coding`/`pi`
+profile. It runs **live async JavaScript tool calls** in the optional WASM runner.
+JavaScript can await results, branch, loop, and call another tool with derived
+arguments. This is not a durable JavaScript continuation or a workflow engine.
 
 ## Use
 
 Choose **Code Mode** in the web workspace's harness picker, or create a session
 with `"harness_id": "code_mode"`. Existing sessions retain their harness.
-`discover` searches/describes the authorized catalogue; `code` evaluates a strict
-JavaScript async function body with explicit `input`, `results`, and `h` values.
-Single actions can still use direct read/write/edit/bash tools.
+`discover` searches/describes the authorized catalogue without starting WASM.
+`code` evaluates a strict JavaScript async function body with `input`, `tools`,
+and `api`. Single actions can still use directly offered tools.
 
 Source checkouts require the source-built runner described in
 [`native/code_mode/README.md`](../../native/code_mode/README.md):
@@ -19,43 +20,72 @@ Source checkouts require the source-built runner described in
 export H_CODE_MODE_RUNNER=/absolute/path/to/hi-code-mode
 ```
 
-The daemon owns a bounded runner-admission process. Embedded users who start
-session coordinators without the daemon must also start `H.CodeMode.Admission`
-and may pass `code_mode_runtime: [executable: path, admission: server]`.
-No executable found means a structured error, **never a Node or Elixir fallback**.
-The standalone bundle source-builds and includes the helper, and `h-daemon`
-selects its adjacent executable. H.app uses that bundle and its existing
-inside-out signing pipeline, with a post-signing runner smoke check.
+The daemon owns bounded runner admission. Embedded users who start session
+coordinators without the daemon must also start `H.CodeMode.Admission` and may
+pass `code_mode_runtime: [executable: path, admission: server]`. No executable
+found means a structured error, **never a Node or Elixir fallback**. The native
+live bridge uses request protocol version 2. A runner from the previous protocol
+is not a compatible replacement.
 
-## Contract
+## Live contract
 
 ```javascript
-return h.plan([
-  h.fs.read({path: input.path}, "file"),
-  h.history.search({query: input.query, limit: 5}, "history")
-], {on_error: "continue", reduce:
-  "return results.map(r => ({label:r.label, value:r.value, error:r.is_error, truncated:r.truncated, entry:r.entry_id}));"
-});
+const contract = await api({op: "describe", ids: ["fs.read", "history.search"]});
+try {
+  const file = await tools.fs.read({path: input.path, limit: 20});
+  if (file.truncated || file.is_error) {
+    return {incomplete: true, diagnostic: file.diagnostic, content: file.content};
+  }
+  const history = await tools.history.search({query: input.query, limit: 5});
+  return {formatted_text: file.value?.content, matches: history.value?.matches,
+          history_incomplete: history.truncated};
+} catch (error) {
+  return {code: error.code, message: error.message};
+}
 ```
 
-`h.call(id, arguments, label?)` and namespace helpers create **descriptors**.
-Even `await h.fs.read(...)` only returns a descriptor; it performs no host call.
-Return `h.plan` explicitly. A non-plan JSON value is returned directly.
+`tools.call(id, arguments)` and the documented built-in helpers return
+`Promise<Result>` and perform live host I/O. Await the promise to inspect its
+result before deciding the next action. Return a JSON value as the outer answer.
+Tool failures reject with an error carrying `{code, message}`. Bash retains its
+existing `is_error`/exit-code semantics; a nonzero exit code must not be assumed
+to imply rejection. Inspect `is_error`, `diagnostic`, and `truncated` as well as
+`value`.
 
-The exact plan is `{type:"h.code.plan",version:1,operations,on_error,reduce?}`.
-Operations are `{function,arguments,label?}`. There are at most 64 operations,
-256 KiB of plan JSON, 32 KiB of source/reducer, 32 levels of plan nesting, and
-160 bytes per label. Validation rejects unknown fields, ungranted functions,
-invalid tool arguments, non-JSON values and unsupported versions before effects.
-The catalogue includes seven built-in IDs:
+The live envelope is exactly:
+
+```typescript
+type Result = {
+  function: string | null;
+  content: Array<{type: "text"; text: string}>;
+  value: Value | null;
+  truncated: boolean;
+  is_error: boolean;
+  diagnostic: string | null;
+};
+```
+
+There is no label, task ID, or entry ID in this envelope. `Value` is a bounded,
+function-specific projection, not arbitrary tool details. Read `value.content`
+is **formatted public text**, including line numbers and truncation notices,
+not raw file bytes; do not treat it as raw JSON file content. Extension calls
+have `value: null`; their bounded public text is in `content`. Images and private
+detail fields are not copied into JavaScript. Individual projections are capped
+at 32 KiB JSON, 256 content blocks, and 100 history matches. Oversized projections
+set `truncated: true` and `value: null` and replace content with a notice.
+Truncation means incomplete evidence, not a coherent source snapshot.
+
+The initial live catalogue includes five built-in IDs:
 
 | ID | Delegated tool |
 | --- | --- |
 | `fs.read`, `fs.write`, `fs.edit` | read, write, edit |
 | `exec.bash` | bash |
 | `history.search` | search_history |
-| `agents.wait` | new read-only child, synchronous settlement |
-| `signals.wait` | coordinator-parked external signal wait |
+
+Coordinator-owned `subagent` and `wait_signal` are not supported by the initial
+live bridge and are excluded from discovery. Their direct controls remain
+available when granted, including in `:only` exposure mode.
 
 ## Progressive discovery
 
@@ -68,8 +98,8 @@ any tool. Its operations are:
 - `search` with `query`, optional `namespace`, and optional `include: 0..2`:
   lexical BM25 ranking with exact ID/alias priority; optionally attach compact
   declarations/result hints to the highest-ranked matches.
-- `describe` with `ids`: complete argument schemas, descriptor declarations,
-  result contracts, warnings and validated prepare/reduce examples.
+- `describe` with `ids`: complete argument schemas, async function declarations,
+  result contracts, warnings and live-call examples.
 - `batch` with `requests`: up to eight non-nested operations above.
 
 Pages default to five cards/twenty descriptions, cap at twenty items, and carry
@@ -97,8 +127,8 @@ revision, capped at 16 KiB. Trusted daemon options `code_mode_inline_budget: n`
 token; this is a budgeting approximation, not a provider-tokenizer guarantee.
 `code_mode_exposure: :on` retains direct tools except discoverable history when
 both Code Mode entry points are granted. `:only` defers fully adapted tools but
-retains direct `subagent` controls because `agents.wait` covers only a subset.
-Exposure never grants authority. Compaction receives read-only inventory.
+retains direct `subagent` and `wait_signal` controls, which are not available through
+the initial live bridge. Exposure never grants authority. Compaction receives read-only inventory.
 
 ### Installed extension adapters
 
@@ -119,120 +149,60 @@ impersonation, recursive code/discover adapters, malformed metadata and external
 schema references fail closed. Only currently granted registered bindings enter
 discovery. Unknown and denied IDs have the same unavailable result.
 
-Extension calls use `h.call("editor.buffer_summary", arguments, label)`; arbitrary
+Extension calls use `await tools.call("editor.buffer_summary", arguments)`; arbitrary
 namespace JS helpers are not generated. Unknown extension result details are not
-forwarded to reducers: public text/evidence pointers remain available and `value`
+forwarded to JavaScript: bounded public text remains in `content` and `value`
 is null. The concrete editor-host extension registers an **Editor Code Mode**
 profile alongside its unchanged coding profile. Discovery describes the installed
 adapter, not a promise that an editor is connected. Disconnects/revision mismatch
-remain normal tool errors. There is no MCP transport, pending-connection polling,
-hot plugin loader, embedding/vector service, SQLite, or new dependency.
+reject the call with an error carrying `{code, message}`. There is no MCP
+transport, pending-connection polling, hot plugin loader, embedding/vector service,
+SQLite, or new dependency.
 
-Prepared child operations pin an execution-contract fingerprint (binding identity,
-version, fixed arguments, validation schema and replay/mutation policy). Presentation
-prose has a separate revision and does not invalidate execution. Change the adapter
-version when semantics change. At dispatch, removal/replacement/revocation or contract
-change fails with `catalogue_version_unavailable`; no alternative adapter is chosen.
-Legacy unpinned operations can resolve only the original seven builtin bindings.
-Safe restart attempts still check the pin; ambiguous unsafe effects never replay.
-Audit children persist a plain stock-binding policy marker, enforced even when
-generic daemon startup/client lookup reopens them before the parent.
-Already admitted child submissions are watched without resubmission; a missing
-submission requires fresh admission and cannot relax its persisted child policy.
+## Execution, authority, and interruption
 
+Discovery definitions identify execution as `async_host_call`. Calls cross the
+live host bridge; JavaScript receives each completion and can make further calls.
+`api(query)` is asynchronous metadata discovery using **the same argument schema
+as `discover`**, including `op`, `namespace`, and bounded non-nested batches. Its
+result is the discovery response, not a tool-result envelope. For example:
 
-## Durable execution and authority
+```javascript
+const page = await api({op: "search", query: "editor buffer", include: 1});
+return page;
+```
 
-1. A one-shot external runner prepares JSON. It cannot access host tools.
-2. The coordinator validates the whole plan and atomically commits the parent
-   wait plus owned operation tasks before scheduling effects.
-3. Operations run sequentially through ordinary tool validation, current grants,
-   approvals, workspace leases, budgets and worker attempt fencing. The parent
-   holds no lease. Long signal/subagent waits hold no evaluator worker.
-4. Each result is committed as `code_result`; the provider gets only the outer
-   `tool_result`, not synthetic tool calls or orphan results.
-5. A fresh runner can reduce bounded projections of committed evidence. Source
-   and reducers are not restarted automatically after an interrupted attempt.
+Current host grants and argument schemas govern dispatch. Discovery, cursors,
+and public revisions never authorize an effect. The guest has no ambient
+filesystem, network, BEAM, provider credentials, package imports, or session
+history. Host tools retain delegated authority: **host read is not filesystem
+confinement**, and workspace leases coordinate writers rather than confining
+paths. A trusted extension remains daemon code, not sandboxed model content.
 
-`on_error: "stop"` skips undispatched operations after a failure and does not
-run the reducer. `continue` executes subsequent operations and permits the
-reducer to summarize both successes and errors. A successful reducer's result
-can therefore be successful despite failed operations; inspect `is_error` and
-the execution evidence. Without a reducer, any failed operation makes the outer
-result unsuccessful. Aggregate-result exhaustion always stops the plan.
-
-Unsafe interrupted write/edit/bash effects are **not replayed**, including when
-an external write happened before its result could commit. Safe nested reads
-may retry under the normal restart limit. Recovery reconstructs missing bounded
-result projections from committed entries. Abort traverses owned plan children,
-clears approvals and waits, cancels workers/child sessions, and releases queued
-and held leases. Drain lets admitted work settle but parks later operations;
-reopening resumes persisted intent, not an interpreter stack.
-
-The guest has no ambient filesystem, network, BEAM, provider credentials or
-session history. Host tools retain delegated authority: **host read is not
-filesystem confinement**, and a workspace lease is only writer coordination.
-Discovery is not an authorization token; current grants are checked at dispatch.
-
-## Per-file audit and budgets
-
-A bounded manifest can map to `h.agents.wait({prompt: ...}, file)` operations,
-then reduce their answers. This first implementation is deliberately sequential,
-with new read-only children only: no arbitrary await/steer of existing children,
-parallel repair jobs or general workflow engine. Prompts must state the rubric,
-expected evidence and missing-evidence behavior. A report is not proof of audit
-completeness or a coherent filesystem snapshot.
-
-Child tools are the intersection of prepared and current **stock implementation**
-read/history grants; same-named replacement implementations cannot inherit these
-read-only guarantees.
-Explicit approval gates remain sticky and new stricter gates apply at dispatch.
-Child limits are at most eight turns/five minutes, narrowed by parent policy.
-When a parent cost ceiling exists, each child receives a bounded share of the
-remaining allowance. That share is durably reserved at child-dispatch intent,
-**not refunded**, and counted against subsequent parent admission and allocation.
-A stable run-budget ID preserves reservations across automatic compaction and
-restart; an explicit new run resets accounting. This conservative reservation
-scheme is not aggregate actual-spend billing: provider calls are checked only at
-turn boundaries and may overshoot, and unknown provider costs remain unknown.
-
-## Evidence and presentation
-
-Reducers receive allowlisted structured values, public text, string task/entry
-IDs, error metadata and explicit truncation flags. Per-result JSON is capped at
-32 KiB, aggregate at 256 KiB. Images/private detail fields are not copied.
-Read text is the existing formatted output, not reconstructed raw file contents.
-Oversized evidence becomes an explicit incomplete-evidence notice with an entry
-pointer. `code_result` is excluded from provider history/search projection.
-
-The outer result includes a bounded `details.execution` projection: parent,
-operation nodes, sequential dependency edges, status/outcome and artifact IDs.
-Web activity exposes inner results and live operation labels; the outer inspector
-renders an accessible, escaped, scroll-bounded evidence table with artifact links.
-This is a table-first sequential DAG view, not a parallel graphical scheduler.
-Terminal rendering, tree filtering and export recognize inner tool evidence.
+Live host calls do not create a durable call log or a resumable interpreter
+stack. Do not infer per-call durable intent, execution-contract replay pins,
+exactly-once effects, or automatic call recovery from a catalogue revision or
+supervised worker. Interrupted JavaScript is never automatically restarted.
+An effect may have happened even if no result reached JavaScript. Inspect the
+external state before explicitly retrying unsafe work. A caught failure does
+not roll back earlier effects.
 
 ## Validation and release limitations
 
-Tests use disposable stores, fake providers, and only required supervised children.
-Coverage includes real WASM Port calls and end-to-end execution, owner-death native
-cleanup, admission, validation/discovery, result bounds, approvals/revocation,
-subagent policy, conservative budgets and compaction, cancellation/leases, drain,
-file-store reopen, worker interruption, and **OS BEAM SIGKILL** during a nested
-unsafe effect plus an independent parked signal plan. The native suite exercises
-fuel, memory, jobs, framing, strict serialization and EOF/watchdog behavior.
-Run optional real-runtime Elixir tests with `H_CODE_MODE_RUNNER` set.
+Surface tests cover authorized inventory, exact signatures, schema-valid live
+examples, envelope fields, ranking, pagination, byte budgets, and extension
+metadata. The editor extension tests use a paired fake host and disposable
+workspace to check the direct adapter contract; they do not prove live-runner
+execution or VM-restart durability. Native/runtime integration and interruption
+coverage are separate from these surface tests. Optional real-runtime tests
+require `H_CODE_MODE_RUNNER`.
 
-These are regression tests, not a sandbox certification. Only macOS arm64 native
-execution has been exercised. No OS sandbox, hard native RSS ceiling, independent
-escape audit, cross-platform distribution verification, or signed/notarized
-H.app verification is claimed. The build/sign/smoke wiring is implemented but a
-complete packaged-app build was not run for this change. Before distribution,
-review current native advisories, assemble full transitive license notices,
-measure aggregate native memory, and run signed/relocated artifact tests on each
-supported target. The optional native dependency does not alter Hex, storage or
-transport dependencies.
+These tests are not a sandbox certification. No OS sandbox, hard native RSS
+ceiling, independent escape audit, cross-platform distribution verification, or
+signed/notarized H.app verification is claimed here. Before distribution,
+review native advisories, assemble full transitive license notices, measure
+aggregate native memory, and run signed/relocated artifact tests on each
+supported target. No new Hex, storage, or transport dependency is introduced.
 
-Research and rationale: [`research/code-mode/`](../../research/code-mode/README.md).
-The referenced Elixir skill was unavailable in the searched installed locations;
-checked-in OTP/style rules were used.
+Historical research and rationale: [`research/code-mode/`](../../research/code-mode/README.md).
+Those documents may describe earlier designs rather than the live API above.

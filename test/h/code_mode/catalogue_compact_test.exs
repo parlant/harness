@@ -9,11 +9,9 @@ defmodule H.CodeMode.CatalogueCompactTest do
     assert {:ok, page} = Catalogue.namespaces(@names, limit: 20)
 
     assert page["results"] == [
-             %{"namespace" => "agents", "count" => 1},
              %{"namespace" => "exec", "count" => 1},
              %{"namespace" => "fs", "count" => 3},
-             %{"namespace" => "history", "count" => 1},
-             %{"namespace" => "signals", "count" => 1}
+             %{"namespace" => "history", "count" => 1}
            ]
 
     assert {:ok, %{"results" => [%{"namespace" => "fs", "count" => 1}]}} =
@@ -248,7 +246,7 @@ defmodule H.CodeMode.CatalogueCompactTest do
       Enum.map(snapshot.records, fn record ->
         definition =
           Map.merge(record.definition, %{
-            "signature" => "h.call(arguments: Arguments): Descriptor",
+            "signature" => "tools.call(arguments: Arguments): Promise<Result>",
             "declaration" => "type Arguments = { path: string };",
             "result_contract" => %{
               "semantics" => "Public content only; inspect errors and truncation.",

@@ -2,7 +2,7 @@ defmodule H.CodeMode.Catalogue do
   @moduledoc """
   Capability-filtered Code Mode contracts, with bounded discovery and stable fingerprints.
 
-  A list of tool names retains the seven built-in bindings. A host-derived scope
+  A list of tool names retains the five live built-in bindings. A host-derived scope
   `%{capabilities: names, tools: %{name => module}}` instead uses the current tool
   map authoritatively. Registered trusted `H.Tool` extensions opt in with an exact
   `code_mode/0` metadata map (`:id`, `:summary`, `:aliases`, `:tags`, `:version`).
@@ -31,7 +31,7 @@ defmodule H.CodeMode.Catalogue do
   @execution_fields ~w(id version input_schema mutating replay_policy)
 
   @doc """
-  Validates one ephemeral immutable catalogue for reuse within a preparation/request.
+  Validates one ephemeral immutable catalogue for reuse within a request.
 
   Pass the returned value as scope to catalogue operations to avoid repeated
   metadata callbacks. Never persist it (it contains runtime module bindings), and
@@ -143,7 +143,7 @@ defmodule H.CodeMode.Catalogue do
     end
   end
 
-  @doc "Returns authorized function IDs for sandbox descriptors; invalid catalogues grant nothing."
+  @doc "Returns authorized function IDs for live sandbox calls; invalid catalogues grant nothing."
   @spec function_ids(term()) :: [String.t()]
   def function_ids(scope) do
     case Snapshot.build(scope) do

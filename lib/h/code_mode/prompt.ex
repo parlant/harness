@@ -18,21 +18,29 @@ defmodule H.CodeMode.Prompt do
   is not an authority grant. Namespaces group existing functions, not new connections.
   """
   @core """
-  Code Mode uses explicit prepare → execute → reduce, not live tool calls from JavaScript.
-  Use discover for the authorized namespaces directory, overview cards, search, contracts, or a
-  non-nested batch. Discovery requires no WASM. Use code for explicit composition; code
-  preparation/reduction requires the optional WASM runner. h.call(id, args, label) builds
-  descriptors only; it performs no host call. Return h.plan(operations,
-  {on_error: 'stop', reduce: 'return results;'}) to execute up to 64 operations sequentially
-  through normal approvals and leases. Source is a JS async function body with input;
-  reducer receives input and results. No Node, network, filesystem, package imports or
-  ambient session data exist inside JS. Host capabilities retain the selected execution
-  environment's authority; WASM does not confine host effects. Discovery is not authority:
-  current grants are checked at dispatch. Namespaces group existing authorized functions;
-  they do not establish connections or enable integrations.
-  Results reference committed evidence; truncated evidence is incomplete. A per-file audit
-  needs an explicit manifest and rubric; a report is not proof of semantic completeness.
-  Interrupted source is never automatically restarted.
+  Code Mode runs live async JavaScript tool calls. Use discover for the authorized
+  namespaces directory, overview cards, search, contracts, or a non-nested batch.
+  Discovery requires no WASM. Use code for composition with the optional WASM runner.
+  Source is a JS async function body with input, tools and api. Await tools.call(id, args)
+  or a built-in helper such as tools.fs.read({path: input.path}) to perform host I/O
+  and receive a live result envelope:
+  {function, content, value, truncated, is_error, diagnostic}. Use ordinary loops,
+  conditionals and try/catch; tool failures reject with {code, message}. Bash preserves
+  its existing is_error/exit_code semantics. Check error and truncation metadata.
+  Read value.content is formatted public text, not raw file bytes; extension value is
+  null and its public text is in content. Await api(query) for discovery inside code,
+  using the same arguments as discover, including op; for example
+  await api({op: 'search', query: 'read', include: 1}). api returns the discovery response,
+  not a tool-result envelope. Return a JSON value as your answer.
+  No Node, network, filesystem, package imports or ambient session data exist inside JS.
+  Host capabilities retain the selected execution environment's authority; WASM does
+  not confine host effects. Discovery is not authority: current grants are checked at
+  dispatch. Namespaces group existing authorized functions; they do not establish
+  connections or enable integrations. Only advertised functions are available via tools;
+  coordinator-owned controls remain direct tools when offered.
+  Truncated evidence is incomplete. A per-file audit needs an explicit manifest and
+  rubric; a report is not proof of semantic completeness. Interrupted source is never
+  automatically restarted, and live calls are not durable JavaScript continuations.
   This authorized inventory is regenerated for every model turn (including compaction).
   Use its revision and rediscover after changes; no persistent prompt event is required.
   """

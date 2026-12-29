@@ -21,7 +21,7 @@ defmodule Extensions.EditorHost.CodeModeHarness do
       id: id(),
       name: "Editor Code Mode",
       description:
-        "Code Mode with live editor buffer summaries. Plans require the optional runner; summaries require a paired editor host."
+        "Code Mode with live editor buffer summaries. Live JavaScript calls require the optional runner; summaries require a paired editor host."
     }
   end
 

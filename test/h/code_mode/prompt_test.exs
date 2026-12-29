@@ -16,7 +16,19 @@ defmodule H.CodeMode.PromptTest do
       assert text =~ "Authorized namespace directory (all authorized functions, paginated):"
       assert text =~ ~s("namespace":"fs")
       assert text =~ ~s("count":1)
-      assert text =~ "prepare → execute → reduce"
+      assert text =~ "live async JavaScript tool calls"
+      assert text =~ "tools.call(id, args)"
+      assert text =~ "tools.fs.read({path: input.path})"
+      assert text =~ "api returns the discovery response"
+      assert text =~ "Await api(query)"
+      assert text =~ "same arguments as discover"
+      assert text =~ "{function, content, value, truncated, is_error, diagnostic}"
+      assert text =~ "failures reject with {code, message}"
+
+      for obsolete <- ["h.plan", "h.call", "Descriptor", "reducer", "task_id", "entry_id"] do
+        refute text =~ obsolete
+      end
+
       assert text =~ "regenerated for every model turn"
       assert text =~ "Discovery requires no WASM"
       refute text =~ "input_schema"
@@ -149,6 +161,26 @@ defmodule H.CodeMode.PromptTest do
     end
   end
 
+  test "only exposure retains unavailable coordinator controls as direct tools" do
+    modules = CodeMode.tools()
+    tools = Map.new(modules, &{&1.name(), &1})
+    scope = %{capabilities: Map.keys(tools), tools: tools}
+    specs = Enum.map(modules, &%{name: &1.name()})
+
+    offered =
+      H.Session.CodeMode.offered_specs(specs, "code_mode",
+        code_mode_scope: scope,
+        code_mode_exposure: :only
+      )
+
+    assert %{name: "subagent"} in offered
+    assert %{name: "wait_signal"} in offered
+    refute %{name: "read"} in offered
+    text = Prompt.render(scope, code_mode_exposure: :only)
+    refute text =~ "agents.wait"
+    refute text =~ "signals.wait"
+  end
+
   describe "prepare_context/2" do
     test "legacy callers and agent-controlled module selections cannot grant inventory" do
       projection = %{
@@ -192,8 +224,8 @@ defmodule H.CodeMode.PromptTest do
 
       assert text =~ "no execution tools are offered"
       assert text =~ "fs.read"
-      refute text =~ "h.call"
-      refute text =~ "h.plan"
+      refute text =~ "tools.call"
+      refute text =~ "Await api"
     end
 
     test "compaction retains a bounded read-only inventory without execution advertisement" do
@@ -207,8 +239,8 @@ defmodule H.CodeMode.PromptTest do
       assert {:ok, %{append_system: text}} = CodeMode.prepare_context(projection, opts)
       assert text =~ "read-only context for this compaction"
       assert text =~ "fs.read"
-      refute text =~ "h.call"
-      refute text =~ "h.plan"
+      refute text =~ "tools.call"
+      refute text =~ "Await api"
       refute text =~ "Use discover"
       refute text =~ "discover op"
       refute text =~ "Use code"

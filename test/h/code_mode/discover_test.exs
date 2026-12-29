@@ -6,6 +6,7 @@ defmodule H.Tools.DiscoverTest do
 
   test "tool contract and schema describe the six bounded operations" do
     assert Discover.name() == "discover"
+    assert Discover.description() =~ "await api(query) uses these same arguments, including op"
     assert Discover.replay() == :safe
     refute Discover.mutating?()
 
@@ -104,6 +105,24 @@ defmodule H.Tools.DiscoverTest do
              Discover.execute(%{"op" => "describe", "ids" => ["not-real"]}, context)
 
     assert denied.details == %{}
+  end
+
+  test "live definitions and namespace discovery do not advertise coordinator controls" do
+    context = %{code_mode_capabilities: ~w(read subagent wait_signal)}
+
+    assert {:ok, %{details: %{"results" => [%{"namespace" => "fs", "count" => 1}]}}} =
+             Discover.execute(%{"op" => "namespaces"}, context)
+
+    assert {:ok, %{details: %{"definitions" => [definition]}}} =
+             Discover.execute(%{"op" => "describe", "ids" => ["fs.read"]}, context)
+
+    assert definition["execution"] == "async_host_call"
+    assert definition["signature"] == "tools.fs.read(arguments: Arguments): Promise<Result>"
+
+    for id <- ["agents.wait", "signals.wait"] do
+      assert {:error, %{diagnostic: "invalid_request"}} =
+               Discover.execute(%{"op" => "describe", "ids" => [id]}, context)
+    end
   end
 
   test "execute independently rejects invalid shapes and authority injection without echoing values" do

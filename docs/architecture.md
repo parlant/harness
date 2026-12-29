@@ -38,8 +38,8 @@ Idle unload checkpoints the conversation cursors before closing the session stor
 
 Supervision alone cannot recover an effect. On startup the daemon consults the catalog for active sessions; the coordinator reconciles stored checkpoints. Interrupted model calls have retry accounting. Interrupted safe tools (`read`, `search_history`) can run again; unsafe tools (`write`, `edit`, `bash`) return an interrupted result with any persisted partial output instead. This is **not** exactly-once external execution. See the [file storage](../test/h/storage_file_test.exs), [tool recovery](../test/h/tool_crash_recovery_test.exs) and [VM restart](../test/h/vm_restart_test.exs) tests.
 
-For the opt-in WASM preparation / durable tool-plan lifecycle, authority limits,
-execution evidence and release gates, see [Code Mode](architecture/code-mode.md).
+For the opt-in live async JavaScript/WASM tool bridge, authority limits,
+result contracts and release limitations, see [Code Mode](architecture/code-mode.md).
 
 ## Account boundary
 

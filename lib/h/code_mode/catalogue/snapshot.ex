@@ -7,7 +7,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
   @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait signals.wait)
   @max_metadata_bytes 8_388_608
   # Bump when rendering/search contracts change incompatibly with issued cursors.
-  @presentation_version 2
+  @presentation_version 3
   @metadata_keys [:id, :summary, :aliases, :tags, :version]
   @callbacks [name: 0, description: 0, parameters_schema: 0, replay: 0, mutating?: 0, execute: 2]
 
