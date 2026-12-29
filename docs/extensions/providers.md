@@ -68,18 +68,27 @@ broad effect hook, provider-registration API, or extension-driven retry loop.
 2. Send SSE to the existing Codex endpoint with one isolated token/account pair
    and no transport retries. Use portable instruction/text/image and ordinary
    tool history, not opaque reasoning, continuation IDs, or reusable WebSockets.
-3. Retry at most once, on a **different account**, only when the pinned transport
-   identifies an explicit HTTP `401 invalid_token` before any inference output.
-   Close the first stream before reporting the fact and asking for an alternate.
-   A bare 401, quota/credit error, `429`, timeout, cancellation, transport loss,
-   incomplete stream, or failure after output cannot trigger fallback. A `429`
-   reports unknown-scope rate limiting so the extension can discard stale usage
-   observations for future requests, not rotate around a possible shared limit.
+3. Retry at most once within the attempt, on a **different account**, only when
+   the pinned transport identifies an explicit HTTP `401 invalid_token` before
+   any inference output. Close the first stream before reporting the fact and
+   asking for an alternate. A bare 401, quota/credit error, `429`, timeout,
+   cancellation, transport loss, incomplete stream, or failure after output
+   cannot trigger account fallback. A `429` reports unknown-scope rate limiting
+   so the extension can discard stale usage observations for future requests,
+   not rotate around a possible shared limit. Explicitly classified transient
+   provider failures (timeouts, transient Finch/Mint transport errors, HTTP
+   `408`/`5xx`, truncated/incomplete SSE streams without completion, and
+   explicit transient SSE error codes like `server_error` / `overloaded` /
+   `service_unavailable`) return a `retryable: true` error so
+   `H.Session.Server.Generation` can park the task as `sleeping` and retry with
+   exponential backoff without persisting partial assistant output or executing
+   any tool calls.
 4. [`H.Session.Server`](../../lib/h/session/server.ex) persists a versioned
-   one-dispatch (stock) or two-dispatch (pool) budget and no-auto-resume policy
-   before managed generation or compaction. Worker loss, clean close, or VM
-   restart does not replay either dispatch, even after disabling the extension.
-   Older daemons don't honor the checkpoint; settle work before a downgrade.
+   one-dispatch (stock) or two-dispatch (pool) budget and `on_loss: "interrupt"`
+   policy before managed generation or compaction. Worker loss, clean close, or
+   VM restart does not replay an in-flight dispatch, even after disabling the
+   extension. Older daemons don't honor the checkpoint; settle work before a
+   downgrade.
 
 **Not implemented:** retry after a quota rejection on the same request. That
 requires a provider signal establishing both pre-acceptance and account-local

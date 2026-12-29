@@ -4,7 +4,23 @@ defmodule H.Provider.ReqLLM.CodexPool do
   authentication rejection handling for `H.Provider.ReqLLM`.
   """
 
-  alias H.Provider.ReqLLM.Catalog
+  require Logger
+
+  alias H.Provider.ReqLLM.{Catalog, Errors}
+
+  @retryable_sse_error_codes [
+    "server_error",
+    "internal_error",
+    "service_unavailable",
+    "overloaded",
+    "overloaded_error",
+    "timeout",
+    "request_timeout",
+    "stream_timeout",
+    "upstream_timeout",
+    "bad_gateway",
+    "gateway_timeout"
+  ]
 
   @doc "Pins `:accounts_mode` (`:managed` or `:manual`) on `config` before starting an attempt."
   @spec attempt_config(map()) :: map()
@@ -76,12 +92,12 @@ defmodule H.Provider.ReqLLM.CodexPool do
              do: dispatch.(credential)
       end
 
-    managed_result(result)
+    managed_result(result, model)
   end
 
   # A typed transport HTTP 401 with the explicit invalid_token code is an
   # authentication rejection, not a generic 401 or a stream error string.
-  @doc "Classifies a pre-output managed Codex error into `:invalid_token`, `:rate_limited`, a retryable timeout/transport error, or `:codex_request_failed`."
+  @doc "Classifies a pre-output managed Codex error into `:invalid_token`, `:rate_limited`, a retryable transient error, or `:codex_request_failed`."
   @spec rejection(term()) ::
           :invalid_token | :rate_limited | :codex_request_failed | H.Provider.error_reason()
   def rejection(%ReqLLM.Error.API.Stream{cause: cause}) when not is_nil(cause),
@@ -95,6 +111,20 @@ defmodule H.Provider.ReqLLM.CodexPool do
     do: :invalid_token
 
   def rejection(%ReqLLM.Error.API.Request{status: 429}), do: :rate_limited
+
+  def rejection(%ReqLLM.Error.API.Request{status: status} = err)
+      when status in [408, 500, 502, 503, 504] do
+    error = %{
+      code: "http_#{status}",
+      message: "Codex returned a transient HTTP #{status} error",
+      retryable: true
+    }
+
+    case Errors.retry_after_ms(err.headers) do
+      nil -> error
+      delay -> Map.put(error, :retry_after_ms, delay)
+    end
+  end
 
   def rejection(%ReqLLM.Error.API.Timeout{kind: kind} = err)
       when kind in [:connect, :receive, :stream_idle] do
@@ -122,6 +152,41 @@ defmodule H.Provider.ReqLLM.CodexPool do
   end
 
   def rejection(_), do: :codex_request_failed
+
+  @doc false
+  @spec classify_stream_error(term(), map()) ::
+          :invalid_token | :rate_limited | :codex_request_failed | H.Provider.error_reason()
+  def classify_stream_error(reason, context) when is_map(context) do
+    observed? = context[:observed?] == true
+
+    if not observed? do
+      case rejection(reason) do
+        :codex_request_failed ->
+          classify_transient_or_drop(reason, context)
+
+        %{retryable: true} = retryable ->
+          log_failure(:retrying, reason, context)
+          retryable
+
+        classified ->
+          classified
+      end
+    else
+      classify_transient_or_drop(reason, context)
+    end
+  end
+
+  @doc false
+  @spec log_dropped_error(term(), map()) :: :ok
+  def log_dropped_error(reason, context \\ %{}) when is_map(context) do
+    log_failure(:dropped, reason, context)
+  end
+
+  @doc false
+  @spec log_transient_error(term(), map()) :: :ok
+  def log_transient_error(reason, context \\ %{}) when is_map(context) do
+    log_failure(:retrying, reason, context)
+  end
 
   # Internal pool & managed dispatch mechanics
 
@@ -327,11 +392,23 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
       ops.consume_stream.(stream, model, Map.put(dispatch, :managed_codex, true), safe_emit)
     else
-      {:error, reason} -> {:error, rejection(reason)}
+      {:error, reason} ->
+        case rejection(reason) do
+          :codex_request_failed ->
+            log_dropped_error(reason, %{stage: :dispatch, model: model.id, observed?: false})
+            {:error, :codex_request_failed}
+
+          %{retryable: true} = retryable ->
+            log_transient_error(reason, %{stage: :dispatch, model: model.id, observed?: false})
+            {:error, retryable}
+
+          classified ->
+            {:error, classified}
+        end
     end
   end
 
-  defp managed_result({:ok, %{finish_reason: reason} = response})
+  defp managed_result({:ok, %{finish_reason: reason} = response}, _model)
        when reason in ["stop", "tool_calls", "length", "content_filter"] do
     {:ok,
      response
@@ -343,23 +420,59 @@ defmodule H.Provider.ReqLLM.CodexPool do
      |> Map.update!(:tool_calls, &Enum.map(&1, fn call -> Map.delete(call, :metadata) end))}
   end
 
-  defp managed_result({:cancelled, _}), do: {:cancelled, %{}}
+  defp managed_result({:cancelled, _}, _model), do: {:cancelled, %{}}
 
-  defp managed_result({:error, %{code: code, message: message} = error})
+  defp managed_result({:error, %{code: code, message: message} = error}, _model)
        when is_binary(code) and is_binary(message),
        do: {:error, error}
 
-  defp managed_result({:error, :credential_unavailable}),
+  defp managed_result({:error, :credential_unavailable}, _model),
     do: managed_codex_error(:codex_accounts_unavailable)
 
-  defp managed_result({:error, :account_policy_unavailable}),
+  defp managed_result({:error, :account_policy_unavailable}, _model),
     do: managed_codex_error(:account_policy_unavailable)
 
-  defp managed_result({:error, reason})
+  defp managed_result({:error, reason}, _model)
        when reason in [:codex_pool_alias_mismatch, :invalid_token, :rate_limited],
        do: managed_codex_error(reason)
 
-  defp managed_result(_), do: managed_codex_error(:codex_request_failed)
+  defp managed_result({:error, :codex_request_failed}, _model),
+    do: managed_codex_error(:codex_request_failed)
+
+  defp managed_result({:error, :missing_terminal_event}, _model),
+    do: stream_interrupted_error()
+
+  defp managed_result({:ok, %{finish_reason: "incomplete"} = response}, model) do
+    log_transient_error(nil, %{
+      stage: :stream_incomplete,
+      model: model.id,
+      finish_reason: "incomplete",
+      meta: Map.get(response, :provider_meta)
+    })
+
+    stream_interrupted_error()
+  end
+
+  defp managed_result({:ok, %{finish_reason: reason} = response}, model) do
+    log_dropped_error(nil, %{
+      stage: :unexpected_finish,
+      model: model.id,
+      finish_reason: reason,
+      meta: Map.get(response, :provider_meta)
+    })
+
+    managed_codex_error(:codex_request_failed)
+  end
+
+  defp managed_result({:error, reason}, model) do
+    log_dropped_error(reason, %{stage: :unhandled_result, model: model.id})
+    managed_codex_error(:codex_request_failed)
+  end
+
+  defp managed_result(other, model) do
+    log_dropped_error(other, %{stage: :unhandled_result, model: model.id})
+    managed_codex_error(:codex_request_failed)
+  end
 
   defp portable_codex_context(context) do
     messages =
@@ -414,4 +527,307 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
     {:error, %{code: to_string(code), message: message, retryable: false}}
   end
+
+  defp stream_interrupted_error do
+    {:error,
+     %{
+       code: "provider_stream_interrupted",
+       message: "Codex stream ended before completion",
+       retryable: true
+     }}
+  end
+
+  defp classify_transient_or_drop(reason, context) do
+    case transient_stream_error(reason, context[:meta]) do
+      {:ok, retryable} ->
+        log_failure(:retrying, reason, context)
+        retryable
+
+      :error ->
+        log_failure(:dropped, reason, context)
+        :codex_request_failed
+    end
+  end
+
+  defp transient_stream_error(reason, meta) do
+    case transient_transport_or_timeout(reason) do
+      {:ok, _} = ok ->
+        ok
+
+      :error ->
+        info =
+          %{}
+          |> extract_error_fields(reason)
+          |> merge_meta_fields(meta)
+
+        case normalize_sse_error_code(info[:error_code]) do
+          code when code in @retryable_sse_error_codes ->
+            {:ok,
+             %{
+               code: "codex_upstream_error",
+               message: "Codex reported a transient server error (#{code})",
+               retryable: true
+             }}
+
+          _ ->
+            :error
+        end
+    end
+  end
+
+  defp transient_transport_or_timeout(%ReqLLM.Error.API.Stream{cause: cause})
+       when not is_nil(cause),
+       do: transient_transport_or_timeout(cause)
+
+  defp transient_transport_or_timeout({wrapper, reason})
+       when wrapper in [:error, :exit, :throw, :shutdown, :http_task_failed],
+       do: transient_transport_or_timeout(reason)
+
+  defp transient_transport_or_timeout(%ReqLLM.Error.API.Timeout{kind: kind} = err)
+       when kind in [:connect, :receive, :stream_idle] do
+    {:ok,
+     %{
+       code: "provider_timeout",
+       message: Exception.message(err),
+       retryable: true
+     }}
+  end
+
+  defp transient_transport_or_timeout(cause) when cause in [:timeout, :recv_timeout] do
+    {:ok,
+     %{
+       code: "provider_timeout",
+       message: "Timed out waiting for the provider stream",
+       retryable: true
+     }}
+  end
+
+  defp transient_transport_or_timeout(%{__struct__: mod} = err)
+       when mod in [Finch.TransportError, Mint.TransportError, Req.TransportError, Finch.Error] do
+    case H.Provider.ReqLLM.normalize_transport_error(err) do
+      %{retryable: true} = normalized -> {:ok, normalized}
+      _ -> :error
+    end
+  end
+
+  defp transient_transport_or_timeout(_), do: :error
+
+  defp normalize_sse_error_code(code) when is_binary(code),
+    do: code |> String.trim() |> String.downcase()
+
+  defp normalize_sse_error_code(code) when is_atom(code) and not is_nil(code),
+    do: code |> Atom.to_string() |> String.downcase()
+
+  defp normalize_sse_error_code(_), do: nil
+
+  defp log_failure(outcome, reason, context) do
+    info =
+      context
+      |> base_log_fields()
+      |> extract_error_fields(reason)
+      |> merge_meta_fields(context[:meta])
+
+    fields =
+      [
+        {"stage", info[:stage]},
+        {"model", format_log_token(info[:model])},
+        {"observed", info[:observed?]},
+        {"status", format_log_status(info[:status])},
+        {"error_code", format_log_token(info[:error_code])},
+        {"finish_reason", format_log_token(info[:finish_reason])},
+        {"request_id", format_log_token(info[:request_id])},
+        {"oai_request_id", format_log_token(info[:oai_request_id])},
+        {"cf_ray", format_log_token(info[:cf_ray])},
+        {"response_id", format_log_token(info[:response_id])},
+        {"reason", format_log_token(info[:reason])},
+        {"detail", format_log_detail(info[:detail])}
+      ]
+      |> Enum.reject(fn {_key, val} -> is_nil(val) end)
+      |> Enum.map_join(" ", fn {key, val} -> "#{key}=#{val}" end)
+
+    prefix =
+      case outcome do
+        :retrying -> "Managed Codex transient error (retryable)"
+        :dropped -> "Managed Codex request dropped"
+      end
+
+    Logger.warning("#{prefix}: #{fields}")
+  end
+
+  defp base_log_fields(context) do
+    Map.take(context, [
+      :stage,
+      :model,
+      :observed?,
+      :status,
+      :error_code,
+      :finish_reason,
+      :request_id,
+      :oai_request_id,
+      :cf_ray,
+      :response_id,
+      :reason,
+      :detail
+    ])
+  end
+
+  defp extract_error_fields(info, nil), do: info
+
+  defp extract_error_fields(info, %ReqLLM.Error.API.Stream{cause: cause}) when not is_nil(cause),
+    do: extract_error_fields(info, cause)
+
+  defp extract_error_fields(info, {wrapper, reason})
+       when wrapper in [:error, :exit, :throw, :shutdown, :http_task_failed],
+       do: extract_error_fields(info, reason)
+
+  defp extract_error_fields(info, %ReqLLM.Error.API.Request{} = err) do
+    info
+    |> put_if_missing(:status, err.status)
+    |> put_if_missing(:error_code, err.provider_code || err.kind)
+    |> put_if_missing(:oai_request_id, header_value(err.headers, "x-oai-request-id"))
+    |> put_if_missing(:cf_ray, header_value(err.headers, "cf-ray"))
+    |> put_if_missing(:detail, err.reason || Exception.message(err))
+  end
+
+  defp extract_error_fields(info, %ReqLLM.Error.API.Response{} = err) do
+    info
+    |> put_if_missing(:status, err.status)
+    |> put_if_missing(:detail, Exception.message(err))
+  end
+
+  defp extract_error_fields(info, %ReqLLM.Error.API.Timeout{} = err) do
+    info
+    |> put_if_missing(:error_code, err.kind)
+    |> put_if_missing(:detail, Exception.message(err))
+  end
+
+  defp extract_error_fields(info, %{__struct__: mod} = err)
+       when mod in [Finch.TransportError, Mint.TransportError, Req.TransportError, Finch.Error] do
+    info
+    |> put_if_missing(:error_code, inspect(mod))
+    |> put_if_missing(:reason, Map.get(err, :reason))
+    |> put_if_missing(:detail, Exception.message(err))
+  end
+
+  defp extract_error_fields(info, err) when is_exception(err) do
+    info
+    |> put_if_missing(:error_code, inspect(err.__struct__))
+    |> put_if_missing(:detail, Exception.message(err))
+  end
+
+  defp extract_error_fields(info, %{} = map) do
+    provider_meta = Map.get(map, :provider_meta) || Map.get(map, "provider_meta")
+
+    info
+    |> put_if_missing(:status, Map.get(map, :status) || Map.get(map, "status"))
+    |> put_if_missing(
+      :error_code,
+      Map.get(map, :error_code) ||
+        Map.get(map, "error_code") ||
+        Map.get(map, :code) ||
+        Map.get(map, "code") ||
+        Map.get(map, :finish_reason_raw) ||
+        Map.get(map, "finish_reason_raw")
+    )
+    |> put_if_missing(
+      :finish_reason,
+      Map.get(map, :finish_reason) || Map.get(map, "finish_reason")
+    )
+    |> put_if_missing(
+      :detail,
+      Map.get(map, :message) ||
+        Map.get(map, "message") ||
+        Map.get(map, :error) ||
+        Map.get(map, "error") ||
+        Map.get(map, :finish_message) ||
+        Map.get(map, "finish_message")
+    )
+    |> merge_meta_fields(provider_meta)
+  end
+
+  defp extract_error_fields(info, text) when is_binary(text) do
+    put_if_missing(info, :detail, text)
+  end
+
+  defp extract_error_fields(info, reason) when is_atom(reason) do
+    put_if_missing(info, :reason, reason)
+  end
+
+  defp extract_error_fields(info, other) do
+    sanitized = other |> H.Credentials.sanitize() |> inspect(limit: 10, printable_limit: 200)
+    put_if_missing(info, :detail, sanitized)
+  end
+
+  defp merge_meta_fields(info, %{} = meta) do
+    info
+    |> put_if_missing(:status, Map.get(meta, :status) || Map.get(meta, "status"))
+    |> put_if_missing(
+      :error_code,
+      Map.get(meta, :error_code) ||
+        Map.get(meta, "error_code") ||
+        Map.get(meta, :finish_reason_raw) ||
+        Map.get(meta, "finish_reason_raw")
+    )
+    |> put_if_missing(
+      :finish_reason,
+      Map.get(meta, :finish_reason) || Map.get(meta, "finish_reason")
+    )
+    |> put_if_missing(:request_id, Map.get(meta, :request_id) || Map.get(meta, "request_id"))
+    |> put_if_missing(
+      :oai_request_id,
+      Map.get(meta, :oai_request_id) || Map.get(meta, "oai_request_id")
+    )
+    |> put_if_missing(:cf_ray, Map.get(meta, :cf_ray) || Map.get(meta, "cf_ray"))
+    |> put_if_missing(:response_id, Map.get(meta, :response_id) || Map.get(meta, "response_id"))
+    |> put_if_missing(
+      :detail,
+      Map.get(meta, :error) ||
+        Map.get(meta, "error") ||
+        Map.get(meta, :finish_message) ||
+        Map.get(meta, "finish_message")
+    )
+  end
+
+  defp merge_meta_fields(info, _), do: info
+
+  defp put_if_missing(info, _key, nil), do: info
+  defp put_if_missing(info, _key, ""), do: info
+
+  defp put_if_missing(info, key, value) do
+    case Map.get(info, key) do
+      nil -> Map.put(info, key, value)
+      "" -> Map.put(info, key, value)
+      _ -> info
+    end
+  end
+
+  defp format_log_status(status) when is_integer(status), do: Integer.to_string(status)
+  defp format_log_status(_), do: nil
+
+  defp format_log_token(nil), do: nil
+  defp format_log_token(val) when is_atom(val), do: Atom.to_string(val)
+  defp format_log_token(val) when is_integer(val), do: Integer.to_string(val)
+  defp format_log_token(val) when is_binary(val), do: sanitize_text(val, 120)
+  defp format_log_token(_), do: nil
+
+  defp format_log_detail(val) when is_binary(val) do
+    case sanitize_text(val, 500) do
+      nil -> nil
+      clean -> inspect(clean)
+    end
+  end
+
+  defp format_log_detail(_), do: nil
+
+  defp header_value(headers, target) when is_list(headers) do
+    Enum.find_value(headers, fn
+      {key, value} when is_binary(key) and is_binary(value) ->
+        if String.downcase(key) == target, do: value
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp header_value(_, _), do: nil
 end

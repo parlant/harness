@@ -254,20 +254,22 @@ defmodule HWeb.CatalogState do
       end
   end
 
-  @doc "Returns true if a top-level session or any of its branches needs Inbox attention."
+  @doc "Returns true if an unarchived root has an unread conversation tip."
   @spec needs_attention?(session()) :: boolean()
-  def needs_attention?(%{parent: nil, archived: false} = session) do
-    (session.needs_attention and session.attention not in @processing_attentions) or
-      not is_nil(attention_branch(session))
-  end
+  def needs_attention?(%{parent: nil, archived: false, branches: [_ | _]} = session),
+    do: not is_nil(attention_branch(session))
+
+  def needs_attention?(%{parent: nil, archived: false} = session),
+    do: session.needs_attention and session.attention not in @processing_attentions
 
   def needs_attention?(_), do: false
 
-  @doc "Returns whether session triage is set on the session or any of its branches."
+  @doc "Returns whether any conversation tip has an unread flag (or the legacy root flag)."
   @spec marked_for_attention?(map()) :: boolean()
-  def marked_for_attention?(session) do
-    Map.get(session, :needs_attention, true) == true or not is_nil(attention_branch(session))
-  end
+  def marked_for_attention?(%{branches: [_ | _]} = session),
+    do: not is_nil(attention_branch(session))
+
+  def marked_for_attention?(session), do: Map.get(session, :needs_attention, true) == true
 
   @doc "Returns the newest actionable error branch, or the newest actionable branch otherwise."
   @spec attention_branch(map()) :: branch() | nil
@@ -276,18 +278,19 @@ defmodule HWeb.CatalogState do
   def attention_branch(session) do
     branches = Map.get(session, :branches, [])
 
-    Enum.find(branches, &(&1.needs_attention and &1.attention == "error")) ||
-      Enum.find(branches, & &1.needs_attention)
+    Enum.find(branches, &(&1.needs_attention and not &1.archived and &1.attention == "error")) ||
+      Enum.find(branches, &(&1.needs_attention and not &1.archived))
   end
 
   @doc "Returns true when the session or one of its branches has an actionable error."
   @spec attention_error?(session()) :: boolean()
   def attention_error?(%{archived: true}), do: false
 
-  def attention_error?(session) do
-    match?(%{attention: "error"}, attention_branch(session)) or
-      (session.needs_attention and session.attention in ["error", "quarantined"])
-  end
+  def attention_error?(%{branches: [_ | _]} = session),
+    do: match?(%{attention: "error"}, attention_branch(session))
+
+  def attention_error?(session),
+    do: session.needs_attention and session.attention in ["error", "quarantined"]
 
   @doc "Returns true if a session or branch is running, sleeping, or retrying."
   @spec processing?(session() | branch()) :: boolean()
@@ -504,12 +507,15 @@ defmodule HWeb.CatalogState do
   @spec ancestor_root_id(session(), %{optional(String.t()) => session()}) :: String.t() | nil
   def ancestor_root_id(session, by_id), do: ancestor_root_id(session, by_id, MapSet.new())
 
-  defp processing_status(%{attention: att}) when att in @processing_attentions, do: att
+  defp processing_status(%{archived: true}), do: nil
 
-  defp processing_status(%{branches: branches}) do
-    Enum.find_value(branches, fn branch -> processing_status(branch) end)
+  defp processing_status(%{branches: [_ | _] = branches}) do
+    Enum.find_value(@processing_attentions, fn attention ->
+      if Enum.any?(branches, &(&1.attention == attention and not &1.archived)), do: attention
+    end)
   end
 
+  defp processing_status(%{attention: att}) when att in @processing_attentions, do: att
   defp processing_status(_), do: nil
 
   defp filter_with_subsessions(sessions, "attention", q) do

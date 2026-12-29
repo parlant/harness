@@ -488,7 +488,7 @@ defmodule H.Session.Server.Generation.CompactionRun do
 
         {:batch, staged, state}
 
-      retryable and Retry.replay_inference?(comp_task) and retry_count <= state.retry_limit ->
+      retryable and retry_count <= state.retry_limit ->
         {writes, next_live, delay_ms, state} =
           Retry.schedule_inference_retry(
             %{task: comp_task, cid: cid, live: live, retry_count: retry_count, error: err},

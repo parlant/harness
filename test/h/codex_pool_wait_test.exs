@@ -1,6 +1,8 @@
 defmodule H.CodexPoolWaitTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias H.{Accounts, Catalog, Daemon}
   alias H.Provider.ReqLLM, as: ReqLLMProvider
 
@@ -602,5 +604,244 @@ defmodule H.CodexPoolWaitTest do
     recovered_models = Daemon.list_models(opts)
     recovered_codex = Enum.filter(recovered_models, &(&1.provider == "openai_codex"))
     assert Enum.all?(recovered_codex, &(not Map.has_key?(&1, :unavailable_reason)))
+  end
+
+  test "retries transient managed Codex SSE errors and incomplete streams with backoff before succeeding" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+    counter = :atomics.new(1, [])
+
+    stream_fn = fn model, context, _req_opts ->
+      attempt = :atomics.add_get(counter, 1, 1)
+      send(owner, {:attempt, attempt})
+
+      case attempt do
+        1 ->
+          {:ok,
+           [
+             %ReqLLM.StreamEvent{type: :text_delta, data: "partial before server error"},
+             %ReqLLM.StreamEvent{
+               type: :error,
+               data: "upstream server failed",
+               metadata: %{status: 200, error_code: "server_error", response_id: "resp_1"}
+             }
+           ]}
+
+        2 ->
+          {:ok, metadata_handle} =
+            ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+              %{status: 200, finish_reason: :incomplete}
+            end)
+
+          {:ok,
+           %ReqLLM.StreamResponse{
+             stream: [ReqLLM.StreamChunk.text("partial before eof")],
+             metadata_handle: metadata_handle,
+             cancel: fn -> :ok end,
+             model: model,
+             context: context
+           }}
+
+        3 ->
+          {:ok, metadata_handle} =
+            ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+              %{finish_reason: :stop, usage: %{input_tokens: 10, output_tokens: 5}}
+            end)
+
+          {:ok,
+           %ReqLLM.StreamResponse{
+             stream: [ReqLLM.StreamChunk.text("Recovered after backoff")],
+             metadata_handle: metadata_handle,
+             cancel: fn -> :ok end,
+             model: model,
+             context: context
+           }}
+      end
+    end
+
+    %{daemon_opts: opts, cwd: cwd} =
+      setup_env(
+        stream_fn: stream_fn,
+        daemon_opts: [retry_limit: 3, retry_backoff_ms: 20]
+      )
+
+    sid = "pool-transient-retry"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    log =
+      capture_log(fn ->
+        {:ok, _} =
+          Daemon.execute_command(
+            sid,
+            cmd("tr-1", "submit", "1", %{"type" => "input", "content" => "retry transient"}),
+            opts
+          )
+
+        assert_receive {:attempt, 1}, 2_000
+        assert_receive {:attempt, 2}, 2_000
+        assert_receive {:attempt, 3}, 2_000
+
+        wait_until(fn ->
+          {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+          Enum.any?(items, &(&1.kind == "assistant"))
+        end)
+      end)
+
+    assert log =~ "Managed Codex transient error (retryable):"
+    assert log =~ "error_code=server_error"
+    assert log =~ "stage=stream_incomplete"
+
+    {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+    assistants = Enum.filter(items, &(&1.kind == "assistant"))
+    assert length(assistants) == 1
+
+    assert hd(assistants).data["content"] == [
+             %{"text" => "Recovered after backoff", "type" => "text"}
+           ]
+  end
+
+  test "exhausts retry budget on repeated transient managed Codex errors with provider-status guidance" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+    counter = :atomics.new(1, [])
+
+    stream_fn = fn _model, _context, _req_opts ->
+      attempt = :atomics.add_get(counter, 1, 1)
+      send(owner, {:attempt, attempt})
+
+      {:ok,
+       [
+         %ReqLLM.StreamEvent{
+           type: :error,
+           data: "backend overloaded",
+           metadata: %{status: 200, error_code: "overloaded"}
+         }
+       ]}
+    end
+
+    %{daemon_opts: opts, cwd: cwd} =
+      setup_env(
+        stream_fn: stream_fn,
+        daemon_opts: [retry_limit: 2, retry_backoff_ms: 15]
+      )
+
+    sid = "pool-transient-exhaust"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    capture_log(fn ->
+      {:ok, _} =
+        Daemon.execute_command(
+          sid,
+          cmd("ex-1", "submit", "1", %{"type" => "input", "content" => "exhaust"}),
+          opts
+        )
+
+      assert_receive {:attempt, 1}, 2_000
+      assert_receive {:attempt, 2}, 2_000
+      assert_receive {:attempt, 3}, 2_000
+
+      failure =
+        wait_until(fn ->
+          {_seq, snap} = snapshot(sid, opts)
+          get_in(snap, ["docs", "live", "run_failure"])
+        end)
+
+      assert failure["code"] == "codex_upstream_error"
+      assert failure["retry_count"] == 2
+      assert failure["message"] =~ "Automatic retries exhausted (2/2)"
+      assert failure["message"] =~ "Check network connectivity or provider status"
+    end)
+
+    refute_receive {:attempt, 4}, 100
+  end
+
+  test "does not retry non-transient managed Codex errors" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+    counter = :atomics.new(1, [])
+
+    non_transient_stream = fn _model, _context, _req_opts ->
+      attempt = :atomics.add_get(counter, 1, 1)
+      send(owner, {:non_transient_attempt, attempt})
+
+      {:ok,
+       [
+         %ReqLLM.StreamEvent{
+           type: :error,
+           data: "invalid payload",
+           metadata: %{status: 200, error_code: "invalid_request_error"}
+         }
+       ]}
+    end
+
+    %{daemon_opts: opts, cwd: cwd} =
+      setup_env(
+        stream_fn: non_transient_stream,
+        daemon_opts: [retry_limit: 3, retry_backoff_ms: 15]
+      )
+
+    sid = "pool-non-transient"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    capture_log(fn ->
+      {:ok, _} =
+        Daemon.execute_command(
+          sid,
+          cmd("nt-1", "submit", "1", %{"type" => "input", "content" => "bad req"}),
+          opts
+        )
+
+      assert_receive {:non_transient_attempt, 1}, 2_000
+
+      failure =
+        wait_until(fn ->
+          {_seq, snap} = snapshot(sid, opts)
+          get_in(snap, ["docs", "live", "run_failure"])
+        end)
+
+      assert failure["code"] == "codex_request_failed"
+      assert failure["retry_count"] == 0
+    end)
+
+    refute_receive {:non_transient_attempt, 2}, 100
+  end
+
+  test "keeps on_loss interrupt without replaying when a managed Codex worker crashes" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+    crash_counter = :atomics.new(1, [])
+
+    crash_stream = fn _model, _context, _req_opts ->
+      attempt = :atomics.add_get(crash_counter, 1, 1)
+      send(owner, {:crash_attempt, attempt, self()})
+      Process.exit(self(), :kill)
+    end
+
+    %{daemon_opts: crash_opts, cwd: crash_cwd} =
+      setup_env(
+        stream_fn: crash_stream,
+        daemon_opts: [retry_limit: 3, retry_backoff_ms: 15]
+      )
+
+    crash_sid = "pool-worker-loss"
+    {:ok, _} = Daemon.create_session(%{"session_id" => crash_sid, "cwd" => crash_cwd}, crash_opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        crash_sid,
+        cmd("cr-1", "submit", "1", %{"type" => "input", "content" => "crash worker"}),
+        crash_opts
+      )
+
+    assert_receive {:crash_attempt, 1, _pid}, 2_000
+
+    crash_failure =
+      wait_until(fn ->
+        {_seq, snap} = snapshot(crash_sid, crash_opts)
+        get_in(snap, ["docs", "live", "run_failure"])
+      end)
+
+    assert crash_failure["reason"] == "interrupted"
+    refute_receive {:crash_attempt, 2, _pid}, 100
   end
 end

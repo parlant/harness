@@ -336,15 +336,12 @@ defmodule HWeb.InboxComponents do
     subsession? = CatalogState.subsession?(session)
     needs_attention? = CatalogState.needs_attention?(session)
     attention_branch = CatalogState.attention_branch(session)
-    marked? = CatalogState.marked_for_attention?(session)
 
     attention_target? =
       needs_attention? and not (assigns.branches_visible? and attention_branch != nil)
 
     processing? = CatalogState.processing?(session)
 
-    # An actionable branch failure takes precedence over unrelated active work
-    # for the summary's icon and detail, not for its Stop/Archive actions.
     status =
       if match?(%{attention: "error"}, attention_branch), do: attention_branch, else: session
 
@@ -371,11 +368,9 @@ defmodule HWeb.InboxComponents do
 
     assigns =
       assigns
-      |> assign(:detail, CatalogState.status_detail(status))
       |> assign(:status_attention, status.attention)
       |> assign(:subsession?, subsession?)
       |> assign(:needs_attention?, needs_attention?)
-      |> assign(:marked?, marked?)
       |> assign(:attention_target?, attention_target?)
       |> assign(:processing?, processing?)
       |> assign(:status_classes, status_classes)
@@ -455,14 +450,8 @@ defmodule HWeb.InboxComponents do
             +{@session.queued_count}
           </span>
 
-          <span :if={@detail} class="inbox-detail-badge mono">{@detail}</span>
-
           <span :if={@session.archived} class="inbox-archived-tag mono">
             archived
-          </span>
-
-          <span :if={@needs_attention? and @status_attention == "idle"} class="inbox-ready-tag mono">
-            idle
           </span>
           <span
             :if={@subsession? && @at_entry_id}

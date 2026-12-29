@@ -2,7 +2,7 @@
 use super::markdown::{StyledRow, StyledSpan};
 use super::theme::Theme;
 use crate::client::{ClientError, DaemonClient, StreamCancel};
-use crate::protocol::{CatalogEventKind, CatalogFrame, SessionSummary};
+use crate::protocol::{BranchSummary, CatalogEventKind, CatalogFrame, SessionSummary};
 use crate::render::sanitize_single_line;
 use ratatui::style::{Modifier, Style};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -420,7 +420,7 @@ impl InboxState {
     pub fn has_processing_sessions(&self) -> bool {
         self.sessions
             .values()
-            .any(|s| self.is_visible(s) && s.effective_attention() == "running")
+            .any(|s| self.is_visible(s) && processing_attention(s) == Some("running"))
     }
 
     /// Advances the spinner animation when any session is running.
@@ -654,7 +654,7 @@ impl InboxState {
     }
 
     /// Cycles selection across visible root sessions needing user attention
-    /// (`!is_subsession() && !effective_archived() && effective_needs_attention() && !is_processing_attention`).
+    /// (including unread branches while another branch is processing).
     pub fn cycle_attention(&mut self, forward: bool) -> bool {
         let ordered = self.ordered_session_ids();
         let candidates: Vec<(usize, &String)> = ordered
@@ -719,13 +719,14 @@ impl InboxState {
             total += 1;
             if session.effective_archived() {
                 archived += 1;
-            } else if is_processing_attention(session.effective_attention()) {
-                running += 1;
-            } else if session.effective_needs_attention() {
-                if matches!(session.effective_attention(), "error" | "quarantined") {
+            } else {
+                if has_actionable_error(session) {
                     errors += 1;
-                } else {
+                } else if session_needs_user_attention(session) {
                     attention_count += 1;
+                }
+                if processing_attention(session).is_some() {
+                    running += 1;
                 }
             }
         }
@@ -864,7 +865,7 @@ impl InboxState {
                 if theme.is_plain { "*" } else { "●" }.to_string(),
                 theme.inbox_idle_new,
             ),
-            2 => match attention {
+            2 => match processing_attention(session).unwrap_or(attention) {
                 "retrying" => (
                     if theme.is_plain { "~" } else { "↻" }.to_string(),
                     theme.inbox_processing,
@@ -1140,26 +1141,65 @@ fn append_children<'a>(
     }
 }
 
+fn actionable_error_branch(session: &SessionSummary) -> Option<&BranchSummary> {
+    session.branches.iter().find(|branch| {
+        !branch.archived
+            && branch.needs_attention
+            && matches!(branch.attention.as_deref(), Some("error" | "quarantined"))
+    })
+}
+
+fn has_actionable_error(session: &SessionSummary) -> bool {
+    if session.effective_archived() {
+        return false;
+    }
+    if session.branches.is_empty() {
+        session.effective_needs_attention()
+            && matches!(session.effective_attention(), "error" | "quarantined")
+    } else {
+        actionable_error_branch(session).is_some()
+    }
+}
+
+fn processing_attention(session: &SessionSummary) -> Option<&str> {
+    if session.effective_archived() {
+        return None;
+    }
+    if session.branches.is_empty() {
+        return is_processing_attention(session.effective_attention())
+            .then(|| session.effective_attention());
+    }
+    ["running", "retrying", "sleeping"]
+        .into_iter()
+        .find(|state| {
+            session
+                .branches
+                .iter()
+                .any(|branch| !branch.archived && branch.attention.as_deref() == Some(*state))
+        })
+}
+
 pub fn triage_tier(session: &SessionSummary) -> u8 {
     if session.effective_archived() {
         return 4;
     }
     let attention = session.effective_attention();
-    if is_processing_attention(attention) {
-        return 2;
-    }
     if session.is_subsession() {
-        if matches!(attention, "error" | "quarantined") {
+        if has_actionable_error(session)
+            || (session.branches.is_empty() && matches!(attention, "error" | "quarantined"))
+        {
             0
+        } else if processing_attention(session).is_some() {
+            2
         } else {
             3
         }
-    } else if session.effective_needs_attention() {
-        if matches!(attention, "error" | "quarantined") {
-            0
-        } else {
-            1
-        }
+    } else if has_actionable_error(session) {
+        0
+    } else if session_needs_user_attention(session) {
+        1
+    } else if processing_attention(session).is_some() {
+        2
     } else {
         3
     }
@@ -1168,8 +1208,15 @@ pub fn triage_tier(session: &SessionSummary) -> u8 {
 pub fn session_needs_user_attention(session: &SessionSummary) -> bool {
     !session.is_subsession()
         && !session.effective_archived()
-        && session.effective_needs_attention()
-        && !is_processing_attention(session.effective_attention())
+        && if session.branches.is_empty() {
+            session.effective_needs_attention()
+                && !is_processing_attention(session.effective_attention())
+        } else {
+            session
+                .branches
+                .iter()
+                .any(|branch| !branch.archived && branch.needs_attention)
+        }
 }
 
 pub fn is_processing_attention(attention: &str) -> bool {
@@ -1179,6 +1226,25 @@ pub fn is_processing_attention(attention: &str) -> bool {
 fn format_attention_detail(session: &SessionSummary, attention: &str) -> String {
     if session.effective_archived() {
         return "archived".to_string();
+    }
+    if !session.branches.is_empty() {
+        // The aggregate label belongs to the highest-priority active tip, not
+        // necessarily the branch that needs the operator. Do not present it as
+        // session-wide state; keep branch selection in the status line intact.
+        if let Some(branch) = actionable_error_branch(session) {
+            let label = branch
+                .activity_label
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty());
+            let reason = label.map_or_else(|| "error".to_string(), |s| format!("error: {s}"));
+            return format!("branch #{} {reason}", sanitize_single_line(&branch.id));
+        }
+        return if session.status.as_deref() == Some("quarantined") {
+            "quarantined".to_string()
+        } else {
+            String::new()
+        };
     }
     let label = session
         .activity_label
@@ -1454,6 +1520,253 @@ mod tests {
         assert!(is_processing_attention(session.effective_attention()));
         assert!(!session.effective_needs_attention());
         assert!(format_attention_detail(&session, "retrying").contains("http_429"));
+    }
+
+    fn branch(id: &str, attention: &str, needs_attention: bool) -> BranchSummary {
+        BranchSummary {
+            id: id.into(),
+            title: None,
+            attention: Some(attention.into()),
+            activity_label: None,
+            needs_attention,
+            archived: false,
+        }
+    }
+
+    #[test]
+    fn indexed_mixed_tips_triage_counts_tab_and_branch_selection() {
+        let mut inbox = InboxState::with_home("host".into(), "/work".into(), None, None);
+        let mut mixed = make_session(
+            "mixed",
+            "/work",
+            "host",
+            Some("Named via /name"),
+            "retrying",
+            Some("retry"),
+            Some("Retry 1/3 · http_429"),
+            1,
+        );
+        mixed.resume_conversation_id = Some("2".into());
+        mixed.branches = vec![branch("2", "retrying", false), branch("1", "error", true)];
+        mixed.branches[1].activity_label = Some("failed tool".into());
+        mixed.needs_attention = Some(true);
+        let mut unread_running = make_session(
+            "running",
+            "/work",
+            "host",
+            None,
+            "running",
+            Some("generation"),
+            Some("generating sensitive tip"),
+            2,
+        );
+        unread_running.branches = vec![branch("2", "running", false), branch("1", "idle", true)];
+        unread_running.needs_attention = Some(true);
+        let mut read_error = make_session(
+            "read",
+            "/work",
+            "host",
+            None,
+            "error",
+            None,
+            Some("old failure"),
+            3,
+        );
+        read_error.branches = vec![branch("1", "error", false)];
+        read_error.needs_attention = Some(false);
+        let mut archived = mixed.clone();
+        archived.session_id = "archived".into();
+        archived.archived = true;
+        let mut only_retry = make_session(
+            "retry",
+            "/work",
+            "host",
+            None,
+            "retrying",
+            None,
+            Some("retry"),
+            4,
+        );
+        only_retry.branches = vec![branch("1", "retrying", false)];
+        only_retry.needs_attention = Some(false);
+
+        assert_eq!(triage_tier(&mixed), 0);
+        assert_eq!(triage_tier(&unread_running), 1);
+        assert_eq!(triage_tier(&read_error), 3);
+        assert_eq!(triage_tier(&archived), 4);
+        assert_eq!(triage_tier(&only_retry), 2);
+        inbox.apply(CatalogUpdate::Snapshot(vec![
+            mixed,
+            unread_running,
+            read_error,
+            archived,
+            only_retry,
+        ]));
+        assert_eq!(inbox.counts(), (4, 1, 1, 3, 0));
+        assert_eq!(
+            inbox.ordered_session_ids(),
+            vec!["mixed", "running", "retry", "read"]
+        );
+        assert_eq!(inbox.selected_id(), Some("mixed"));
+        assert_eq!(
+            inbox.selected_branch().map(|(_, cid)| cid),
+            Some("2".into())
+        );
+        assert!(inbox.status_line("").contains("branch #2"));
+        assert_eq!(inbox.cycle_branch().as_deref(), Some("1"));
+        assert_eq!(
+            inbox.selected_branch().map(|(_, cid)| cid),
+            Some("1".into())
+        );
+        let text = inbox
+            .render(&Theme::dark())
+            .rows
+            .iter()
+            .map(StyledRow::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("! Named via /name (mixed)  branch #1 error: failed tool"),
+            "{text}"
+        );
+        assert!(!text.contains("Retry 1/3"), "{text}");
+        assert!(!text.contains("generating sensitive tip"), "{text}");
+        assert!(!text.contains("old failure"), "{text}");
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("running"));
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("mixed"));
+        inbox.toggle_filter();
+        assert_eq!(inbox.counts(), (5, 1, 1, 3, 1));
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("running"));
+    }
+
+    #[test]
+    fn indexed_tips_override_stale_parent_flags_and_attention() {
+        let mut inbox = InboxState::with_home("host".into(), "/work".into(), None, None);
+        let mut stale_error =
+            make_session("stale-error", "/work", "host", None, "idle", None, None, 1);
+        stale_error.needs_attention = Some(false);
+        stale_error.branches = vec![branch("1", "running", false), branch("2", "error", true)];
+        let mut stale_retry =
+            make_session("stale-retry", "/work", "host", None, "idle", None, None, 2);
+        stale_retry.needs_attention = Some(false);
+        stale_retry.branches = vec![branch("1", "retrying", false), branch("2", "error", true)];
+        let mut stale_processing = make_session(
+            "stale-processing",
+            "/work",
+            "host",
+            None,
+            "error",
+            None,
+            None,
+            3,
+        );
+        stale_processing.needs_attention = Some(true);
+        stale_processing.branches =
+            vec![branch("1", "sleeping", false), branch("2", "idle", false)];
+        let mut stale_parent_running = make_session(
+            "stale-parent-running",
+            "/work",
+            "host",
+            None,
+            "running",
+            None,
+            None,
+            4,
+        );
+        stale_parent_running.needs_attention = Some(true);
+        stale_parent_running.branches = vec![branch("1", "idle", false)];
+        let mut hidden_processing =
+            make_session("hidden", "/work", "host", None, "running", None, None, 5);
+        hidden_processing.branches =
+            vec![branch("1", "running", false), branch("2", "error", true)];
+        for branch in &mut hidden_processing.branches {
+            branch.archived = true;
+        }
+        hidden_processing.needs_attention = Some(true);
+        let mut unread_idle = make_session(
+            "unread-idle",
+            "/work",
+            "host",
+            None,
+            "retrying",
+            None,
+            None,
+            6,
+        );
+        unread_idle.needs_attention = Some(false);
+        unread_idle.branches = vec![branch("1", "idle", true)];
+
+        for session in [&stale_error, &stale_retry] {
+            assert!(has_actionable_error(session));
+            assert!(session_needs_user_attention(session));
+            assert_eq!(triage_tier(session), 0);
+        }
+        assert_eq!(processing_attention(&stale_error), Some("running"));
+        assert_eq!(processing_attention(&stale_retry), Some("retrying"));
+        for session in [&stale_error, &stale_retry] {
+            let mut single = InboxState::with_home("host".into(), "/work".into(), None, None);
+            single.apply(CatalogUpdate::Snapshot(vec![session.clone()]));
+            assert_eq!(single.counts(), (1, 1, 0, 1, 0));
+        }
+        assert_eq!(triage_tier(&stale_processing), 2);
+        assert_eq!(triage_tier(&stale_parent_running), 3);
+        assert_eq!(triage_tier(&hidden_processing), 3);
+        assert!(!has_actionable_error(&hidden_processing));
+        assert_eq!(processing_attention(&hidden_processing), None);
+        assert_eq!(triage_tier(&unread_idle), 1);
+        inbox.apply(CatalogUpdate::Snapshot(vec![
+            stale_error,
+            stale_retry,
+            stale_processing,
+            stale_parent_running,
+            hidden_processing,
+            unread_idle,
+        ]));
+        // Error/attention are exclusive; processing overlaps either category.
+        assert_eq!(inbox.counts(), (6, 2, 1, 3, 0));
+        assert_eq!(inbox.selected_id(), Some("stale-error"));
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("stale-retry"));
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("unread-idle"));
+        assert!(inbox.cycle_attention(true));
+        assert_eq!(inbox.selected_id(), Some("stale-error"));
+    }
+
+    #[test]
+    fn indexed_idle_suppresses_aggregate_detail_but_root_only_keeps_legacy_detail() {
+        let mut indexed = make_session(
+            "indexed",
+            "/work",
+            "host",
+            None,
+            "idle",
+            None,
+            Some("stale"),
+            1,
+        );
+        indexed.branches = vec![branch("1", "idle", true)];
+        indexed.needs_attention = Some(true);
+        let root = make_session(
+            "root",
+            "/work",
+            "host",
+            None,
+            "error",
+            None,
+            Some("root failure"),
+            2,
+        );
+        assert_eq!(format_attention_detail(&indexed, "idle"), "");
+        assert_eq!(
+            format_attention_detail(&root, "error"),
+            "paused: root failure"
+        );
+        assert_eq!(triage_tier(&root), 0);
+        assert!(session_needs_user_attention(&root));
     }
 
     #[test]
