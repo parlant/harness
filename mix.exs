@@ -99,6 +99,8 @@ defmodule H.MixProject do
           H.Session.Server.Recovery,
           H.Session.Server.WorkspaceWait,
           H.Session.Compaction,
+          H.Session.ContextSummary,
+          H.Session.Tree,
           H.Session.CodeMode,
           H.Session.Signals,
           H.Session.Subagents,
@@ -110,6 +112,7 @@ defmodule H.MixProject do
           H.Extension.StatusProjection,
           H.Extensions.Observers,
           H.Extensions.Status,
+          H.Extensions.Web,
           H.Harness,
           H.Harness.Coding,
           H.Harness.CodeMode,
@@ -122,7 +125,9 @@ defmodule H.MixProject do
           H.Tools.Subagent,
           H.Tools.WaitSignal,
           H.Tools.Code,
-          H.Tools.Discover
+          H.Tools.Discover,
+          H.MCP.Config,
+          H.MCP.HTTP
         ],
         "Code Mode": [
           H.CodeMode.Admission,
@@ -136,7 +141,8 @@ defmodule H.MixProject do
           H.EnvRegistry,
           H.ExecutionEnv,
           H.ExecutionEnv.Host,
-          H.ExecutionEnv.Host.FS,
+          H.ExecutionEnv.Host.Fs,
+          H.ExecutionEnv.Host.FileSystem,
           H.ExecutionEnv.Host.Exec,
           H.ExecutionEnv.Local,
           H.ExecutionEnv.Remote,
@@ -149,13 +155,14 @@ defmodule H.MixProject do
           H.Storage,
           H.Storage.Engine,
           H.Storage.File,
-          H.Storage.File.WAL,
+          H.Storage.File.Wal,
           H.Storage.File.Snapshot,
           H.Storage.Memory
         ],
         Providers: [
           H.Provider,
           H.Provider.AccountPolicy,
+          H.Provider.ModelListings,
           H.Provider.ReqLLM,
           H.Provider.ReqLLM.Catalog,
           H.Provider.ReqLLM.CodexPool,

@@ -97,9 +97,10 @@ def stage_fork(from, %CommandContext{cid: cid, request_id: req_id, fingerprint: 
 
 ## 4. One module per file (`1:1` file-to-module mapping)
 
-Every Elixir module (`H.Foo.Bar`) must live in its own snake_case path (`lib/h/foo/bar.ex`). Do **not** pack sibling `defmodule`s (`H.Daemon.Instance`, `H.Daemon.Runtime`, `H.Daemon.Boot`) or nested process/router/plug/behaviour modules (`Router`, `AuthPlug`, `UnixListener`, `Observer`) into a single `.ex` file:
+Every Elixir module (`H.Foo.Bar`) must live in its own snake_case path (`lib/h/foo/bar.ex`; and under `elixirc_paths(:test)`, `H.Test.Foo` lives in `test/support/test/foo.ex` and `H.Storage.Conformance` in `test/support/storage/conformance.ex`). Do **not** pack sibling `defmodule`s (`H.Daemon.Instance`, `H.Daemon.Runtime`, `H.Daemon.Boot`) or nested process/router/plug/behaviour modules (`Router`, `AuthPlug`, `UnixListener`, `Observer`) into a single `.ex` file:
 - A 1:1 mapping lets humans and coding agents jump straight from a module name in a stacktrace, supervision child spec, or alias to its exact file without grepping.
 - Separate files isolate Elixir compile-time dependencies (`mix xref`), preventing unnecessary recompilation chains or cyclic compile deadlocks.
+- In `:harness`, register every new public module under `groups_for_modules` in root `mix.exs` so HexDocs stays organized; mark internal helper sub-modules `@moduledoc false`.
 - **Narrow exception:** tiny, private data-only `defstruct` / `defexception` wrappers (e.g. a 5-line `%Redacted{}` `Inspect` wrapper or `%UnscriptedRequestError{}` exception tightly bound to its owning module) may stay nested only when they have zero process, Plug, LiveComponent, or behaviour logic of their own. When in doubt, extract to a separate file.
 
 ### Bad
@@ -138,9 +139,9 @@ Within each module, maintain a predictable top-to-bottom reading order so review
 1. `@moduledoc` (concise responsibility and boundary invariants; keep proposals out of moduledocs)
 2. `@behaviour` / `use` / `import` / `require` / `alias`
 3. Module attributes (`@constants`), `@type` / `@opaque`, `defstruct`
-4. Public API functions (with `@doc` and `@spec` on public boundaries)
-5. Behaviour / OTP callbacks (`@impl true`)
-6. Private helpers grouped near the workflow they support
+4. Public API functions (with `@doc` and `@spec` on public boundaries, contiguous multi-clause heads, and explicit header clauses for default arguments; never interleave `def` and `defp`)
+5. Behaviour / OTP callbacks (`@impl true` or `@impl Behaviour` on *every* callback clause)
+6. Private helpers (`defp`) grouped at the bottom near the workflow they support
 
 ---
 
