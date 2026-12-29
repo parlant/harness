@@ -422,7 +422,6 @@ defmodule H.CodeMode.SubagentTargetTest do
     poll.(poll)
   end
 
-
   defp gate(fake, label) do
     owner = self()
 
