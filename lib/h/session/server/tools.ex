@@ -97,7 +97,11 @@ defmodule H.Session.Server.Tools do
           attempt_id: attempt_id
         }
 
-        Map.put(tool_ctx, :code_mode_call, H.Session.CodeMode.Live.callback(fence, tool_ctx))
+        tool_ctx
+        |> Map.put(:code_mode_call, H.Session.CodeMode.Live.callback(fence, tool_ctx))
+        |> Map.put(:code_mode_call_start, fn pid ->
+          H.Session.Server.delegate_code_call(server_pid, fence, pid)
+        end)
       else
         tool_ctx
       end

@@ -415,6 +415,100 @@ defmodule H.CodeMode.ExecutionTest do
     refute File.exists?(Path.join(s.root, "never"))
   end
 
+  test "outer abort kills delegated callback and releases its worker-monitored lease" do
+    s =
+      stack(
+        [
+          op("test.gated_write", %{"path" => "counter", "content" => "once"}),
+          op("test.gated_write", %{"path" => "never", "content" => "bad"})
+        ],
+        %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite],
+        code_source: "delegated"
+      )
+
+    Registry.register(H.CodeMode.TestObservers, s.sid, nil)
+    assert {:ok, _} = submit(s)
+    assert_receive {:effect_written, child}, 5000
+    state = :sys.get_state(s.server)
+    [outer_task] = Enum.filter(Map.values(state.tasks), &(&1.kind == "tool_call"))
+    [%{pid: owner, code_mode_call_pid: ^child}] = Map.values(state.workers)
+    refute owner == child
+
+    fence = %{
+      server: s.server,
+      incarnation: state.incarnation,
+      task_id: outer_task.id,
+      attempt_id: outer_task.checkpoint["attempt_id"]
+    }
+
+    assert {:error, "stale_invocation", _} =
+             H.Session.Server.delegate_code_call(s.server, fence, self())
+
+    assert {:error, "stale_invocation", _} =
+             H.Session.Server.authorize_code_call(s.server, %{
+               fence: fence,
+               function: "test.gated_write",
+               args: %{"path" => "forged", "content" => "bad"},
+               phase: :prepare
+             })
+
+    assert Process.info(child, :trap_exit) == {:trap_exit, false}
+
+    assert {:error, {:workspace_busy, _}} =
+             H.WorkspaceLease.acquire(
+               s.opts[:workspace_lease],
+               {"host", s.root},
+               {"probe", 1},
+               self()
+             )
+
+    owner_ref = Process.monitor(owner)
+    child_ref = Process.monitor(child)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("abort", "abort", %{"task_id" => outer_task.id})
+             )
+
+    assert_receive {:DOWN, ^owner_ref, :process, ^owner, _}, 5000
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 5000
+
+    assert :ok =
+             H.WorkspaceLease.acquire(
+               s.opts[:workspace_lease],
+               {"host", s.root},
+               {"probe", 1},
+               self()
+             )
+
+    assert File.read!(Path.join(s.root, "counter")) == "once"
+    refute File.exists?(Path.join(s.root, "never"))
+  end
+
+  test "sequential delegated callbacks share only the outer durable invocation" do
+    s =
+      stack(
+        [
+          op("fs.write", %{"path" => "delegated", "content" => "done"}),
+          op("fs.read", %{"path" => "delegated"})
+        ],
+        %{},
+        code_source: "delegated"
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    [written, read] = JSON.decode!(hd(result.content).text)
+    assert written["function"] == "fs.write"
+    assert read["value"]["content"] =~ "done"
+    state = await_terminal(s.server)
+    assert Enum.count(state.tasks, fn {_, task} -> task.kind == "tool_call" end) == 1
+    assert state.workers == %{}
+  end
+
   test "worker crash interrupts outer unsafe invocation without replaying live inner effects" do
     s =
       stack(

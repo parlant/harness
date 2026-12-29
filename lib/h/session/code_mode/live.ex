@@ -10,11 +10,21 @@ defmodule H.Session.CodeMode.Live do
   @error_truncation "\n[Error message truncated]"
   @error_fallback "Host tool call failed. Earlier effects remain; inspect arguments and retry explicitly."
 
-  # The runtime invokes this closure synchronously in the outer tool worker.
-  # Its identity is also checked by the coordinator: spawning a callback task
-  # would escape the outer worker's cleanup lifetime and is not supported.
+  # Runtime runs one callback at a time in a linked, monitored child registered
+  # by the outer worker before dispatch. Direct calls from the outer worker are
+  # also accepted for embedded/fake evaluators. Neither handle is durable.
   def callback(fence, context) do
     fn function, args -> call(fence, context, function, args) end
+  end
+
+  def delegate(fence, child, owner, state) do
+    with :ok <- delegation_owner(fence, owner, state),
+         {:ok, _task, worker} <- active_worker(fence, owner, state),
+         :ok <- available_delegate(worker, child) do
+      {:ok, put_in(state.workers[fence.attempt_id].code_mode_call_pid, child)}
+    else
+      {:error, _, _} = error -> {error, state}
+    end
   end
 
   def authorize(%{fence: fence} = request, pid, state) do
@@ -50,7 +60,7 @@ defmodule H.Session.CodeMode.Live do
             |> Map.put(:env, env)
             |> Map.put(:code_mode_capabilities, dispatch.scope.capabilities)
             |> Map.put(:code_mode_tools, dispatch.scope.tools)
-            |> Map.delete(:code_mode_call)
+            |> Map.drop([:code_mode_call, :code_mode_call_start])
 
           execute(dispatch, context)
         end
@@ -70,7 +80,8 @@ defmodule H.Session.CodeMode.Live do
     worker = state.workers[fence.attempt_id]
 
     if fence.incarnation == state.incarnation and
-         match?(%{pid: ^pid, task_id: id} when id == fence.task_id, worker) and
+         match?(%{task_id: id} when id == fence.task_id, worker) and
+         (pid == worker.pid or pid == worker.code_mode_call_pid) and
          match?(%{status: "running", checkpoint: %{"name" => "code"}}, task) and
          task.checkpoint["attempt_id"] == fence.attempt_id and not CodeMode.legacy?(task) and
          Tool.selected?("code", state.docs[worker.conv_id]["agent"]["tools"]) and
@@ -84,6 +95,34 @@ defmodule H.Session.CodeMode.Live do
       {:error, "stale_invocation", "Code invocation is no longer active or authorized."}
     end
   end
+
+  defp delegation_owner(fence, owner, state) do
+    case state.workers[fence.attempt_id] do
+      %{pid: ^owner} ->
+        :ok
+
+      _ ->
+        {:error, "stale_invocation",
+         "Only the active outer worker can delegate a Code Mode call."}
+    end
+  end
+
+  defp available_delegate(worker, child) when is_pid(child) and node(child) == node() do
+    cond do
+      child == worker.pid or not Process.alive?(child) ->
+        {:error, "invalid_delegate", "Code Mode callback must be a live local child process."}
+
+      is_pid(worker.code_mode_call_pid) and Process.alive?(worker.code_mode_call_pid) ->
+        {:error, "call_in_progress",
+         "Wait for the previous Code Mode callback to exit before delegating another."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp available_delegate(_worker, _child),
+    do: {:error, "invalid_delegate", "Code Mode callback must be a live local child process."}
 
   defp call_limit(%{phase: :prepare}, %{code_mode_calls: count}) when count >= 256,
     do: {:error, "call_limit", "A code invocation supports at most 256 host calls."}

@@ -42,6 +42,13 @@ defmodule H.Session.Server do
     GenServer.call(server, {:code_mode_authorize, request})
   end
 
+  @doc "Registers one runtime-only Code Mode callback child from its fenced outer worker."
+  @spec delegate_code_call(GenServer.server(), map(), pid()) ::
+          :ok | {:error, String.t(), String.t()}
+  def delegate_code_call(server, fence, pid) do
+    GenServer.call(server, {:code_mode_delegate, fence, pid})
+  end
+
   @doc "Returns session metadata, conversations, and active/completed tasks."
   @spec get_detail(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def get_detail(server) do
@@ -240,6 +247,12 @@ defmodule H.Session.Server do
   def handle_call(probe, _from, state)
       when probe in [:idle, :drained, :active_worker_count, :max_worker_remaining_ms] do
     Queries.handle_query(probe, state)
+  end
+
+  @impl true
+  def handle_call({:code_mode_delegate, fence, child}, {pid, _tag}, state) do
+    {reply, state} = H.Session.CodeMode.Live.delegate(fence, child, pid, state)
+    {:reply, reply, state}
   end
 
   @impl true

@@ -70,12 +70,75 @@ defmodule H.CodeMode.LiveAuthorizationTest do
              Live.authorize(request, self(), terminal)
   end
 
-  test "draining prevents starting another inner effect" do
+  test "only fenced outer owner can register a delegate, not the delegate or another caller" do
     {request, state} = fixture()
-    table = :ets.new(:code_drain_test, [:set, :public])
+    child = parked_child()
+    stranger = parked_child()
+
+    assert {{:error, "stale_invocation", _}, ^state} =
+             Live.delegate(request.fence, child, stranger, state)
+
+    assert {{:error, "stale_invocation", _}, ^state} = Live.authorize(request, child, state)
+
+    for key <- [:incarnation, :task_id, :attempt_id] do
+      stale = Map.put(request.fence, key, 999)
+
+      assert {{:error, "stale_invocation", _}, ^state} =
+               Live.delegate(stale, child, self(), state)
+    end
+
+    assert {:ok, delegated} = Live.delegate(request.fence, child, self(), state)
+    assert delegated.workers[3].code_mode_call_pid == child
+    assert delegated.tasks == state.tasks
+    assert delegated.workers[3].code_mode_calls == 0
+    assert {{:ok, _}, _} = Live.authorize(request, child, delegated)
+    assert {{:ok, _}, _} = Live.authorize(request, self(), delegated)
+
+    assert {{:error, "stale_invocation", _}, ^delegated} =
+             Live.authorize(request, stranger, delegated)
+
+    assert {{:error, "stale_invocation", _}, ^delegated} =
+             Live.delegate(request.fence, stranger, child, delegated)
+
+    assert {{:error, "call_in_progress", _}, ^delegated} =
+             Live.delegate(request.fence, stranger, self(), delegated)
+  end
+
+  test "delegation changes only after the previous child exits and stale child loses authority" do
+    {request, state} = fixture()
+    child = parked_child()
+    next_child = parked_child()
+    assert {:ok, state} = Live.delegate(request.fence, child, self(), state)
+    ref = Process.monitor(child)
+    send(child, :stop)
+    assert_receive {:DOWN, ^ref, :process, ^child, :normal}
+    assert {:ok, next} = Live.delegate(request.fence, next_child, self(), state)
+    assert {{:error, "stale_invocation", _}, ^next} = Live.authorize(request, child, next)
+    assert {{:ok, _}, _} = Live.authorize(request, next_child, next)
+
+    for invalid <- [nil, self(), child] do
+      assert {{:error, "invalid_delegate", _}, ^state} =
+               Live.delegate(request.fence, invalid, self(), state)
+    end
+  end
+
+  test "delegation and child calls retain deadline, grants, drain and terminal checks" do
+    {request, state} = fixture()
+    child = parked_child()
+    assert {:ok, state} = Live.delegate(request.fence, child, self(), state)
+    table = :ets.new(:code_mode_drain, [:set, :public])
     :ets.insert(table, {:draining, true})
-    state = Map.put(state, :maintenance_table, table)
-    assert {{:error, "stale_invocation", _}, ^state} = Live.authorize(request, self(), state)
+
+    for {blocked, code} <- [
+          {put_in(state.workers[3].deadline_mono_ms, System.monotonic_time(:millisecond)),
+           "invocation_expired"},
+          {put_in(state.tasks[2].status, "terminal"), "stale_invocation"},
+          {put_in(state.docs[1]["agent"]["tools"], ["read"]), "stale_invocation"},
+          {Map.put(state, :maintenance_table, table), "stale_invocation"}
+        ] do
+      assert {{:error, ^code, _}, ^blocked} = Live.authorize(request, child, blocked)
+      assert {{:error, ^code, _}, ^blocked} = Live.delegate(request.fence, child, self(), blocked)
+    end
   end
 
   test "elapsed deadline rejects preparation and execution even while the worker is registered" do
@@ -140,5 +203,11 @@ defmodule H.CodeMode.LiveAuthorizationTest do
 
     assert {{:error, "function_unavailable", _}, ^denied} =
              Live.authorize(request, self(), denied)
+  end
+
+  defp parked_child do
+    pid = spawn(fn -> receive do: (:stop -> :ok) end)
+    on_exit(fn -> if Process.alive?(pid), do: Process.exit(pid, :kill) end)
+    pid
   end
 end
