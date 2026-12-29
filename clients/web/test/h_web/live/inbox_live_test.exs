@@ -4,6 +4,42 @@ defmodule HWeb.InboxLiveTest do
   alias H.{Catalog, Daemon}
   alias H.Provider.Fake
 
+  test "session row pencil renames the session without renaming its branch", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/inbox")
+    row = ~s([data-session-row="#{sid}"])
+    rename = ~s(#inbox-workspace-tree-actions-rename-#{sid})
+
+    assert has_element?(
+             view,
+             row <> ~s( button[popovertarget="inbox-workspace-tree-actions-rename-#{sid}"])
+           )
+
+    refute has_element?(view, row <> " .row-actions-popover[role=menu] input[name=title]")
+    view |> form(rename <> " form", %{"title" => "Planning session"}) |> render_submit()
+    assert has_element?(view, row <> " .inbox-row-name", "Planning session")
+    assert {:ok, %{session: %{title: "Planning session"}}} = Daemon.get_session_detail(sid, opts)
+    assert {:ok, %{title: "Planning session"}} = Catalog.get_session(sid, opts[:catalog_table])
+
+    view |> form(rename <> " form", %{"title" => ""}) |> render_submit()
+    assert {:ok, %{session: %{title: nil}}} = Daemon.get_session_detail(sid, opts)
+    assert has_element?(view, row <> " .inbox-row-name", sid)
+  end
+
+  test "session row pencil reports invalid names without changing the catalog", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/inbox")
+    rename = ~s(#inbox-workspace-tree-actions-rename-#{sid})
+
+    view |> form(rename <> " form", %{"title" => String.duplicate("x", 201)}) |> render_submit()
+    assert has_element?(view, "#inbox-error-banner", "must be at most 200 characters")
+    assert {:ok, %{title: nil}} = Catalog.get_session(sid, opts[:catalog_table])
+  end
+
   describe "authentication" do
     test "redirects unauthenticated GET and LiveView mount on /inbox to /login", %{conn: conn} do
       resp_conn = get(conn, "/inbox")
@@ -108,7 +144,13 @@ defmodule HWeb.InboxLiveTest do
 
       assert has_element?(view, branch.(1), "Original branch #1")
       refute has_element?(view, "#inbox-filter-subsessions")
-      assert has_element?(view, ".inbox-branch-list [phx-click=triage_branch]")
+
+      assert has_element?(
+               view,
+               ".inbox-branch-list [aria-haspopup=menu][aria-label^='Branch actions']"
+             )
+
+      refute has_element?(view, ".inbox-branch-list .branch-controls")
 
       view
       |> element(~s([data-session-row="#{sid}"] [phx-click="toggle_attention"]), "Done")
@@ -133,28 +175,83 @@ defmodule HWeb.InboxLiveTest do
       {:ok, view, _} = live(conn, ~p"/inbox")
       row = ~s([data-inbox-row-id="branch:#{sid}:2"])
 
-      view |> form(row <> " + .inbox-row-tail form", %{"title" => "Follow up"}) |> render_submit()
+      menu = ~s(#inbox-workspace-tree-actions-branch-#{sid}-2)
+
+      assert has_element?(
+               view,
+               row <>
+                 ~s( ~ .branch-row-actions button[popovertarget="inbox-workspace-tree-actions-branch-#{sid}-2"])
+             )
+
+      rename = ~s(#inbox-workspace-tree-actions-rename-branch-#{sid}-2)
+      session_name = ~s(#inbox-workspace-tree-actions-rename-#{sid})
+
+      assert has_element?(
+               view,
+               ~s(button[popovertarget="inbox-workspace-tree-actions-rename-#{sid}"][aria-label="Rename session #{sid}"])
+             )
+
+      assert has_element?(
+               view,
+               session_name <> " form[phx-submit=rename_session] input[name=title]"
+             )
+
+      assert has_element?(view, rename <> " form[phx-submit=triage_branch] input[name=title]")
+      session_menu = ~s(#inbox-workspace-tree-actions-#{sid})
+
+      assert has_element?(
+               view,
+               session_menu <> "[popover][role=menu] button[phx-click=toggle_attention]"
+             )
+
+      assert has_element?(
+               view,
+               session_menu <> "[popover][role=menu] button[phx-click=archive_session]"
+             )
+
+      assert has_element?(view, menu <> "[popover][role=menu] button[phx-click=triage_branch]")
+      assert has_element?(view, menu <> " [phx-value-needs_attention=true]", "● Attention")
+      assert has_element?(view, menu <> " [phx-value-archived=true]", "Archive")
+      assert has_element?(view, session_menu <> " button[phx-click=toggle_attention]", "✓ Done")
+      refute has_element?(view, row <> " + .inbox-row-tail button")
+      assert has_element?(view, menu <> "[popover][role=menu] a[role=menuitem]", "Files")
+      assert has_element?(view, menu <> ~s( a[href*="conversation=2"]))
+      assert has_element?(view, session_menu <> " a[role=menuitem]", "Files")
+      refute has_element?(view, menu <> " input[name=title]")
+
+      assert has_element?(
+               view,
+               ~s(button[popovertarget="inbox-workspace-tree-actions-rename-branch-#{sid}-2"])
+             )
+
+      assert has_element?(view, rename <> "[popover] input[name=title]")
+      view |> form(rename <> " form", %{"title" => "Follow up"}) |> render_submit()
       assert has_element?(view, row, "Follow up")
 
       view
-      |> element(row <> " + .inbox-row-tail [phx-value-needs_attention=true]")
+      |> element(menu <> " [phx-value-needs_attention=true]")
       |> render_click()
 
       assert has_element?(view, row <> ~s([data-needs-attention="true"]))
 
       view
-      |> element(row <> " + .inbox-row-tail [phx-value-needs_attention=false]")
+      |> element(menu <> " [phx-value-needs_attention=false]")
       |> render_click()
 
       assert has_element?(view, row <> ~s([data-needs-attention="false"]))
 
-      view |> element(row <> " + .inbox-row-tail [phx-value-archived=true]") |> render_click()
+      view |> element(menu <> " [phx-value-archived=true]") |> render_click()
 
       assert has_element?(
                view,
                row <> ~s([data-archived="true"]) <> " + .inbox-row-tail",
                "archived"
              )
+
+      assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
+      refute has_element?(view, menu <> " [phx-value-needs_attention=true]")
+      view |> element(menu <> " [phx-value-archived=false]") |> render_click()
+      assert has_element?(view, row <> ~s([data-archived="false"]))
 
       assert {:ok, session} = Catalog.get_session(sid, ctx.daemon_opts[:catalog_table])
       assert session.archived == false
@@ -622,7 +719,7 @@ defmodule HWeb.InboxLiveTest do
       assert has_element?(view, ".app-bar a.inbox-caret[title$='Review second']")
       assert has_element?(view, ".app-bar button.inbox-caret[disabled]")
 
-      view |> element("#branches-list a") |> render_click()
+      view |> element("#branches-list .branch-link") |> render_click()
       assert_patch(view, ~p"/sessions/current/conversations/1?#{session_filters}")
 
       {:ok, peer, _} =

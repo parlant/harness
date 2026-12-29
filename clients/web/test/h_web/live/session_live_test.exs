@@ -12,22 +12,44 @@ defmodule HWeb.SessionLiveTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
 
-    assert has_element?(view, "#branches-list .current-branch-badge", "Current branch")
-    assert has_element?(view, "#branches-list input[name=title]")
-
-    view |> form("#branches-list form", %{"title" => "Review notes"}) |> render_submit()
-    assert has_element?(view, "#branches-list .branch-link", "Review notes")
-
-    view |> element("#branches-list [phx-value-needs_attention=false]") |> render_click()
+    menu = "#session-branch-actions-1"
 
     assert has_element?(
              view,
-             "#branches-list [phx-value-needs_attention=true]",
-             "Needs attention"
+             ~s(#branches-list button[popovertarget="session-branch-actions-1"][aria-haspopup=menu])
            )
 
-    view |> element("#branches-list [phx-value-archived=true]") |> render_click()
-    assert has_element?(view, "#branches-list [phx-value-archived=false]", "Restore")
+    rename = "#session-branch-rename-1"
+    assert has_element?(view, menu <> "[popover][role=menu] a[role=menuitem]", "Files")
+    refute has_element?(view, menu <> " input[name=title]")
+    assert has_element?(view, ~s(#branches-list button[popovertarget="session-branch-rename-1"]))
+    assert has_element?(view, rename <> "[popover] input[name=title]")
+    view |> form(rename <> " form", %{"title" => "Review notes"}) |> render_submit()
+    assert has_element?(view, "#branches-list .branch-link", "Review notes")
+
+    session_rename = ~s(#session-sidebar-inbox-tree-actions-rename-#{sid})
+
+    assert has_element?(
+             view,
+             ~s(button[popovertarget="session-sidebar-inbox-tree-actions-rename-#{sid}"][aria-label="Rename session #{sid}"])
+           )
+
+    assert has_element?(
+             view,
+             session_rename <> " form[phx-submit=rename_session] input[name=title]"
+           )
+
+    view |> form(session_rename <> " form", %{"title" => "Session title"}) |> render_submit()
+    assert has_element?(view, ".app-bar h1", "Session title")
+    assert has_element?(view, "#branches-list .branch-link", "Review notes")
+    assert {:ok, %{session: %{title: "Session title"}}} = Daemon.get_session_detail(sid, opts)
+
+    view |> element(menu <> " [phx-value-needs_attention=false]") |> render_click()
+
+    assert has_element?(view, menu <> " [phx-value-needs_attention=true]", "● Attention")
+
+    view |> element(menu <> " [phx-value-archived=true]") |> render_click()
+    assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
     assert has_element?(view, "#branches-list .branch-link", "Review notes")
   end
 

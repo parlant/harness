@@ -2852,64 +2852,102 @@
     border-left: 2px solid var(--h-border);
   }
 
-  .branch-controls {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
+  .name-form {
+    display: grid;
+    gap: 5px;
+    padding: 5px 4px;
   }
 
-  .branch-controls input {
+  .name-form label {
+    color: var(--muted);
+    font-size: 11px;
+    padding-inline: 5px;
+  }
+
+  .name-form input {
+    width: 100%;
     min-width: 0;
-    width: 110px;
-    padding: 2px 4px;
+    min-height: 36px;
+    padding: 6px 9px;
     color: var(--text);
     background: var(--surface-2);
     border: 1px solid var(--h-border);
-    border-radius: 4px;
+    border-radius: 6px;
   }
 
-  .branch-controls button, .branch-switcher-item > button {
-    cursor: pointer;
-    font-size: 11px;
+  .name-form input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .name-form button {
     color: var(--accent);
   }
 
   .branch-switcher-item {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
+    min-width: 0;
   }
 
   .branch-switcher-item .branch-link {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
   }
 
-  .current-branch-badge {
-    font-size: 11px;
-    color: var(--muted);
+  .branch-switcher-item :is(.name-action, .branch-row-actions) {
+    flex: none;
+    padding: 0;
   }
 
-  .inbox-row.is-branch {
-    height: auto;
-    min-height: 36px;
-    flex-wrap: wrap;
+  .name-action {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .name-action .inbox-row-menu-button {
+    min-width: 28px;
+  }
+
+  .name-action .h-icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .name-popover {
+    width: min(15rem, calc(100vw - 16px));
+  }
+
+  .inbox-row-wrap.is-branch {
+    min-width: 0;
+    align-items: center;
     font-size: 13px;
   }
 
-  .inbox-row.is-branch .inbox-row-main {
-    display: flex;
-    align-items: center;
+  .inbox-row-wrap.is-branch .inbox-row-main {
+    min-height: 36px;
     gap: 8px;
     padding: 6px 0;
     text-decoration: none;
   }
 
-  .inbox-row.is-branch .inbox-row-tail {
-    flex-wrap: wrap;
-    max-width: none;
-    overflow: visible;
+  .inbox-row-wrap.is-branch .inbox-row-top {
+    min-width: 0;
+  }
+
+  .inbox-row-wrap.is-branch .inbox-row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .inbox-row-wrap.is-branch .inbox-row-tail {
+    flex: 0 1 auto;
+    max-width: 40%;
+    overflow: hidden;
   }
 
 

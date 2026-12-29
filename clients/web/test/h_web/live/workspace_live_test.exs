@@ -190,6 +190,23 @@ defmodule HWeb.WorkspaceLiveTest do
     assert has_element?(view, ~s(#workspace-path-input[value="#{other}"]))
   end
 
+  test "workspace session pencil renames a live session", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/workspaces")
+    render_async(view, 2_000)
+    rename = ~s(#folder-sessions-list-actions-rename-#{sid})
+
+    assert has_element?(
+             view,
+             ~s(button[popovertarget="folder-sessions-list-actions-rename-#{sid}"])
+           )
+
+    view |> form(rename <> " form", %{"title" => "Workspace title"}) |> render_submit()
+    assert has_element?(view, ~s([data-session-row="#{sid}"] .inbox-row-name), "Workspace title")
+    assert {:ok, %{title: "Workspace title"}} = Catalog.get_session(sid, opts[:catalog_table])
+  end
+
   test "filters folder sessions by active, running, archived, and all and supports row actions",
        ctx do
     catalog = Keyword.fetch!(ctx.daemon_opts, :catalog)
@@ -235,6 +252,17 @@ defmodule HWeb.WorkspaceLiveTest do
     assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-idle"]))
     assert has_element?(view, ~s(#folder-sessions-list a[data-session-id="ws-running"]))
     refute has_element?(view, ~s(#folder-sessions-list a[data-session-id="#{archived_sid}"]))
+
+    # Pencil naming and three-dot actions are separate, using unique IDs per row.
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list [data-session-row="ws-idle"] button[popovertarget="folder-sessions-list-actions-rename-ws-idle"][aria-label="Rename session ws-idle"])
+           )
+
+    assert has_element?(
+             view,
+             ~s(#folder-sessions-list #folder-sessions-list-actions-rename-ws-idle form[phx-submit="rename_session"] input[name="title"])
+           )
 
     # Three-dot actions menu is present with unique popover ID per session row
     assert has_element?(

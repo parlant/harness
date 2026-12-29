@@ -357,6 +357,7 @@ defmodule HWeb.InboxComponents do
           branch={branch}
           from_inbox={@from_inbox}
           inbox_filter={@inbox_filter}
+          menu_id_prefix={@menu_id_prefix}
         />
       </li>
     </ul>
@@ -536,106 +537,212 @@ defmodule HWeb.InboxComponents do
         </div>
       </.link>
 
-      <div :if={not @compact and not @imported_archive?} class="inbox-row-actions">
+      <.name_action
+        :if={not @session.archived and @session.status == "ok"}
+        session={@session}
+        menu_id={"#{@menu_id_prefix}rename-#{@session.session_id}"}
+      />
+      <.row_actions
+        :if={not @compact and not @imported_archive?}
+        session={@session}
+        menu_id={@actions_menu_id}
+        inbox_filter={@inbox_filter}
+        from_inbox={@from_inbox}
+      />
+    </div>
+    """
+  end
+
+  attr :session, :map, required: true
+  attr :branch, :map, default: nil
+  attr :menu_id, :string, required: true
+  attr :inbox_filter, InboxFilter, required: true
+  attr :from_inbox, :boolean, required: true
+
+  def row_actions(assigns) do
+    session = assigns.session
+    branch = assigns.branch
+    branch? = not is_nil(branch)
+    target = branch || session
+    processing? = CatalogState.processing?(target)
+
+    needs_attention? =
+      if branch?, do: target.needs_attention, else: CatalogState.needs_attention?(session)
+
+    marked? =
+      if branch?, do: target.needs_attention, else: CatalogState.marked_for_attention?(session)
+
+    archived? = if branch?, do: target.archived, else: session.archived
+    subsession? = CatalogState.subsession?(session)
+    editable? = not session.archived and session.status == "ok"
+    missing_cwd? = session.cwd_exists == false
+    label = if branch?, do: "Branch ##{branch.id}", else: "Session #{session.session_id}"
+
+    assigns =
+      assign(assigns,
+        branch?: branch?,
+        processing?: processing?,
+        needs_attention?: needs_attention?,
+        marked?: marked?,
+        archived?: archived?,
+        subsession?: subsession?,
+        editable?: editable?,
+        missing_cwd?: missing_cwd?,
+        label: label
+      )
+
+    ~H"""
+    <div class={["inbox-row-actions", @branch? && "branch-row-actions"]}>
+      <button
+        type="button"
+        class="bar-button inbox-row-menu-button"
+        popovertarget={@menu_id}
+        aria-haspopup="menu"
+        aria-controls={@menu_id}
+        aria-label={
+          if @branch?,
+            do: "Branch actions for ##{@branch.id}",
+            else: "Session actions for #{@session.session_id}"
+        }
+        title={if @branch?, do: "Branch actions", else: "Session actions"}
+      >
+        <.icon name={:ellipsis} />
+      </button>
+      <div
+        id={@menu_id}
+        class="app-menu row-actions-popover"
+        popover
+        role="menu"
+        aria-label={"Actions for #{@label}"}
+      >
+        <.link
+          :if={not @missing_cwd? and @session.status != "quarantined"}
+          navigate={
+            InboxFilter.review_path(
+              @session.session_id,
+              @inbox_filter,
+              @from_inbox,
+              if(@branch?, do: @branch.id)
+            )
+          }
+          class="inbox-action-btn"
+          role="menuitem"
+          aria-label={"Review files for #{@label}"}
+        >Files</.link>
         <button
+          :if={
+            not @archived? and
+              if @branch?,
+                do: @editable? and (not @processing? or @needs_attention?),
+                else: not @subsession? and (not @processing? or @needs_attention?)
+          }
           type="button"
-          class="bar-button inbox-row-menu-button"
-          popovertarget={@actions_menu_id}
-          aria-haspopup="menu"
-          aria-controls={@actions_menu_id}
-          aria-label={"Session actions for #{@session.session_id}"}
-          title="Session actions"
+          role="menuitem"
+          class={["inbox-action-btn", @needs_attention? && "is-attention-on"]}
+          phx-click={if @branch?, do: "triage_branch", else: "toggle_attention"}
+          phx-value-sid={@session.session_id}
+          phx-value-cid={if @branch?, do: @branch.id}
+          phx-value-needs_attention={if @branch?, do: to_string(!@marked?)}
+          phx-value-needs-attention={if not @branch?, do: to_string(!@marked?)}
+          data-dismiss-menu
+          title={if @marked?, do: "Mark as not needing attention", else: "Mark as needing attention"}
+          aria-label={
+            if @marked?,
+              do: "Mark #{@label} as not needing attention",
+              else: "Mark #{@label} as needing attention"
+          }
         >
-          <.icon name={:ellipsis} />
+          {if @marked?, do: "✓ Done", else: "● Attention"}
         </button>
+        <button
+          :if={not @branch? and @processing?}
+          type="button"
+          role="menuitem"
+          class="inbox-action-btn is-danger"
+          phx-click="stop_session"
+          phx-value-sid={@session.session_id}
+          data-dismiss-menu
+          title="Stop active work in this session"
+          aria-label={"Stop #{@session.session_id}"}
+        >Stop</button>
+        <button
+          :if={not @archived? and (not @branch? or (@editable? and not @processing?))}
+          type="button"
+          role="menuitem"
+          class="inbox-action-btn"
+          phx-click={if @branch?, do: "triage_branch", else: "archive_session"}
+          phx-value-sid={@session.session_id}
+          phx-value-cid={if @branch?, do: @branch.id}
+          phx-value-archived={if @branch?, do: "true"}
+          phx-value-stop={if not @branch?, do: to_string(@processing?)}
+          data-dismiss-menu
+          title={if @branch?, do: "Archive branch", else: "Archive and unload session"}
+          aria-label={"Archive #{@label}"}
+        >Archive</button>
+        <button
+          :if={@archived? and (not @branch? or @editable?)}
+          type="button"
+          role="menuitem"
+          class="inbox-action-btn"
+          phx-click={if @branch?, do: "triage_branch", else: "unarchive_session"}
+          phx-value-sid={@session.session_id}
+          phx-value-cid={if @branch?, do: @branch.id}
+          phx-value-archived={if @branch?, do: "false"}
+          data-dismiss-menu
+          title={"Restore #{@label}"}
+          aria-label={"Unarchive #{@label}"}
+        >Unarchive</button>
+      </div>
+    </div>
+    """
+  end
 
-        <div
-          id={@actions_menu_id}
-          class="app-menu row-actions-popover"
-          popover
-          role="menu"
-          aria-label={"Actions for #{@session.session_id}"}
-        >
-          <.link
-            :if={not @missing_cwd? and @session.status != "quarantined"}
-            navigate={InboxFilter.review_path(@session.session_id, @inbox_filter, @from_inbox)}
-            class="inbox-action-btn"
-            role="menuitem"
-            aria-label={"Review files for #{@session.session_id}"}
-          >
-            Files
-          </.link>
-          <button
-            :if={
-              not @subsession? and (not @processing? or @needs_attention?) and not @session.archived
-            }
-            type="button"
-            role="menuitem"
-            class={[
-              "inbox-action-btn",
-              if(@needs_attention?, do: "is-attention-on")
-            ]}
-            phx-click="toggle_attention"
-            phx-value-sid={@session.session_id}
-            phx-value-needs-attention={to_string(!@marked?)}
-            data-dismiss-menu
-            title={
-              if @marked?,
-                do: "Mark as not needing attention",
-                else: "Mark as needing attention"
-            }
-            aria-label={
-              if @marked?,
-                do: "Mark #{@session.session_id} as not needing attention",
-                else: "Mark #{@session.session_id} as needing attention"
-            }
-          >
-            {if @marked?, do: "✓ Done", else: "● Attention"}
-          </button>
+  attr :session, :map, required: true
+  attr :branch, :map, default: nil
+  attr :menu_id, :string, required: true
 
-          <button
-            :if={@processing?}
-            type="button"
-            role="menuitem"
-            class="inbox-action-btn is-danger"
-            phx-click="stop_session"
-            phx-value-sid={@session.session_id}
-            data-dismiss-menu
-            title="Stop active work in this session"
-            aria-label={"Stop #{@session.session_id}"}
-          >
-            Stop
-          </button>
+  def name_action(assigns) do
+    branch? = not is_nil(assigns.branch)
 
-          <button
-            :if={not @session.archived}
-            type="button"
-            role="menuitem"
-            class="inbox-action-btn"
-            phx-click="archive_session"
-            phx-value-sid={@session.session_id}
-            phx-value-stop={to_string(@processing?)}
-            data-dismiss-menu
-            title="Archive and unload session"
-            aria-label={"Archive #{@session.session_id}"}
-          >
-            Archive
-          </button>
+    assigns =
+      assign(assigns,
+        branch?: branch?,
+        label:
+          if(branch?,
+            do: "branch ##{assigns.branch.id}",
+            else: "session #{assigns.session.session_id}"
+          ),
+        title: if(branch?, do: assigns.branch.title, else: assigns.session.title)
+      )
 
-          <button
-            :if={@session.archived}
-            type="button"
-            role="menuitem"
-            class="inbox-action-btn"
-            phx-click="unarchive_session"
-            phx-value-sid={@session.session_id}
-            data-dismiss-menu
-            title="Restore session to Inbox"
-            aria-label={"Unarchive #{@session.session_id}"}
-          >
-            Unarchive
-          </button>
-        </div>
+    ~H"""
+    <div class="name-action">
+      <button
+        type="button"
+        class="bar-button inbox-row-menu-button"
+        popovertarget={@menu_id}
+        aria-label={"Rename #{@label}"}
+        title={"Rename #{@label}"}
+      ><.icon name={:pencil} /></button>
+      <div
+        id={@menu_id}
+        class="app-menu row-actions-popover name-popover"
+        popover
+        aria-label={"Rename #{@label}"}
+      >
+        <form phx-submit={if @branch?, do: "triage_branch", else: "rename_session"} class="name-form">
+          <input type="hidden" name="sid" value={@session.session_id} />
+          <input :if={@branch?} type="hidden" name="cid" value={@branch && @branch.id} />
+          <label for={@menu_id <> "-title"}>{if @branch?, do: "Branch name", else: "Session name"}</label>
+          <input
+            id={@menu_id <> "-title"}
+            name="title"
+            value={@title || ""}
+            placeholder={"Name #{if @branch?, do: "branch", else: "session"}"}
+            maxlength={if @branch?, do: "120", else: "200"}
+          />
+          <button type="submit" data-dismiss-menu>Save name</button>
+        </form>
       </div>
     </div>
     """
@@ -645,6 +752,7 @@ defmodule HWeb.InboxComponents do
   attr :branch, :map, required: true
   attr :from_inbox, :boolean, required: true
   attr :inbox_filter, InboxFilter, required: true
+  attr :menu_id_prefix, :string, required: true
 
   defp branch_row(assigns) do
     %{session: session, branch: branch, from_inbox: from_inbox, inbox_filter: filter} = assigns
@@ -667,7 +775,7 @@ defmodule HWeb.InboxComponents do
       )
 
     ~H"""
-    <div class={["inbox-row is-branch", @status_classes]}>
+    <div class={["inbox-row-wrap is-branch", @status_classes]}>
       <.link
         navigate={@href}
         data-inbox-row="true"
@@ -678,7 +786,7 @@ defmodule HWeb.InboxComponents do
         data-needs-attention={to_string(@branch.needs_attention)}
         data-attention-target={to_string(@branch.needs_attention and is_nil(@session.parent))}
         data-archived={to_string(@archived?)}
-        class={["inbox-row-main", @status_classes]}
+        class={["inbox-row inbox-row-main", @status_classes]}
       >
         <.status_indicator
           attention={@branch.attention}
@@ -705,37 +813,21 @@ defmodule HWeb.InboxComponents do
           class="inbox-ready-tag mono"
         >ready</span>
         <span :if={@archived?} class="inbox-archived-tag mono">archived</span>
-        <form phx-submit="triage_branch" class="branch-controls">
-          <input type="hidden" name="sid" value={@session.session_id} />
-          <input type="hidden" name="cid" value={@branch.id} />
-          <input
-            aria-label={"Branch ##{@branch.id} name"}
-            name="title"
-            value={@branch.title || ""}
-            placeholder="Name branch"
-            maxlength="120"
-          />
-          <button type="submit">Save name</button>
-        </form>
-        <button
-          type="button"
-          phx-click="triage_branch"
-          phx-value-sid={@session.session_id}
-          phx-value-cid={@branch.id}
-          phx-value-needs_attention={to_string(!@branch.needs_attention)}
-        >
-          {if @branch.needs_attention, do: "Mark read", else: "Needs attention"}
-        </button>
-        <button
-          type="button"
-          phx-click="triage_branch"
-          phx-value-sid={@session.session_id}
-          phx-value-cid={@branch.id}
-          phx-value-archived={to_string(!@branch.archived)}
-        >
-          {if @branch.archived, do: "Restore", else: "Archive"}
-        </button>
       </div>
+      <.name_action
+        :if={not @session.archived and @session.status == "ok"}
+        session={@session}
+        branch={@branch}
+        menu_id={"#{@menu_id_prefix}rename-branch-#{@session.session_id}-#{@branch.id}"}
+      />
+      <.row_actions
+        :if={not @session.archived and @session.status == "ok"}
+        session={@session}
+        branch={@branch}
+        menu_id={"#{@menu_id_prefix}branch-#{@session.session_id}-#{@branch.id}"}
+        inbox_filter={@inbox_filter}
+        from_inbox={@from_inbox}
+      />
     </div>
     """
   end

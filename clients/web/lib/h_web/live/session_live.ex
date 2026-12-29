@@ -376,6 +376,31 @@ defmodule HWeb.SessionLive do
      })}
   end
 
+  def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
+    case socket.assigns.catalog.by_id[sid] do
+      %{status: "ok", archived: false, root_conversation_id: cid} ->
+        case HWeb.SessionRename.rename(sid, cid, title) do
+          {:ok, %{session: session}} ->
+            {:noreply,
+             socket
+             |> State.apply_session_to_catalog(session)
+             |> assign(
+               session: CatalogState.normalize_session(session),
+               page_title: HWeb.PageTitle.session(session, socket.assigns.session_id),
+               error_banner: nil
+             )}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("rename_session", _params, socket), do: {:noreply, socket}
+
   def handle_event("triage_branch", %{"cid" => cid} = params, socket) do
     case Backend.triage_branch(socket.assigns.session_id, cid, BranchTriage.params(params)) do
       {:ok, %{session: updated}} ->

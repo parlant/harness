@@ -337,6 +337,24 @@ defmodule HWeb.WorkspaceLive do
 
   def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
 
+  def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
+    case socket.assigns.catalog.by_id[sid] do
+      %{status: "ok", archived: false, root_conversation_id: cid} ->
+        case HWeb.SessionRename.rename(sid, cid, title) do
+          {:ok, %{session: session}} ->
+            {:noreply, apply_session_upsert(socket, session)}
+
+          {:error, reason} ->
+            {:noreply, put_flash(socket, :error, format_error(reason))}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("rename_session", _params, socket), do: {:noreply, socket}
+
   def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
     case Backend.triage_branch(sid, cid, HWeb.BranchTriage.params(params)) do
       {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
