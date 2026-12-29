@@ -113,7 +113,6 @@ defmodule H.Session.CodeMode.Live do
       {:error, "interrupted", "Code invocation is no longer available. Submit new code."}
   end
 
-
   defp call(fence, context, function, args) do
     request = %{fence: fence, function: function, args: args, phase: :prepare}
 
