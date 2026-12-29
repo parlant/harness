@@ -8,7 +8,7 @@ defmodule H.CodeMode.Admission do
   """
   use GenServer
 
-  @cleanup_ms 15_000
+  @cleanup_ms 125_000
 
   @doc "Starts the bounded Code Mode runner-admission server."
   @spec start_link(keyword()) :: GenServer.on_start()

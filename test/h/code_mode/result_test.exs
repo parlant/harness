@@ -3,6 +3,23 @@ defmodule H.CodeMode.ResultTest do
 
   alias H.CodeMode.Result
 
+  test "live results have public content but no durable call identity" do
+    result =
+      Result.from_output("fs.read", %{
+        content: [text("1: hello")],
+        details: %{path: "notes", secret: self()},
+        is_error: false,
+        diagnostic: nil
+      })
+
+    assert result["value"]["content"] == "1: hello"
+    assert result["function"] == "fs.read"
+    refute Map.has_key?(result, "task_id")
+    refute Map.has_key?(result, "entry_id")
+    refute Map.has_key?(result, "label")
+    refute JSON.encode!(result) =~ "secret"
+  end
+
   test "history keeps structured matches, stringifies IDs and ignores private details" do
     entry =
       entry(%{
@@ -206,7 +223,7 @@ defmodule H.CodeMode.ResultTest do
            }
 
     assert [%{"type" => "text", "text" => notice}] = result["content"]
-    assert notice =~ "Image omitted"
+    assert notice =~ "Image bytes are not available"
     assert byte_size(JSON.encode!(result)) < 1024
     refute JSON.encode!(result) =~ "IMAGE_SECRET_BYTES"
     refute JSON.encode!(result) =~ "NEVER_COPY"

@@ -1,14 +1,16 @@
 defmodule H.CodeMode.Runtime do
   @moduledoc """
-  One-shot external runner boundary. No shell, fallback interpreter or automatic
+  Live external runner boundary. Inner calls are ephemeral and owned by this
+  invocation; only the outer tool is persisted. No shell, fallback interpreter or automatic
   source replay. The runner must exit on stdin EOF and enforce its own deadline;
   closing a Port alone is not a guarantee of native process termination.
   """
 
   @max_frame 1_048_576
-  @timeout 12_000
+  @timeout 120_000
+  @max_calls 256
 
-  @doc "Executes a single bounded JSON request in the external WASM runner."
+  @doc "Executes bounded JavaScript, servicing live calls through the runtime-only `:call` callback."
   @spec run(map(), keyword()) :: {:ok, term()} | {:error, String.t(), String.t()}
   def run(request, opts \\ [])
 
@@ -22,7 +24,7 @@ defmodule H.CodeMode.Runtime do
       case H.CodeMode.Admission.acquire(admission) do
         {:ok, token} ->
           executable
-          |> invoke(encoded, opts)
+          |> invoke(encoded, Keyword.put(opts, :capabilities, request["capabilities"] || []))
           |> case do
             {:exited, outcome} ->
               H.CodeMode.Admission.release(admission, token)
@@ -77,7 +79,13 @@ defmodule H.CodeMode.Runtime do
     try do
       true = Port.command(port, encoded <> "\n")
       deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout)
-      receive_result(port, deadline, nil)
+
+      receive_result(port, deadline, %{
+        result: nil,
+        calls: 0,
+        request: request_scope(opts),
+        opts: opts
+      })
     after
       if Port.info(port), do: Port.close(port)
     end
@@ -90,29 +98,127 @@ defmodule H.CodeMode.Runtime do
     Enum.map(System.get_env(), fn {key, _} -> {String.to_charlist(key), false} end)
   end
 
-  defp receive_result(port, deadline, result) do
+  defp request_scope(opts), do: Keyword.get(opts, :capabilities, [])
+
+  defp receive_result(port, deadline, state) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
-      {^port, {:data, {:eol, line}}} when is_nil(result) ->
-        receive_result(port, deadline, decode(line))
+      {^port, {:data, {:eol, line}}} when is_nil(state.result) ->
+        if remaining == 0 do
+          timeout()
+        else
+          handle_frame(port, deadline, state, line)
+        end
 
       {^port, {:data, _}} ->
         {:error, "output_limit",
-         "Code Mode runner returned oversized or multiple response frames."}
+         "Code Mode runner returned oversized or unexpected response frames."}
 
-      {^port, {:exit_status, 0}} when not is_nil(result) ->
-        {:exited, result}
+      {^port, {:exit_status, 0}} when not is_nil(state.result) ->
+        {:exited, state.result}
 
       {^port, {:exit_status, _}} ->
         {:exited,
          {:error, "runtime_failed",
-          "Code Mode runner exited without a successful protocol completion."}}
+          "Code Mode runner exited without a successful protocol completion. Prior effects may remain."}}
     after
-      remaining ->
-        {:error, "runtime_timeout", "Code Mode runner exceeded its execution deadline."}
+      remaining -> timeout()
     end
   end
+
+  defp handle_frame(port, deadline, state, line) do
+    case JSON.decode(line) do
+      {:ok, %{"call" => id, "function" => function, "arguments" => args} = frame}
+      when map_size(frame) == 3 and is_integer(id) and is_binary(function) and
+             byte_size(function) <= 128 and is_map(args) ->
+        handle_call(port, deadline, state, id, function, args)
+
+      {:ok, frame} when is_map(frame) and is_map_key(frame, "call") ->
+        {:error, "invalid_response", "Code Mode runner returned an invalid call frame."}
+
+      _ ->
+        receive_result(port, deadline, %{state | result: decode(line)})
+    end
+  end
+
+  defp handle_call(port, deadline, state, id, function, args) do
+    cond do
+      id != state.calls + 1 or id > @max_calls ->
+        {:error, "call_limit", "Code Mode call sequence or invocation limit exceeded."}
+
+      function != "$discover" and function not in state.request ->
+        reply_call(
+          port,
+          deadline,
+          state,
+          id,
+          {:error, "unknown_function", "Function is not available."}
+        )
+
+      true ->
+        result = dispatch(Keyword.get(state.opts, :call), function, args)
+        reply_call(port, deadline, state, id, result)
+    end
+  end
+
+  defp dispatch(callback, function, args) when is_function(callback, 2) do
+    callback.(function, args)
+  rescue
+    _ -> {:error, "tool_failed", "Tool execution failed. Prior effects may remain."}
+  catch
+    :exit, _ ->
+      {:error, "tool_interrupted", "Tool execution interrupted. Prior effects may remain."}
+
+    :throw, _ ->
+      {:error, "tool_failed", "Tool execution failed. Prior effects may remain."}
+  end
+
+  defp dispatch(_, _, _),
+    do: {:error, "bridge_unavailable", "Live tool calls require a session execution context."}
+
+  defp reply_call(port, deadline, state, id, outcome) do
+    frame = call_response(id, outcome)
+    encoded = JSON.encode!(frame)
+
+    encoded =
+      if byte_size(encoded) + 1 <= @max_frame do
+        encoded
+      else
+        JSON.encode!(
+          call_response(
+            id,
+            {:error, "output_limit", "Tool result exceeds the bridge byte limit."}
+          )
+        )
+      end
+
+    if System.monotonic_time(:millisecond) >= deadline do
+      timeout()
+    else
+      true = Port.command(port, encoded <> "\n")
+      receive_result(port, deadline, %{state | calls: id})
+    end
+  end
+
+  defp call_response(id, {:ok, value}), do: %{"call" => id, "ok" => true, "value" => value}
+
+  defp call_response(id, {:error, code, message})
+       when is_binary(code) and byte_size(code) <= 80 and is_binary(message) and
+              byte_size(message) <= 8192,
+       do: %{"call" => id, "ok" => false, "error" => %{"code" => code, "message" => message}}
+
+  defp call_response(id, _),
+    do:
+      call_response(
+        id,
+        {:error, "invalid_tool_result", "Tool returned an invalid bridge result."}
+      )
+
+  defp timeout,
+    do:
+      {:error, "runtime_timeout",
+       "Code Mode exceeded its execution deadline. Prior effects may remain."}
 
   defp decode(line) do
     case JSON.decode(line) do

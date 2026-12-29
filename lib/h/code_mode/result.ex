@@ -1,36 +1,25 @@
 defmodule H.CodeMode.Result do
   @moduledoc """
-  Pure, bounded reducer projection of a committed child result entry.
+  Bounded public result projection for live JavaScript tool calls.
 
-  The source entry remains authoritative: `task_id` and `entry_id` are strings,
-  including IDs beyond JavaScript integer precision. Only public text blocks
-  and explicit, typed per-function detail fields enter the reducer. Unknown
-  detail keys, reasoning blocks, runtime terms and image bytes are not copied.
-  This is field projection, not secret detection within public tool text.
+  Only public text blocks and explicitly typed per-function fields enter the
+  sandbox. Private details, reasoning blocks, runtime terms and image bytes are
+  not copied. This is field projection, not secret detection in public tool text.
+  Reads retain formatted text, including line numbers and truncation notices.
+  Extension results expose public content with a null structured value.
 
-  Read `value.content` is the existing **formatted** text (line numbers and
-  truncation notices included), not reconstructed raw file contents. Bash
-  `value.content` and subagent `value.answer` likewise retain public tool text.
-  Image reads expose only metadata and the source entry pointer; the original
-  image stays in the committed entry. Signal detail payloads are not projected
-  as structured values; their existing public tool text is retained.
-
-  Each compact JSON result is at most 32768 bytes. Oversized projections retain
-  identity/error metadata, replace content with an explicit truncation notice,
-  and set `value` to null. Content is capped at 256 blocks and history at the
-  tool's 100-match limit. Malformed scalar fields become null; malformed or
-  oversized lists trigger the same bounded fallback. Task metadata is expected
-  to obey the plan contract (160-byte label); malformed metadata is omitted as
-  null rather than serialized. Valid diagnostic codes up to 1024 bytes survive
-  truncation. No source entry or task is mutated.
+  Results are limited to 32768 bytes. Oversized results retain error metadata,
+  replace content with an explicit notice and set `value` to null. The historical
+  `from_entry/2` projection supports reading existing transcripts, not execution
+  or recovery of old plans. Live calls have no task or entry identifiers.
   """
 
   alias H.Schema
 
   @max_bytes 32_768
   @safe_integer 9_007_199_254_740_991
-  @notice "Result truncated for reduction; inspect the committed source entry."
-  @image_notice "Image omitted from reduction; inspect the committed source entry."
+  @notice "Tool result truncated for JavaScript; narrow the request."
+  @image_notice "Image bytes are not available in JavaScript."
 
   @read_fields [
     path: :text,
@@ -51,7 +40,14 @@ defmodule H.CodeMode.Result do
   ]
   @agent_fields [status: :text, child_session_id: :id, session_id: :id, request_id: :id]
 
-  @doc "Projects a child task and its committed entry to a string-keyed reducer result."
+  @doc "Projects public tool output into a bounded live result, without durable inner-call identity."
+  @spec from_output(String.t(), map()) :: map()
+  def from_output(function, output) do
+    from_entry(%{checkpoint: %{"function" => function}}, %{data: output})
+    |> Map.drop(["task_id", "entry_id", "label"])
+  end
+
+  @doc "Projects a historical child task and its committed entry to a string-keyed result."
   @spec from_entry(map(), H.Entry.t() | map()) :: map()
   def from_entry(child_task, entry) when is_map(child_task) and is_map(entry) do
     checkpoint = plain_map(Schema.get_field(child_task, :checkpoint))

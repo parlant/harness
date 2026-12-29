@@ -1,16 +1,17 @@
 defmodule H.Tools.Code do
   @moduledoc """
-  Bounded JavaScript preparation and reduction in the optional WASM runner.
+  Isolated JavaScript with live asynchronous calls to authorized host tools.
 
-  A returned plan is admitted by the coordinator, never executed by this worker.
-  Interrupted source is not replayed. Host capabilities retain their existing
-  execution-environment authority; WASM does not confine delegated host reads.
+  Only this outer invocation is durable. An uncaught error fails the invocation
+  without rolling back earlier effects. Interrupted scripts are never replayed.
+  The sandbox has no ambient filesystem, network or Node APIs; host tools retain
+  their ordinary authority, working-directory and approval boundaries.
   """
   @behaviour H.Tool
 
   @doc "Default coordinator timeout for a single Code Mode runner invocation."
   @spec default_timeout_ms() :: pos_integer()
-  def default_timeout_ms, do: 15_000
+  def default_timeout_ms, do: 125_000
 
   @doc "Formats a successful JSON value into a `H.Tool.tool_output()` map."
   @spec output(term()) :: H.Tool.tool_output()
@@ -39,7 +40,7 @@ defmodule H.Tools.Code do
 
   @impl true
   def description do
-    "Run bounded JavaScript in WASM. Pure computation returns JSON. To compose tools, return h.plan(input.items.map(item => h.call(function_id, arguments, label)), {on_error: 'stop', reduce: 'return results;'}). h.call and namespace helpers create operation descriptors, NOT live tool calls; awaiting them does not execute effects. Plans execute sequentially through normal approvals/leases; reducer receives committed results. Discover contracts first. No filesystem/network/Node APIs inside JS. Interrupted source is not restarted."
+    "Run isolated JavaScript with live async tools. Use await tools.fs.read(args), await tools.call(function_id, args), and await api(discovery_request). Calls return documented result envelopes; tool failures throw catchable errors. Use results to branch, loop and call more tools in the same script. Return a JSON value. No filesystem/network/Node APIs. Await every call; execution is bounded and host calls are serialized. Earlier effects remain after failure; interrupted source is never restarted. Discover contracts first."
   end
 
   @impl true
@@ -64,10 +65,9 @@ defmodule H.Tools.Code do
   @impl true
   def execute(args, context) do
     request = %{
-      "version" => 1,
+      "version" => 2,
       "source" => args["source"],
       "input" => args["input"],
-      "results" => Map.get(context, :code_mode_results, []),
       "capabilities" =>
         H.CodeMode.Catalogue.function_ids(%{
           capabilities: Map.get(context, :code_mode_capabilities, []),
@@ -75,7 +75,12 @@ defmodule H.Tools.Code do
         })
     }
 
-    case H.CodeMode.Runtime.run(request, Map.get(context, :code_mode_runtime, [])) do
+    opts =
+      context
+      |> Map.get(:code_mode_runtime, [])
+      |> Keyword.put(:call, Map.get(context, :code_mode_call))
+
+    case H.CodeMode.Runtime.run(request, opts) do
       {:ok, value} -> {:ok, output(value)}
       {:error, code, message} -> {:error, error(code, message)}
     end

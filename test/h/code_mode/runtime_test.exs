@@ -11,10 +11,9 @@ defmodule H.CodeMode.RuntimeTest do
   defp request(source, extra \\ %{}) do
     Map.merge(
       %{
-        "version" => 1,
+        "version" => 2,
         "source" => source,
         "input" => nil,
-        "results" => [],
         "capabilities" => []
       },
       extra
@@ -59,9 +58,81 @@ defmodule H.CodeMode.RuntimeTest do
     assert_receive {:acquired, {:ok, token}}
     assert_receive {:DOWN, ^monitor, :process, ^pid, _}
     assert {:error, :busy} = Admission.acquire(admission)
-    # Exercise the watchdog-expiry transition without waiting fifteen seconds.
+    # Exercise watchdog expiry without waiting for its cleanup grace window.
     send(admission, {:expired, token})
     assert {:ok, _} = Admission.acquire(admission)
+  end
+
+  test "bridge rejects unauthorized calls without invoking the host", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.write","arguments":{"path":"x"}}'
+      read reply
+      echo '{"ok":true,"value":"done"}'
+      """)
+
+    assert {:ok, "done"} =
+             Runtime.run(request("unused"),
+               executable: runner,
+               admission: admission,
+               call: fn _, _ -> flunk("unauthorized dispatch") end
+             )
+  end
+
+  test "duplicate call IDs fail closed after at most one effect", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      read reply
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      read reply
+      """)
+
+    owner = self()
+
+    assert {:error, "call_limit", _} =
+             Runtime.run(request("unused", %{"capabilities" => ["fs.read"]}),
+               executable: runner,
+               admission: admission,
+               call: fn _, _ ->
+                 send(owner, :effect)
+                 {:ok, nil}
+               end
+             )
+
+    assert_received :effect
+    refute_received :effect
+  end
+
+  test "host exceptions are sanitized into catchable bridge errors", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      read reply
+      case "$reply" in
+        *NEVER_EXPOSE*) echo '{"ok":true,"value":"leaked"}' ;;
+        *tool_failed*) echo '{"ok":true,"value":"sanitized"}' ;;
+        *) echo '{"ok":true,"value":"wrong"}' ;;
+      esac
+      """)
+
+    assert {:ok, "sanitized"} =
+             Runtime.run(request("unused", %{"capabilities" => ["fs.read"]}),
+               executable: runner,
+               admission: admission,
+               call: fn _, _ -> raise "NEVER_EXPOSE" end
+             )
+  end
+
+  defp runner(body) do
+    path = Path.join(System.tmp_dir!(), "h-live-runner-#{System.unique_integer([:positive])}")
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o700)
+    on_exit(fn -> File.rm(path) end)
+    path
   end
 
   if System.get_env("H_CODE_MODE_RUNNER") do
@@ -113,7 +184,7 @@ defmodule H.CodeMode.RuntimeTest do
     end
 
     @tag timeout: 30_000
-    test "real WASM Port supports pure transforms, descriptors and bounded failures", %{
+    test "real WASM Port supports pure transforms, live calls and bounded failures", %{
       admission: admission
     } do
       opts = [admission: admission]
@@ -121,16 +192,26 @@ defmodule H.CodeMode.RuntimeTest do
       assert {:ok, [4, 6]} =
                Runtime.run(request("return input.map(x => x * 2);", %{"input" => [2, 3]}), opts)
 
-      assert {:ok, %{"type" => "h.code.plan", "operations" => [%{"function" => "fs.read"}]}} =
+      assert {:ok, "next.txt"} =
                Runtime.run(
-                 request("return h.plan([h.fs.read({path: 'README.md'})]);", %{
+                 request("const r = await tools.fs.read({path: 'manifest'}); return r.next;", %{
                    "capabilities" => ["fs.read"]
                  }),
-                 opts
+                 Keyword.put(opts, :call, fn "fs.read", %{"path" => "manifest"} ->
+                   {:ok, %{"next" => "next.txt"}}
+                 end)
                )
 
-      assert {:ok, 2} =
-               Runtime.run(request("return results.length;", %{"results" => [%{}, %{}]}), opts)
+      assert {:ok, "missing"} =
+               Runtime.run(
+                 request(
+                   "try { await tools.fs.read({path: 'missing'}); } catch (e) { return e.code; }",
+                   %{
+                     "capabilities" => ["fs.read"]
+                   }
+                 ),
+                 Keyword.put(opts, :call, fn _, _ -> {:error, "missing", "File missing"} end)
+               )
 
       assert {:error, "javascript_error", _} = Runtime.run(request("return process.env;"), opts)
 
