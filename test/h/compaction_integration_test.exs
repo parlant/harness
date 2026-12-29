@@ -207,34 +207,25 @@ defmodule H.CompactionIntegrationTest do
     end
   end
 
-  test "automatic compaction preserves Code Mode delegated budget reservations" do
-    plan = %{
-      "type" => "h.code.plan",
-      "version" => 1,
-      "on_error" => "stop",
-      "operations" => [
-        %{"function" => "agents.wait", "arguments" => %{"prompt" => "audit"}},
-        %{"function" => "fs.read", "arguments" => %{"path" => "large.txt"}}
-      ]
-    }
+  test "automatic compaction keeps the live Code Mode outer budget without inner reservations" do
+    calls = [%{"function" => "fs.read", "arguments" => %{"path" => "large.txt"}}]
 
     script = [
       {:reply, [],
        %{
          tool_calls: [
-           %{id: "outer", name: "code", arguments: %{"source" => "plan", "input" => plan}}
+           %{id: "outer", name: "code", arguments: %{"source" => "live", "input" => calls}}
          ],
          content: [],
          finish_reason: "tool_calls"
        }},
-      {:reply, [], %{content: [%{type: "text", text: "Audit complete"}]}},
       {:reply, [], %{content: [%{type: "text", text: "Keep investigating"}]}},
       {:reply, [], %{content: [%{type: "text", text: "Finished"}]}}
     ]
 
     %{opts: opts, cwd: cwd, registry: registry} =
       start_daemon_env(script,
-        tools: [H.Test.CodeModeTool, H.Tools.Read, H.Tools.Subagent]
+        tools: [H.Test.CodeModeTool, H.Tools.Read]
       )
 
     opts =
@@ -255,7 +246,7 @@ defmodule H.CompactionIntegrationTest do
     {:ok, _} =
       Daemon.execute_command(
         sid,
-        cmd("run", "submit", "1", %{"type" => "input", "content" => "Audit then read"}),
+        cmd("run", "submit", "1", %{"type" => "input", "content" => "Read"}),
         opts
       )
 
@@ -274,17 +265,10 @@ defmodule H.CompactionIntegrationTest do
     assert H.Session.CodeMode.budget_id(generation) == H.Session.CodeMode.budget_id(compaction)
 
     assert H.Session.CodeMode.reserved_cost(state, H.Session.CodeMode.budget_id(generation)) ==
-             0.5
+             0.0
 
-    limited = put_in(state.docs[1]["agent"]["budget"]["max_cost_usd"], 0.5)
-
-    assert {:exceeded, %{"limit" => "max_cost_usd"}} =
-             H.Session.Server.Generation.check_run_budget(
-               generation,
-               1,
-               limited,
-               System.system_time(:millisecond)
-             )
+    assert Enum.count(state.tasks, fn {_, task} -> task.kind == "tool_call" end) == 1
+    refute Enum.any?(state.tasks, fn {_, task} -> task.checkpoint["code_parent_id"] end)
 
     H.Session.Supervisor.stop_session(registry, opts[:runtime_sup], sid)
     {:ok, _} = Daemon.get_session_detail(sid, opts)
@@ -293,7 +277,7 @@ defmodule H.CompactionIntegrationTest do
     assert H.Session.CodeMode.reserved_cost(
              :sys.get_state(reopened),
              H.Session.CodeMode.budget_id(generation)
-           ) == 0.5
+           ) == 0.0
   end
 
   test "a long tool result triggers one checkpoint and the original submission completes without replay" do

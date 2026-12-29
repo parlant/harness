@@ -188,6 +188,30 @@ An effect may have happened even if no result reached JavaScript. Inspect the
 external state before explicitly retrying unsafe work. A caught failure does
 not roll back earlier effects.
 
+### Cancellation and deadlines
+
+The Port owner remains responsive while an ephemeral linked host worker runs
+one call. The coordinator authorizes that worker against the outer invocation's
+incarnation, task and attempt; a forged, replaced, expired or cancelled worker
+cannot start another effect. The outer worker may register only one live delegate.
+No delegate PID or call counter is persisted.
+
+A runtime deadline or runner exit terminates the active callback. Outer worker
+death propagates to its callback; mutation leases monitor the callback owner.
+Existing execution-environment cleanup handles owned external commands. Cleanup
+cannot undo completed writes or guarantee cancellation of an already-entered,
+uncancellable OS operation. The native deadline is 120 seconds, the hard watchdog
+121 seconds, and the coordinator's outer deadline 125 seconds. Host dispatch is
+currently serialized, even when JavaScript creates multiple promises.
+
+Approval-required inner calls return `approval_required` before an effect and
+must use the direct tool's approval UI. Contended mutations return
+`workspace_busy` without persisting an inner waiter. Current authorization,
+approval policy and execution contract are checked again after cwd/lease binding.
+During daemon drain, no further inner effect is admitted. See the
+[proposed wait/subagent extension](code-mode-waits.md) for the next slice; those
+APIs are not yet available through JavaScript.
+
 ## Validation and release limitations
 
 Surface tests cover authorized inventory, exact signatures, schema-valid live

@@ -136,6 +136,32 @@ defmodule H.CodeMode.ExecutionTest do
   end
 
   if System.get_env("H_CODE_MODE_RUNNER") do
+    test "uncaught native tool errors fail the outer invocation without undoing prior writes" do
+      admission = start_supervised!({H.CodeMode.Admission, name: nil})
+
+      s =
+        stack(%{}, %{},
+          tools: [H.Tools.Code, H.Tools.Read, H.Tools.Write],
+          code_mode_runtime: [admission: admission],
+          code_source: """
+          await tools.fs.write({path: "kept", content: "partial effect"});
+          await tools.fs.read({path: "missing-file.txt"});
+          await tools.fs.write({path: "never", content: "bad"});
+          return null;
+          """
+        )
+
+      assert {:ok, _} = submit(s)
+      assert_receive {:final_request, request}, 20_000
+      [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+      assert result.is_error
+      assert hd(result.content).text =~ "Failed to read missing-file.txt: file not found"
+      assert File.read!(Path.join(s.root, "kept")) == "partial effect"
+      refute File.exists?(Path.join(s.root, "never"))
+      state = await_terminal(s.server)
+      assert Enum.count(state.tasks, fn {_, task} -> task.kind == "tool_call" end) == 1
+    end
+
     @tag timeout: 30_000
     test "real JavaScript awaits live results and branches before its next host call" do
       admission = start_supervised!({H.CodeMode.Admission, name: nil})

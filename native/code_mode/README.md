@@ -139,11 +139,11 @@ its callbacks. This runner cannot undo effects and never retries or replays.
 and `api`. Calls return genuine promises resolved/rejected by host replies:
 
 ```js
-const entries = await api({query: "read"});
+const entries = await api({op: "search", query: "read"});
 const file = await tools.fs.read({path: input.path});
-if (file.text.includes("TODO")) {
+if (file.value.content.includes("TODO")) {
   try {
-    return await tools.call("editor.review", {text: file.text});
+    return await tools.call("editor.review", {text: file.value.content});
   } catch (error) {
     return {code: error.code, message: error.message};
   }
