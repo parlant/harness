@@ -93,6 +93,24 @@ test:rust:
     - cargo test --locked --manifest-path clients/tui/Cargo.toml
     - cargo test --locked --manifest-path clients/import/Cargo.toml
 
+# Source-built guest and native runner are a separate optional-core boundary.
+test:code-mode:
+  stage: test
+  tags: [saas-linux-medium-amd64]
+  image: ${RUST_IMAGE}
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends ca-certificates curl python3 xz-utils perl
+  script:
+    - export CODE_MODE_BUILD_DIR="$(mktemp -d)"
+    - export CARGO_TARGET_DIR="$CODE_MODE_BUILD_DIR/target"
+    - scripts/build-code-mode-runtime.sh
+    - export HI_CODE_MODE_GUEST="$CODE_MODE_BUILD_DIR/quickjs-guest.wasm"
+    - export HI_CODE_MODE_BIN="$CARGO_TARGET_DIR/release/hi-code-mode"
+    - cargo test --release --locked --manifest-path native/code_mode/Cargo.toml
+    - python3 native/code_mode/tests/protocol.py
+    - python3 scripts/smoke-code-mode-runtime.py "$HI_CODE_MODE_BIN"
+
 test:websites:
   stage: test
   tags: [saas-linux-medium-amd64]
@@ -145,7 +163,7 @@ test:websites:
     - |
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        build-essential ca-certificates curl git gnupg patchelf pkg-config procps python3 xz-utils
+        build-essential ca-certificates curl git gnupg patchelf pkg-config procps python3 xz-utils perl
       curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | DEBIAN_FRONTEND=noninteractive bash -
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs
       curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}"
@@ -253,6 +271,8 @@ release:publish:
   tags: [saas-linux-medium-amd64]
   image: debian:bookworm-slim
   needs:
+    - job: test:code-mode
+      artifacts: false
     - job: bundle:linux-x86_64
       artifacts: true
     - job: bundle:linux-arm64

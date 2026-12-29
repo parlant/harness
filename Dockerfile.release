@@ -48,6 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       patchelf \
       pkg-config \
       procps \
+      perl \
       python3 \
       xz-utils \
     && curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \

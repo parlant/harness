@@ -353,12 +353,40 @@ defmodule H.CodeMode.ExecutionTest do
   test "final operation publishes removal of consumed steer input" do
     s = stack(plan([op("signals.wait", %{"topic" => "gate"})]))
     assert {:ok, _} = submit(s)
-    state = await_state(s.server, fn state -> Enum.any?(state.tasks, fn {_, t} -> t.checkpoint["name"] == "wait_signal" and t.status == "waiting" end) end)
-    child = Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "wait_signal", do: t end)
-    assert {:ok, _} = H.Session.Server.execute_command(s.server, command("steer", "submit", %{"type" => "input", "content" => "steered input", "when_busy" => "steer"}))
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if t.checkpoint["name"] == "wait_signal", do: t
+      end)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("steer", "submit", %{
+                 "type" => "input",
+                 "content" => "steered input",
+                 "when_busy" => "steer"
+               })
+             )
+
     state = :sys.get_state(s.server)
     assert state.docs[1]["inbox"] != []
-    {:batch, batch, next} = H.Session.Server.Tools.stage_done(child.id, :none, {:tool_result, 0, {:ok, H.Tools.Code.output(nil)}}, state)
+
+    {:batch, batch, next} =
+      H.Session.Server.Tools.stage_done(
+        child.id,
+        :none,
+        {:tool_result, 0, {:ok, H.Tools.Code.output(nil)}},
+        state
+      )
+
     assert next.docs[1]["inbox"] == []
     assert batch.conv_events[1].doc_ops["inbox"] == [["replace", []]]
     assert Enum.any?(batch.conv_events[1].entries, &(&1.kind == "user"))
