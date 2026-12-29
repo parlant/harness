@@ -59,6 +59,21 @@ defmodule H.CodeMode.SignalsTest do
     %{server: server, fence: fence, state: state}
   end
 
+  test "pending queues are bounded without losing duplicate receipts or consumed capacity", ctx do
+    assert {:ok, _} = deliver(ctx.server, "seed")
+
+    :sys.replace_state(ctx.server, fn state ->
+      signal = hd(state.signals["unconsumed"]["build"])
+      put_in(state.signals["unconsumed"]["build"], List.duplicate(signal, 1024))
+    end)
+
+    assert {:ok, _} = deliver(ctx.server, "seed")
+    assert {:error, {:conflict, "signal_queue_full"}} = deliver(ctx.server, "overflow")
+    assert {:ok, _} = Signals.call(ctx.fence, %{"topic" => "build"})
+    assert {:ok, _} = deliver(ctx.server, "after-consume")
+    assert length(:sys.get_state(ctx.server).signals["unconsumed"]["build"]) == 1024
+  end
+
   test "queued signal is committed before return with only outer task attribution", ctx do
     assert {:ok, %{status: "queued"}} = deliver(ctx.server, "queued")
     assert {:ok, output} = Signals.call(ctx.fence, %{"topic" => "build"})

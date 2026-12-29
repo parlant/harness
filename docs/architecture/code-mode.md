@@ -226,7 +226,10 @@ queued or future signal and records consumption against the outer invocation,
 without an inner task/result. Consumption commits before promise delivery.
 Timeout rejects with `signal_timeout`; cancellation removes the waiter.
 **Durable consumption does not guarantee observation by JavaScript**: a crash
-after commit does not requeue the signal. No live waiter resumes after restart.
+after commit does not requeue the signal. No live waiter resumes after restart. Queued signal dedup identities remain
+pinned until consumption; consumed dedup history retains 512 records. The pending
+queue admits at most 1024 signals per session (individual external payloads cap
+at 16 KiB); a full queue rejects new deliveries with `signal_queue_full`.
 
 Subagent lineage, cancellation ownership, and observation are separate:
 

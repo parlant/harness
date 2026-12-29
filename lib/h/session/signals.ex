@@ -12,8 +12,10 @@ defmodule H.Session.Signals do
   committed before replying, without an inner task or transcript entry.
 
   Queued records retain their dedup keys until consumption; only consumed
-  history is trimmed to 512 records. Total pending queue size is not bounded
-  here (external delivery validation bounds individual payloads).
+  history is trimmed to 512 records. At most 1024 pending signals are admitted
+  per session; external delivery validation also bounds each payload to 16 KiB.
+  Duplicate receipts remain readable at capacity; legacy oversized queues drain
+  normally but cannot grow until below the cap.
   """
 
   alias H.{Document, Storage, Submission, Task}
@@ -21,6 +23,7 @@ defmodule H.Session.Signals do
   alias H.Session.CodeMode.Signals, as: LiveSignals
 
   @max_history_records 512
+  @max_pending_signals 1024
 
   @doc "Normalizes a stored `{:session, \"signals\"}` document value."
   @spec from_doc(nil | map()) :: map()
@@ -102,85 +105,10 @@ defmodule H.Session.Signals do
         end
 
       :error ->
-        now = System.system_time(:millisecond)
-        {:ok, sig_id, store} = Storage.mint_id(state.store)
-        state = %{state | store: store}
-
-        waiting_task = find_oldest_waiting_task(state, topic)
-        {live_waiter, stale_effects, state} = LiveSignals.oldest(state, topic)
-        consumer = oldest_consumer(waiting_task, live_waiter, state)
-        waiting_task = if match?({:direct, _}, consumer), do: waiting_task
-        live_waiter = if match?({:live, _}, consumer), do: live_waiter
-        consumer_id = if consumer, do: elem(consumer, 1)
-
-        record = %{
-          "id" => to_string(sig_id),
-          "request_id" => req_id,
-          "fingerprint" => fp,
-          "topic" => topic,
-          "payload" => payload,
-          "delivered_at" => now,
-          "status" => if(consumer, do: "delivered", else: "queued"),
-          "consumed_by_task_id" => if(consumer, do: to_string(consumer_id), else: nil)
-        }
-
-        recorded_doc = put_record(signals_doc, req_id, record)
-
-        next_signals_doc =
-          if consumer do
-            recorded_doc
-          else
-            enqueue_unconsumed(recorded_doc, topic, record)
-          end
-
-        state = %{state | signals: next_signals_doc}
-
-        signals_write =
-          {:put_doc, {:session, "signals"}, Document.wrap("signals", next_signals_doc)}
-
-        if waiting_task do
-          cid = waiting_task.checkpoint["conversation_id"]
-
-          {entry, done_task, live, state} =
-            build_signal_completion(cid, waiting_task, record, state, now)
-
-          {:batch, tool_staged, state} =
-            Tools.stage_after_tool_settled(
-              %{
-                cid: cid,
-                task: done_task,
-                entry: entry,
-                live: live,
-                effects: stale_effects ++ [{:cancel_wake_timer, waiting_task.id}]
-              },
-              state,
-              now
-            )
-
-          staged = %{
-            tool_staged
-            | raw_item: {:deliver_signal, from, params},
-              writes: [signals_write | tool_staged.writes],
-              reply_from: from,
-              receipt: to_receipt(record, state.seq)
-          }
-
-          {:batch, staged, state}
+        if pending_count(signals_doc) >= @max_pending_signals do
+          {:immediate, from, {:error, {:conflict, "signal_queue_full"}}, [], state}
         else
-          {effects, state} =
-            if live_waiter,
-              do: LiveSignals.stage_consumed(live_waiter, record, state),
-              else: {[], state}
-
-          staged = %StagedBatch{
-            raw_item: {:deliver_signal, from, params},
-            writes: [signals_write],
-            effects: stale_effects ++ effects,
-            reply_from: from,
-            receipt: to_receipt(record, state.seq)
-          }
-
-          {:batch, staged, state}
+          stage_new_delivery(from, params, fp, signals_doc, state)
         end
     end
   end
@@ -317,6 +245,96 @@ defmodule H.Session.Signals do
   end
 
   # Internal helpers
+
+  defp pending_count(doc) do
+    Enum.reduce(doc["unconsumed"], 0, fn {_topic, signals}, count -> count + length(signals) end)
+  end
+
+  defp stage_new_delivery(from, params, fp, signals_doc, state) do
+    req_id = params.request_id
+    topic = params.topic
+    payload = Map.get(params, :payload)
+    now = System.system_time(:millisecond)
+    {:ok, sig_id, store} = Storage.mint_id(state.store)
+    state = %{state | store: store}
+
+    waiting_task = find_oldest_waiting_task(state, topic)
+    {live_waiter, stale_effects, state} = LiveSignals.oldest(state, topic)
+    consumer = oldest_consumer(waiting_task, live_waiter, state)
+    waiting_task = if match?({:direct, _}, consumer), do: waiting_task
+    live_waiter = if match?({:live, _}, consumer), do: live_waiter
+    consumer_id = if consumer, do: elem(consumer, 1)
+
+    record = %{
+      "id" => to_string(sig_id),
+      "request_id" => req_id,
+      "fingerprint" => fp,
+      "topic" => topic,
+      "payload" => payload,
+      "delivered_at" => now,
+      "status" => if(consumer, do: "delivered", else: "queued"),
+      "consumed_by_task_id" => if(consumer, do: to_string(consumer_id), else: nil)
+    }
+
+    recorded_doc = put_record(signals_doc, req_id, record)
+
+    next_signals_doc =
+      if consumer do
+        recorded_doc
+      else
+        enqueue_unconsumed(recorded_doc, topic, record)
+      end
+
+    state = %{state | signals: next_signals_doc}
+
+    signals_write =
+      {:put_doc, {:session, "signals"}, Document.wrap("signals", next_signals_doc)}
+
+    if waiting_task do
+      cid = waiting_task.checkpoint["conversation_id"]
+
+      {entry, done_task, live, state} =
+        build_signal_completion(cid, waiting_task, record, state, now)
+
+      {:batch, tool_staged, state} =
+        Tools.stage_after_tool_settled(
+          %{
+            cid: cid,
+            task: done_task,
+            entry: entry,
+            live: live,
+            effects: stale_effects ++ [{:cancel_wake_timer, waiting_task.id}]
+          },
+          state,
+          now
+        )
+
+      staged = %{
+        tool_staged
+        | raw_item: {:deliver_signal, from, params},
+          writes: [signals_write | tool_staged.writes],
+          reply_from: from,
+          receipt: to_receipt(record, state.seq)
+      }
+
+      {:batch, staged, state}
+    else
+      {effects, state} =
+        if live_waiter,
+          do: LiveSignals.stage_consumed(live_waiter, record, state),
+          else: {[], state}
+
+      staged = %StagedBatch{
+        raw_item: {:deliver_signal, from, params},
+        writes: [signals_write],
+        effects: stale_effects ++ effects,
+        reply_from: from,
+        receipt: to_receipt(record, state.seq)
+      }
+
+      {:batch, staged, state}
+    end
+  end
 
   defp park_waiting(
          %{cid: cid, task: tool_task, topic: topic, timeout_ms: timeout_ms},
