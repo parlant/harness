@@ -129,6 +129,7 @@ test:websites:
   script:
     - python3 scripts/test-install-sh.py
     - python3 scripts/test-generate-appcast.py
+    - python3 scripts/test-release-artifacts.py
     - diff -u scripts/install.sh websites/hiness.dev/install.sh
     - |
       for site in websites/hiness.dev websites/hiness.app; do
@@ -224,7 +225,7 @@ bundle:darwin-arm64:
   stage: build
   tags: [h-macos-arm64]
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v/ && $H_ENABLE_MACOS_RUNNER == "1"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'
     - when: manual
       allow_failure: true
   variables:
@@ -235,6 +236,13 @@ bundle:darwin-arm64:
     - |
       eval "$(/opt/homebrew/bin/brew shellenv)"
       export PATH="$HOME/.cargo/bin:/opt/homebrew/nodenv/shims:$PATH"
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        : "${APPLE_CODESIGN_IDENTITY:?Tagged H.app releases require Developer ID signing}"
+        test "$APPLE_CODESIGN_IDENTITY" != "-"
+        : "${APPLE_NOTARY_KEY:?Tagged H.app releases require notarization}"
+        : "${APPLE_NOTARY_KEY_ID:?Tagged H.app releases require notarization}"
+        : "${APPLE_NOTARY_ISSUER:?Tagged H.app releases require notarization}"
+      fi
       for cmd in elixir cargo node python3 swiftc; do
         command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required tool on macOS runner: $cmd" >&2; exit 1; }
       done
@@ -272,6 +280,14 @@ release:publish:
   tags: [saas-linux-medium-amd64]
   image: debian:bookworm-slim
   needs:
+    - job: test:elixir
+      artifacts: false
+    - job: test:hex
+      artifacts: false
+    - job: test:rust
+      artifacts: false
+    - job: test:websites
+      artifacts: false
     - job: test:code-mode
       artifacts: false
     - job: bundle:linux-x86_64
@@ -282,7 +298,6 @@ release:publish:
       artifacts: true
     - job: bundle:darwin-arm64
       artifacts: true
-      optional: true
   rules:
     - if: $CI_COMMIT_TAG =~ /^v/
   before_script:
@@ -293,20 +308,18 @@ release:publish:
     - export H_GIT_COMMIT="${CI_COMMIT_SHA}"
     - export H_GIT_TAG="${CI_COMMIT_TAG}"
     - |
-      if [ -n "${H_RELEASE_SIGNING_KEY:-}" ]; then
-        if [ -f "${H_RELEASE_SIGNING_KEY}" ]; then
-          export H_SIGNING_KEY="${H_RELEASE_SIGNING_KEY}"
-        else
-          export H_SIGNING_KEY_PEM="${H_RELEASE_SIGNING_KEY}"
-        fi
-        scripts/sign-release.sh dist/release
-        scripts/verify-release.sh dist/release
+      : "${H_RELEASE_SIGNING_KEY:?Tagged releases require the production signing key}"
+      unset H_ALLOW_UNSIGNED
+      if [ -f "${H_RELEASE_SIGNING_KEY}" ]; then
+        export H_SIGNING_KEY="${H_RELEASE_SIGNING_KEY}"
       else
-        export H_ALLOW_UNSIGNED=1
-        scripts/sign-release.sh dist/release
-        scripts/verify-release.sh dist/release
+        export H_SIGNING_KEY_PEM="${H_RELEASE_SIGNING_KEY}"
       fi
+      python3 scripts/ci/check-release-artifacts.py dist/release --version "${CI_COMMIT_TAG#v}" --commit "$CI_COMMIT_SHA"
+      scripts/sign-release.sh dist/release
+      scripts/verify-release.sh dist/release
       python3 scripts/generate-appcast.py dist/release
+      test -s dist/release/appcast.xml
     - scripts/ci/gitlab-release.sh dist/release
   artifacts:
     name: "harness-release-${CI_COMMIT_TAG}"
