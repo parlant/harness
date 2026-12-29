@@ -85,8 +85,23 @@ defmodule H.Session.Server.Tools do
         tool_ctx: tool_ctx
       }) do
     Process.flag(:sensitive, true)
-    if abort_ref, do: Process.flag(:trap_exit, true)
+    if tool_mod == H.Tools.Bash and abort_ref, do: Process.flag(:trap_exit, true)
     t0 = System.monotonic_time(:millisecond)
+
+    tool_ctx =
+      if tool_mod.name() == "code" do
+        fence = %{
+          server: server_pid,
+          incarnation: inc,
+          task_id: tool_task_id,
+          attempt_id: attempt_id
+        }
+
+        Map.put(tool_ctx, :code_mode_call, H.Session.CodeMode.Live.callback(fence, tool_ctx))
+      else
+        tool_ctx
+      end
+
     res = tool_mod.execute(validated_args, tool_ctx)
     dur = max(0, System.monotonic_time(:millisecond) - t0)
     send(server_pid, {:worker_done, inc, tool_task_id, attempt_id, {:tool_result, dur, res}})
@@ -106,24 +121,11 @@ defmodule H.Session.Server.Tools do
         {:skip, state}
 
       tool_task ->
-        if CodeMode.plan_output?(tool_task, tool_res) do
-          {:ok, out} = tool_res
-          CodeMode.stage_plan(tool_task, out.details["code_value"], state)
-        else
-          stage_tool_result(tool_task, duration_ms, tool_res, state)
-        end
+        stage_tool_result(tool_task, duration_ms, tool_res, state)
     end
   end
 
   @doc "Advances the owning generation's tool round after a tool task reaches terminal state."
-  def stage_after_tool_settled(
-        %{task: %{checkpoint: %{"code_parent_id" => _}}} = ctx,
-        state,
-        now
-      ) do
-    CodeMode.stage_child_settled(ctx, state, now)
-  end
-
   def stage_after_tool_settled(
         %{cid: cid, task: done_tool_task, entry: entry, live: live, effects: base_effects},
         state,
@@ -740,8 +742,6 @@ defmodule H.Session.Server.Tools do
     {:ok, attempt_id, store} = Storage.mint_id(state.store)
     state = %{state | store: store}
 
-    validated_args = CodeMode.worker_arguments(tool_task, validated_args)
-
     running_task =
       Task.start_running(tool_task, attempt_id, now, %{
         "phase" => "execute",
@@ -786,7 +786,7 @@ defmodule H.Session.Server.Tools do
             )
           end)
 
-        abort_ref = if name == "bash", do: make_ref()
+        abort_ref = if name in ["bash", "code"], do: make_ref()
 
         tool_ctx = %{
           abort_ref: abort_ref,

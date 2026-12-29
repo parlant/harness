@@ -63,6 +63,10 @@ defmodule H.Session.Subagents.Dispatch do
         child_req_id = memos["child_request_id"]
 
         cond do
+          CodeMode.legacy?(tool_task) ->
+            send(self(), {:subagent_failed, tool_task.id, {:conflict, "interrupted"}})
+            state
+
           not (is_binary(child_sid) and is_binary(child_req_id)) ->
             send(self(), {:subagent_failed, tool_task.id, :invalid_subagent_memo})
             state
@@ -105,7 +109,7 @@ defmodule H.Session.Subagents.Dispatch do
   end
 
   @spec child_daemon_opts(map(), map() | nil) :: keyword()
-  def child_daemon_opts(state, task \\ nil) do
+  def child_daemon_opts(state, _task \\ nil) do
     base =
       state
       |> Map.get(:daemon_opts, [])
@@ -125,11 +129,6 @@ defmodule H.Session.Subagents.Dispatch do
     {explicit_tools, base} = Keyword.pop(base, :explicit_tools)
 
     cond do
-      not is_nil(task) and CodeMode.child?(task) ->
-        base
-        |> Keyword.put(:tools, [H.Tools.Read, H.Tools.SearchHistory])
-        |> Keyword.put(:code_mode_audit_child, true)
-
       is_list(explicit_tools) ->
         child_depth = parent_depth(state) + 1
         max_depth = Map.get(state, :max_subagent_depth, 1)
@@ -151,8 +150,6 @@ defmodule H.Session.Subagents.Dispatch do
   # Mode handlers
 
   defp dispatch_wait(%{cid: cid, task: tool_task, now: now} = ctx, state) do
-    tool_task = H.Session.CodeMode.prepare_child_dispatch(tool_task, state, cid)
-    ctx = %{ctx | task: tool_task}
     memos = child_input_memos("wait", ctx, state)
     child_sid = memos["child_session_id"]
     child_req_id = memos["child_request_id"]
@@ -599,7 +596,6 @@ defmodule H.Session.Subagents.Dispatch do
     child_cid = memos["child_conversation_id"] || 1
     child_req_id = memos["child_request_id"]
 
-    # Audit-child tool implementation identity must survive creation/reopen.
     child_opts = child_daemon_opts(state, tool_task)
 
     submission = %{
@@ -638,7 +634,7 @@ defmodule H.Session.Subagents.Dispatch do
         # A committed wait is not authority to initiate missing work after recovery.
         cid = tool_task.checkpoint["conversation_id"]
 
-        with :ok <- CodeMode.resume_child_admission(tool_task, state, cid),
+        with :ok <- CodeMode.admission_error(tool_task, state, cid),
              :ok <- maybe_create_child_session(cid, tool_task, child_opts, state),
              {:ok, _receipt} <- submit_child_input(submission, child_opts) do
           :ok
@@ -658,7 +654,6 @@ defmodule H.Session.Subagents.Dispatch do
         |> maybe_put("model", memos["model"])
         |> maybe_put("thinking", memos["thinking"])
         |> maybe_put_read_only_tools(memos["read_only"] == true)
-        |> Map.merge(tool_task.checkpoint["code_child_agent"] || %{})
 
       parent_param =
         %{

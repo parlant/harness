@@ -1,7 +1,9 @@
 defmodule H.CodeMode.ExecutionView do
   @moduledoc """
-  Bounded plain-data execution projection. Dependency edges describe the explicit
-  sequential plan, not history ancestry, supervision or cancellation authority.
+  Read-only historical projection of retired durable Code Mode plans.
+
+  Dependency edges describe the old sequential plan, not live execution, history
+  ancestry, supervision or cancellation authority. This module cannot resume work.
   """
 
   @doc "Projects a Code Mode plan parent task and task map into a plain-data sequential DAG."

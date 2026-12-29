@@ -236,6 +236,12 @@ defmodule H.Session.Server do
   end
 
   @impl true
+  def handle_call({:code_mode_authorize, request}, {pid, _tag}, state) do
+    {reply, state} = H.Session.CodeMode.Live.authorize(request, pid, state)
+    {:reply, reply, state}
+  end
+
+  @impl true
   def handle_call(request, from, state) do
     case dispatch_call(request, from, Idle.cancel_idle_timer(state)) do
       {:reply, reply, next_state} -> {:reply, reply, Idle.update_idle_timer(next_state)}
