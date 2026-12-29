@@ -121,6 +121,8 @@ defmodule H.Session.Server.Recovery do
           :provider,
           :provider_config,
           :code_mode_runtime,
+          :code_mode_exposure,
+          :code_mode_inline_budget,
           :default_model,
           :environments,
           :harnesses,

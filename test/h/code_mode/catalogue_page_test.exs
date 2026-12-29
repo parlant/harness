@@ -52,8 +52,9 @@ defmodule H.CodeMode.CataloguePageTest do
     assert {:error, "response budget too small for a complete item"} =
              Catalogue.describe(ids, @names, max_bytes: 512)
 
-    assert {:ok, bounded} = Catalogue.describe(ids, @names, max_bytes: 3500)
-    assert byte_size(JSON.encode!(bounded)) <= 3500
+    budget = byte_size(JSON.encode!(first)) + 16
+    assert {:ok, bounded} = Catalogue.describe(ids, @names, max_bytes: budget)
+    assert byte_size(JSON.encode!(bounded)) <= budget
     assert bounded["truncated"]
     assert bounded["next_cursor"] != nil
   end

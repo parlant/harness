@@ -69,7 +69,10 @@ defmodule H.Tools.Code do
       "input" => args["input"],
       "results" => Map.get(context, :code_mode_results, []),
       "capabilities" =>
-        H.CodeMode.Catalogue.function_ids(Map.get(context, :code_mode_capabilities, []))
+        H.CodeMode.Catalogue.function_ids(%{
+          capabilities: Map.get(context, :code_mode_capabilities, []),
+          tools: Map.get(context, :code_mode_tools, %{})
+        })
     }
 
     case H.CodeMode.Runtime.run(request, Map.get(context, :code_mode_runtime, [])) do

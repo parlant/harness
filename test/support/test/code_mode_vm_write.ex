@@ -3,7 +3,12 @@ defmodule H.Test.CodeModeVmWrite do
   @behaviour H.Tool
 
   @impl true
-  def name, do: "write"
+  def name, do: "vm_write"
+
+  @impl true
+  def code_mode do
+    %{id: "test.vm_write", summary: "Controlled observable write fixture.", version: 1}
+  end
 
   @impl true
   def description, do: "Append an observable effect, then withhold its result until released."

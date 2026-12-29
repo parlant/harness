@@ -12,10 +12,52 @@ defmodule H.Session.CodeMode do
 
   @max_results_bytes 262_144
 
-  @doc "Filters direct tool descriptors offered to the model for `\"code_mode\"` sessions."
-  @spec offered_specs([map()], String.t() | nil) :: [map()]
-  def offered_specs(specs, "code_mode"), do: Enum.reject(specs, &(&1.name == "search_history"))
-  def offered_specs(specs, _), do: specs
+  @doc "Filters exposure without changing the underlying authorization grants."
+  @spec offered_specs([map()], String.t() | nil, keyword()) :: [map()]
+  def offered_specs(specs, harness_id, opts \\ [])
+
+  def offered_specs(specs, harness_id, opts)
+      when harness_id in ["code_mode", "editor_code_mode"] do
+    scope = Keyword.get(opts, :code_mode_scope, %{capabilities: [], tools: %{}})
+
+    names = Map.get(scope, :capabilities, [])
+
+    if "code" in names and "discover" in names do
+      # The subagent adapter covers only new read-only waits, not the direct
+      # tool's existing-child start/steer/abort controls. Retain that descriptor.
+      deferred = H.CodeMode.Binding.names(scope) -- ["subagent"]
+
+      hidden =
+        if Keyword.get(opts, :code_mode_exposure, :on) == :only,
+          do: deferred,
+          else: Enum.filter(deferred, &(&1 == "search_history"))
+
+      Enum.reject(specs, &(&1.name in hidden))
+    else
+      specs
+    end
+  end
+
+  def offered_specs(specs, _harness_id, _opts), do: specs
+
+  @doc "Builds the host-owned, runtime-only catalogue scope from current grants."
+  @spec catalogue_scope(map(), pos_integer()) :: map()
+  def catalogue_scope(state, cid),
+    do: %{capabilities: capabilities(state, cid), tools: state.tools}
+
+  @doc "Builds trusted prompt options without persisting modules or granting capabilities."
+  @spec context_options(map(), pos_integer()) :: keyword()
+  def context_options(state, cid) do
+    (state.daemon_opts || [])
+    |> Keyword.take([
+      :harnesses,
+      :prepare_context_timeout_ms,
+      :code_mode_inline_budget,
+      :code_mode_exposure
+    ])
+    |> Keyword.put(:task_sup, state.task_sup)
+    |> Keyword.put(:code_mode_scope, catalogue_scope(state, cid))
+  end
 
   @doc "Returns sorted underlying tool names currently authorized for `cid`."
   @spec capabilities(map(), pos_integer()) :: [String.t()]
@@ -64,6 +106,7 @@ defmodule H.Session.CodeMode do
   def worker_context(task, state, cid) do
     %{
       code_mode_capabilities: capabilities(state, cid),
+      code_mode_tools: state.tools,
       code_mode_runtime: Map.get(state, :code_mode_runtime, []),
       code_mode_results: task.checkpoint["code_results"] || []
     }
@@ -92,10 +135,10 @@ defmodule H.Session.CodeMode do
   def stage_plan(task, value, state) do
     cid = task.checkpoint["conversation_id"]
 
-    case Plan.validate(value, capabilities(state, cid)) do
-      {:ok, plan} ->
-        prepare_plan(task, plan, state)
-
+    with {:ok, snapshot} <- Catalogue.snapshot(catalogue_scope(state, cid)),
+         {:ok, plan} <- Plan.validate(value, snapshot) do
+      prepare_plan(task, plan, state, snapshot)
+    else
       {:error, message} ->
         Tools.stage_done(
           task.id,
@@ -151,6 +194,33 @@ defmodule H.Session.CodeMode do
           |> Map.put("code_reserved_cost", budget["max_cost_usd"] || 0.0)
 
         %{task | checkpoint: checkpoint}
+    end
+  end
+
+  @doc "Revalidates a not-yet-submitted child without changing its persisted policy or reservation."
+  @spec resume_child_admission(Task.t(), map(), pos_integer()) ::
+          :ok | {:error, String.t(), String.t()}
+  def resume_child_admission(task, state, cid) do
+    with :ok <- admission_error(task, state, cid) do
+      if child?(task) do
+        prepared = task.checkpoint["code_child_agent"]
+        current = child_agent_policy(state, cid, 1)
+        prepared_tools = prepared["tools"] || []
+        current_gates = approval_names(current["approval_policy"])
+        prepared_gates = approval_names(prepared["approval_policy"])
+        ceilings = Map.drop(current["budget"], ["max_cost_usd"])
+
+        policy_valid? =
+          Enum.all?(prepared_tools, &(&1 in current["tools"])) and
+            Enum.all?(current_gates, &(&1 in prepared_gates)) and
+            Enum.all?(ceilings, fn {key, value} -> prepared["budget"][key] <= value end)
+
+        if policy_valid?,
+          do: :ok,
+          else: {:error, "child_policy_changed", "Prepared child policy is no longer available."}
+      else
+        :ok
+      end
     end
   end
 
@@ -291,7 +361,7 @@ defmodule H.Session.CodeMode do
                  System.system_time(:millisecond),
                  check_turns?: false
                ) do
-            :ok -> :ok
+            :ok -> H.CodeMode.Binding.check(task, catalogue_scope(state, cid))
             {:exceeded, failure} -> {:error, "budget_exceeded", failure["message"]}
           end
       end
@@ -300,7 +370,7 @@ defmodule H.Session.CodeMode do
     end
   end
 
-  defp prepare_plan(task, plan, state) do
+  defp prepare_plan(task, plan, state, snapshot) do
     now = System.system_time(:millisecond)
     cid = task.checkpoint["conversation_id"]
 
@@ -309,7 +379,11 @@ defmodule H.Session.CodeMode do
       |> Enum.with_index()
       |> Enum.map_reduce(state, fn {operation, index}, acc ->
         {:ok, id, store} = Storage.mint_id(acc.store)
-        {:ok, mod, defaults} = Catalogue.resolve(operation["function"], capabilities(acc, cid))
+        {:ok, mod, defaults} = Catalogue.resolve(operation["function"], snapshot)
+
+        {:ok, fingerprint} =
+          Catalogue.fingerprint(operation["function"], snapshot)
+
         args = Map.merge(operation["arguments"], defaults)
 
         child =
@@ -328,6 +402,7 @@ defmodule H.Session.CodeMode do
               "replay" => Atom.to_string(mod.replay()),
               "code_parent_id" => task.id,
               "function" => operation["function"],
+              "code_contract" => fingerprint,
               "label" => operation["label"] || operation["function"],
               "code_child_agent" => child_agent_policy(state, cid, length(plan["operations"]))
             },
@@ -407,7 +482,11 @@ defmodule H.Session.CodeMode do
         else: child_budget
 
     %{
-      "tools" => Enum.filter(["read", "search_history"], &(&1 in granted)),
+      "tools" =>
+        Enum.filter(["read", "search_history"], fn name ->
+          expected = if name == "read", do: H.Tools.Read, else: H.Tools.SearchHistory
+          name in granted and state.tools[name] == expected
+        end),
       "approval_policy" => agent["approval_policy"] || "never",
       "budget" => child_budget
     }

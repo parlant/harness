@@ -28,7 +28,10 @@ defmodule H.Session.Server.Generation.Turn do
             entries,
             state.docs[cid]["agent"],
             State.build_tool_specs(state.tools)
-            |> H.Session.CodeMode.offered_specs(state.harness_id),
+            |> H.Session.CodeMode.offered_specs(
+              state.harness_id,
+              H.Session.CodeMode.context_options(state, cid)
+            ),
             cwd: state.cwd
           )
 
@@ -281,9 +284,7 @@ defmodule H.Session.Server.Generation.Turn do
         state = %{state | store: committed_store, seq: batch_seq}
 
         harness_opts =
-          (state.daemon_opts || [])
-          |> Keyword.take([:harnesses, :prepare_context_timeout_ms])
-          |> Keyword.put(:task_sup, state.task_sup)
+          H.Session.CodeMode.context_options(state, cid)
 
         worker_spec = %{
           server_pid: self(),

@@ -26,6 +26,7 @@ defmodule H.Test.DiscoveryUnicodeTool do
   @impl true
   def execute(_, _), do: raise("discovery must never execute tools")
 
+  @impl true
   def code_mode do
     %{
       id: "unicode.fixture",

@@ -227,11 +227,125 @@ defmodule H.CodeMode.ExecutionTest do
     assert H.Session.CodeMode.reserved_cost(state, generation_id + 1) == 0.0
   end
 
+  test "audit children do not inherit replacement read implementations by name" do
+    s = stack(plan([op("signals.wait", %{"topic" => "policy-gate"})]))
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if is_integer(t.checkpoint["code_parent_id"]), do: t
+      end)
+
+    state = put_in(state.tools["read"], H.Test.DiscoveryTool)
+    state = put_in(state.docs[1]["agent"]["approval_policy"], "mutating")
+    narrowed = H.Session.CodeMode.prepare_child_dispatch(child, state, 1)
+    refute "read" in narrowed.checkpoint["code_child_agent"]["tools"]
+    assert "search_history" in narrowed.checkpoint["code_child_agent"]["tools"]
+  end
+
+  test "registered extension plans pin contracts and expose only public evidence" do
+    s =
+      stack(plan([op("probe.read", %{"value" => "public probe"})]), %{},
+        tools: [H.Test.CodeModeTool, H.Test.DiscoveryTool]
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    state = :sys.get_state(s.server)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if t.checkpoint["function"] == "probe.read", do: t
+      end)
+
+    assert is_binary(child.checkpoint["code_contract"])
+    assert child.status == "terminal"
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert inspect(result.content) =~ "public probe"
+    refute inspect(result.content) =~ "private_fixture"
+    refute inspect(result.content) =~ "must not reach reducer"
+  end
+
+  test "changed persisted extension contract fails closed after reopen" do
+    s =
+      stack(
+        plan([
+          op("signals.wait", %{"topic" => "contract-gate"}),
+          op("probe.read", %{"value" => "should not execute"})
+        ]),
+        %{}, tools: [H.Test.CodeModeTool, H.Tools.WaitSignal, H.Test.DiscoveryTool])
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if t.checkpoint["function"] == "probe.read", do: t
+      end)
+
+    changed = put_in(child.checkpoint["code_contract"], "old-unavailable-version")
+
+    :sys.replace_state(s.server, fn state ->
+      {:ok, _, store} =
+        case H.Storage.commit(state.store, [[{:put_task, changed}]]) do
+          {:ok, info, store} -> {:ok, info, store}
+        end
+
+      %{state | store: store, tasks: Map.put(state.tasks, child.id, changed)}
+    end)
+
+    s = reopen(s)
+
+    assert {:ok, _} =
+             H.Session.Server.deliver_signal(s.server, %{
+               request_id: "release-contract",
+               topic: "contract-gate",
+               payload: nil
+             })
+
+    assert_receive {:final_request, request}, 5000
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert result.is_error
+    assert inspect(result.content) =~ "catalogue_version_unavailable"
+    refute inspect(result.content) =~ "should not execute"
+  end
+
+  test "code-only exposure preserves grants and regenerates an authorized overview" do
+    s =
+      stack(plan([op("fs.read", %{"path" => "missing"})]), %{},
+        harness_id: "code_mode",
+        code_mode_exposure: :only,
+        tools: [H.Test.CodeModeTool, H.Tools.Read, H.Tools.Discover]
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    assert Enum.sort(Enum.map(request.tools, & &1.name)) == ["code", "discover"]
+    system = Enum.filter(request.messages, &(&1.role == "system")) |> inspect()
+    assert system =~ "fs"
+    refute system =~ "fs.write"
+    state = :sys.get_state(s.server)
+    assert "read" in H.Session.CodeMode.capabilities(state, 1)
+  end
+
   test "drain parks the next plan operation and reopen resumes its intent" do
     s =
       stack(
         plan([
-          op("fs.write", %{"path" => "first", "content" => "once"}),
+          op("test.gated_write", %{"path" => "first", "content" => "once"}),
           op("fs.read", %{"path" => "first"})
         ]),
         %{},
@@ -249,7 +363,7 @@ defmodule H.CodeMode.ExecutionTest do
     state =
       await_state(s.server, fn state ->
         Enum.any?(state.tasks, fn {_, t} ->
-          t.checkpoint["name"] == "write" and t.status == "terminal"
+          t.checkpoint["name"] == "gated_write" and t.status == "terminal"
         end)
       end)
 
@@ -396,8 +510,8 @@ defmodule H.CodeMode.ExecutionTest do
     s =
       stack(
         plan([
-          op("fs.write", %{"path" => "counter", "content" => "x"}),
-          op("fs.write", %{"path" => "never", "content" => "bad"})
+          op("test.gated_write", %{"path" => "counter", "content" => "x"}),
+          op("test.gated_write", %{"path" => "never", "content" => "bad"})
         ]),
         %{},
         tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite]
@@ -422,7 +536,7 @@ defmodule H.CodeMode.ExecutionTest do
 
   test "parent abort reaps running descendant and releases held workspace lease" do
     s =
-      stack(plan([op("fs.write", %{"path" => "counter", "content" => "x"})]), %{},
+      stack(plan([op("test.gated_write", %{"path" => "counter", "content" => "x"})]), %{},
         tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite]
       )
 

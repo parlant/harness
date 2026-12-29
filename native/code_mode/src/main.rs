@@ -59,7 +59,7 @@ fn validate(bytes: &[u8]) -> Result<Request, Failure> {
         return Err(Failure::InputLimit);
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| Failure::InvalidRequest)?;
-    if request.version != 1 || request.capabilities.len() > 128 || request.results.len() > 128 {
+    if request.version != 1 || request.capabilities.len() > 10_000 || request.results.len() > 128 {
         return Err(Failure::InvalidRequest);
     }
     if request.source.len() > SOURCE_LIMIT {
@@ -304,6 +304,34 @@ mod tests {
             run(&frame("return undefined;")).unwrap()["error"]["code"],
             "invalid_result"
         );
+    }
+
+    #[test]
+    fn large_catalogue_is_bounded_and_extension_ids_build_descriptors() {
+        let mut request = json!({
+            "version": 1,
+            "source": "return h.plan([h.call('editor.buffer_summary', {path: 'a', expected_revision: 'r1'})]);",
+            "input": null, "results": [],
+            "capabilities": ["editor.buffer_summary"]
+        });
+        assert_eq!(
+            run(&serde_json::to_vec(&request).unwrap()).unwrap()["value"]["operations"][0]["function"],
+            "editor.buffer_summary"
+        );
+        request["capabilities"] = json!(
+            (0..10_000)
+                .map(|i| format!("fixture.tool_{i}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(validate(&serde_json::to_vec(&request).unwrap()).is_ok());
+        request["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("extra.tool"));
+        assert!(matches!(
+            validate(&serde_json::to_vec(&request).unwrap()),
+            Err(Failure::InvalidRequest)
+        ));
     }
 
     #[test]

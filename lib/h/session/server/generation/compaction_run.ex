@@ -97,9 +97,7 @@ defmodule H.Session.Server.Generation.CompactionRun do
                   })
 
                 harness_opts =
-                  (state.daemon_opts || [])
-                  |> Keyword.take([:harnesses, :prepare_context_timeout_ms])
-                  |> Keyword.put(:task_sup, state.task_sup)
+                  H.Session.CodeMode.context_options(state, cid)
 
                 worker_spec = %{
                   server_pid: self(),

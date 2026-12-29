@@ -3,7 +3,12 @@ defmodule H.Test.CodeModeGatedWrite do
   @behaviour H.Tool
 
   @impl true
-  def name, do: "write"
+  def name, do: "gated_write"
+
+  @impl true
+  def code_mode do
+    %{id: "test.gated_write", summary: "Controlled observable write fixture.", version: 1}
+  end
 
   @impl true
   def description, do: "Controlled ambiguous write fixture."

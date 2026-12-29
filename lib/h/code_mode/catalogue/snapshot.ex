@@ -85,7 +85,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
   # Trusted host extensions are executable code, not a sandbox. Only metadata
   # callbacks run here; callback failures never become public diagnostics.
   defp extension(name, module) do
-    metadata = module.code_mode()
+    metadata = normalize_metadata(module.code_mode())
 
     if module.name() == name and valid_metadata?(metadata) do
       if metadata.id in @reserved_ids or
@@ -114,6 +114,12 @@ defmodule H.CodeMode.Catalogue.Snapshot do
     H.Tool in List.flatten(Keyword.get_values(module.module_info(:attributes), :behaviour)) and
       Enum.all?(@callbacks, fn {name, arity} -> function_exported?(module, name, arity) end)
   end
+
+  defp normalize_metadata(metadata) when is_map(metadata) and not is_struct(metadata) do
+    metadata |> Map.put_new(:aliases, []) |> Map.put_new(:tags, [])
+  end
+
+  defp normalize_metadata(metadata), do: metadata
 
   defp valid_metadata?(metadata) when is_map(metadata) do
     Enum.sort(Map.keys(metadata)) == Enum.sort(@metadata_keys) and
@@ -147,13 +153,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
     definition = Builtins.definition(entry)
 
     if valid_definition?(definition) do
-      # Contracts is supplied by the sibling implementation. This optional hook
-      # permits the catalogue to compile independently until integration lands.
-      enriched =
-        if Code.ensure_loaded?(H.CodeMode.Contracts) and
-             function_exported?(H.CodeMode.Contracts, :enrich, 1),
-           do: apply(H.CodeMode.Contracts, :enrich, [definition]),
-           else: definition
+      enriched = H.CodeMode.Contracts.enrich(definition)
 
       if plain?(enriched) and byte_size(JSON.encode!(enriched)) <= 65_536,
         do: {:ok, enriched},

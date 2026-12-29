@@ -10,7 +10,7 @@ defmodule H.CodeMode.ContractsTest do
   test "enrich preserves authoritative metadata and returns compact JSON documentation" do
     for definition <- definitions() do
       enriched = Contracts.enrich(definition)
-      assert Map.drop(enriched, added_keys()) == Map.delete(definition, "signature")
+      assert Map.drop(enriched, added_keys()) == Map.drop(definition, added_keys())
 
       assert enriched["signature"] ==
                "h.#{definition["id"]}(arguments: Arguments, label?: string): Descriptor"

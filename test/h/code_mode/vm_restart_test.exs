@@ -19,14 +19,14 @@ defmodule H.CodeMode.VmRestartTest do
 
     unsafe_plan =
       plan([
-        op("fs.write", %{"path" => "counter", "content" => "tick"}),
-        op("fs.write", %{"path" => "never", "content" => "bad"})
+        op("test.vm_write", %{"path" => "counter", "content" => "tick"}),
+        op("test.vm_write", %{"path" => "never", "content" => "bad"})
       ])
 
     signal_plan =
       plan([
         op("signals.wait", %{"topic" => "after.restart"}),
-        op("fs.write", %{"path" => "after-signal", "content" => "once"})
+        op("test.vm_write", %{"path" => "after-signal", "content" => "once"})
       ])
 
     port = start_vm(data_dir, cwd, unsafe_plan, signal_plan)
@@ -173,7 +173,7 @@ defmodule H.CodeMode.VmRestartTest do
                "planned" => 2,
                "results" => [
                  %{"function" => "signals.wait", "is_error" => false, "value" => signal_value},
-                 %{"function" => "fs.write", "is_error" => false}
+                 %{"function" => "test.vm_write", "is_error" => false}
                ]
              } = JSON.decode!(hd(signal_result.content).text)
 
