@@ -317,7 +317,7 @@ defmodule H.Session.Server.Generation.Retry do
     message = H.Credentials.sanitize(to_string(Map.get(error, :message, default_message)))
 
     message =
-      if error[:retryable] == true and replay_inference?(task) and count >= state.retry_limit do
+      if error[:retryable] == true and count >= state.retry_limit do
         action =
           if task.kind == "compaction" and task.checkpoint["automatic"] != true,
             do: "retry /compact",
@@ -326,7 +326,14 @@ defmodule H.Session.Server.Generation.Retry do
         guidance =
           if to_string(Map.get(error, :code, default_code)) in [
                "provider_timeout",
-               "provider_transport_error"
+               "provider_transport_error",
+               "provider_stream_interrupted",
+               "codex_upstream_error",
+               "http_408",
+               "http_500",
+               "http_502",
+               "http_503",
+               "http_504"
              ] do
             "Check network connectivity or provider status, then #{action}; history is preserved."
           else

@@ -6,6 +6,25 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
   alias ReqLLM.{StreamEvent, StreamResponse}
   alias ReqLLM.StreamResponse.MetadataHandle
 
+  @drop_meta_keys [
+    :status,
+    "status",
+    :error_code,
+    "error_code",
+    :finish_reason,
+    "finish_reason",
+    :finish_reason_raw,
+    "finish_reason_raw",
+    :finish_message,
+    "finish_message",
+    :request_id,
+    "request_id",
+    :response_id,
+    "response_id",
+    :error,
+    "error"
+  ]
+
   @spec consume_stream(term(), LLMDB.Model.t(), map(), (H.Provider.stream_event() -> any())) ::
           {:ok, H.Provider.assistant_response()}
           | {:cancelled, %{partial_content: [map()], usage: map()}}
@@ -40,7 +59,8 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
           StreamResponse.events(stream_resp),
           model,
           emit,
-          terminal_policy
+          terminal_policy,
+          stream_resp.metadata_handle
         )
 
       case result do
@@ -50,6 +70,22 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
           case safe_await_metadata(stream_resp.metadata_handle) do
             %{reasoning_details: [_ | _] = details} ->
               {:ok, Map.put(response, :reasoning_details, Credentials.sanitize(details))}
+
+            _ ->
+              result
+          end
+
+        {:ok, %{finish_reason: reason} = response}
+        when terminal_policy == :require_terminal and
+               reason not in ["stop", "tool_calls", "length", "content_filter"] ->
+          case safe_await_metadata(stream_resp.metadata_handle, 500) do
+            %{} = map ->
+              merged =
+                response.provider_meta
+                |> Map.merge(pick_drop_meta(map))
+                |> safe_event_meta()
+
+              {:ok, %{response | provider_meta: merged}}
 
             _ ->
               result
@@ -97,15 +133,17 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
     end
   end
 
-  defp safe_await_metadata(handle) when is_pid(handle) do
-    MetadataHandle.await(handle, 5_000)
+  defp safe_await_metadata(handle, timeout \\ 5_000)
+
+  defp safe_await_metadata(handle, timeout) when is_pid(handle) do
+    MetadataHandle.await(handle, timeout)
   rescue
     _ -> nil
   catch
     :exit, _ -> nil
   end
 
-  defp safe_await_metadata(_), do: nil
+  defp safe_await_metadata(_, _timeout), do: nil
 
   defp safe_close_stream(%StreamResponse{} = stream_resp) do
     StreamResponse.close(stream_resp)
@@ -115,7 +153,7 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
     :exit, _ -> :ok
   end
 
-  defp run_event_loop(events, model, emit, terminal_policy)
+  defp run_event_loop(events, model, emit, terminal_policy, metadata_handle \\ nil)
        when terminal_policy in [:require_terminal, :allow_stream_end] do
     require_terminal = terminal_policy == :require_terminal
 
@@ -130,12 +168,16 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
       provider_meta: %{},
       terminal: nil,
       managed_codex: require_terminal,
-      observed?: false
+      observed?: false,
+      metadata_handle: metadata_handle
     }
 
     acc =
       Enum.reduce_while(events, init, fn %StreamEvent{} = event, acc ->
-        acc = if event.type in [:start, :error], do: acc, else: %{acc | observed?: true}
+        acc =
+          if event.type in [:start, :error, :provider_event],
+            do: acc,
+            else: %{acc | observed?: true}
 
         case handle_event(event, acc, emit) do
           {:halt, final_acc} -> {:halt, final_acc}
@@ -143,9 +185,18 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
         end
       end)
 
-    if require_terminal and is_nil(acc.terminal),
-      do: {:error, :missing_terminal_event},
-      else: finalize_stream_acc(acc)
+    if require_terminal and is_nil(acc.terminal) do
+      CodexPool.log_transient_error(:missing_terminal_event, %{
+        stage: :stream_eof,
+        model: model.id,
+        observed?: acc.observed?,
+        meta: managed_codex_drop_meta(acc, %{})
+      })
+
+      {:error, :missing_terminal_event}
+    else
+      finalize_stream_acc(acc)
+    end
   end
 
   defp handle_event(%StreamEvent{type: :start, data: data}, acc, emit) do
@@ -278,9 +329,16 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
 
     error =
       case acc do
-        %{managed_codex: true, observed?: false} -> CodexPool.rejection(enriched_error)
-        %{managed_codex: true} -> :codex_request_failed
-        _ -> Errors.normalize_error(enriched_error)
+        %{managed_codex: true} ->
+          CodexPool.classify_stream_error(enriched_error, %{
+            stage: :stream_error,
+            model: acc.model.id,
+            observed?: acc.observed?,
+            meta: managed_codex_drop_meta(acc, meta)
+          })
+
+        _ ->
+          Errors.normalize_error(enriched_error)
       end
 
     {:halt, %{acc | terminal: {:error, error}}}
@@ -521,6 +579,53 @@ defmodule H.Provider.ReqLLM.StreamConsumer do
 
   defp safe_event_meta(meta) when is_map(meta), do: Credentials.sanitize(meta)
   defp safe_event_meta(_), do: %{}
+
+  defp managed_codex_drop_meta(acc, event_meta) do
+    stream_meta =
+      case safe_await_metadata(acc.metadata_handle, 500) do
+        %{} = map -> pick_drop_meta(map)
+        _ -> %{}
+      end
+
+    acc.provider_meta
+    |> pick_drop_meta()
+    |> Map.merge(stream_meta)
+    |> Map.merge(pick_drop_meta(event_meta))
+    |> safe_event_meta()
+  end
+
+  defp pick_drop_meta(%{} = map) do
+    nested =
+      case Map.get(map, :provider_meta) || Map.get(map, "provider_meta") do
+        %{} = inner -> Map.take(inner, @drop_meta_keys)
+        _ -> %{}
+      end
+
+    headers = Map.get(map, :headers) || Map.get(map, "headers")
+
+    header_ids =
+      %{}
+      |> maybe_put_non_nil(:oai_request_id, header_value(headers, "x-oai-request-id"))
+      |> maybe_put_non_nil(:cf_ray, header_value(headers, "cf-ray"))
+
+    nested
+    |> Map.merge(header_ids)
+    |> Map.merge(Map.take(map, @drop_meta_keys))
+  end
+
+  defp pick_drop_meta(_), do: %{}
+
+  defp header_value(headers, target) when is_list(headers) do
+    Enum.find_value(headers, fn
+      {key, value} when is_binary(key) and is_binary(value) ->
+        if String.downcase(key) == target, do: value
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp header_value(_, _), do: nil
 
   defp compact_provider_meta(meta) when is_map(meta) do
     nested =

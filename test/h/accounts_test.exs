@@ -1,6 +1,7 @@
 defmodule H.AccountsTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
   import Plug.Test
   import Plug.Conn
   alias H.{Accounts, Auth}
@@ -410,8 +411,19 @@ defmodule H.AccountsTest do
         end
       }
 
-      assert {:error, %{code: "codex_request_failed", retryable: false}} =
-               Adapter.stream_turn(config, request, emit)
+      dispatch_log =
+        capture_log(fn ->
+          assert {:error, %{code: "codex_request_failed", retryable: false}} =
+                   Adapter.stream_turn(config, request, emit)
+        end)
+
+      assert dispatch_log =~ "Managed Codex request dropped:"
+      assert dispatch_log =~ "stage=dispatch"
+      assert dispatch_log =~ "model=gpt-6.1-sol"
+      assert dispatch_log =~ "observed=false"
+      assert dispatch_log =~ "error_code=quota"
+      assert dispatch_log =~ ~s(detail="unknown scope")
+      refute dispatch_log =~ "account-a"
 
       assert_receive {:dispatch, %{provider: :openai_codex} = model,
                       %{messages: [assistant, tool]} = context, opts}
@@ -449,7 +461,18 @@ defmodule H.AccountsTest do
           end
       }
 
-      assert {:error, %{retryable: false}} = Adapter.stream_turn(config, request, emit)
+      eof_log =
+        capture_log(fn ->
+          assert {:error, %{code: "provider_stream_interrupted", retryable: true}} =
+                   Adapter.stream_turn(config, request, emit)
+        end)
+
+      assert eof_log =~ "Managed Codex transient error (retryable):"
+      assert eof_log =~ "stage=stream_eof"
+      assert eof_log =~ "model=gpt-6.1-sol"
+      assert eof_log =~ "observed=true"
+      assert eof_log =~ "reason=missing_terminal_event"
+      refute eof_log =~ "account-a"
 
       # Pre-output transport timeout returns retryable error without rotating accounts.
       connect_timeout =
@@ -475,12 +498,19 @@ defmodule H.AccountsTest do
           end
       }
 
-      assert {:error,
-              %{
-                code: "provider_timeout",
-                message: "Timed out connecting to provider",
-                retryable: true
-              }} = Adapter.stream_turn(timeout_config, request, emit)
+      timeout_log =
+        capture_log(fn ->
+          assert {:error,
+                  %{
+                    code: "provider_timeout",
+                    message: "Timed out connecting to provider",
+                    retryable: true
+                  }} = Adapter.stream_turn(timeout_config, request, emit)
+        end)
+
+      assert timeout_log =~ "Managed Codex transient error (retryable):"
+      assert timeout_log =~ "reason=timeout"
+      refute timeout_log =~ "account-a"
     end
   end
 

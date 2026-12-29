@@ -594,7 +594,7 @@ defmodule H.Session.Server.Generation.Turn do
 
         {:batch, staged, state}
 
-      retryable and Retry.replay_inference?(gen_task) and retry_count <= state.retry_limit ->
+      retryable and retry_count <= state.retry_limit ->
         {writes, next_live, delay_ms, state} =
           Retry.schedule_inference_retry(
             %{
