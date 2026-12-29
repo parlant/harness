@@ -1937,6 +1937,7 @@ defmodule H.Daemon do
         |> maybe_copy_kw(opts, :maintenance_table)
         |> maybe_copy_kw(opts, :provider)
         |> Keyword.put(:provider_config, provider_config(opts))
+        |> maybe_copy_kw(opts, :code_mode_runtime)
         |> maybe_copy_kw(opts, :default_model)
         |> maybe_copy_kw(opts, :persist_within_ms)
         |> maybe_copy_kw(opts, :ephemeral_interval_ms)

@@ -8,7 +8,7 @@ defmodule H.Session.Server.Recovery do
   require Logger
 
   alias H.{Document, Storage, Submission, Task}
-  alias H.Session.{Signals, UserShell}
+  alias H.Session.{CodeMode, Signals, UserShell}
 
   alias H.Session.Server.{
     Commands,
@@ -128,6 +128,7 @@ defmodule H.Session.Server.Recovery do
           :maintenance_table,
           :provider,
           :provider_config,
+          :code_mode_runtime,
           :default_model,
           :environments,
           :harnesses,
@@ -231,6 +232,7 @@ defmodule H.Session.Server.Recovery do
         provider_mod: provider_mod,
         provider_config: provider_config,
         execution_env: execution_env,
+        code_mode_runtime: Keyword.get(opts, :code_mode_runtime, []),
         tools: tools,
         max_subagent_depth: max_subagent_depth,
         daemon_opts: daemon_opts,
@@ -324,6 +326,7 @@ defmodule H.Session.Server.Recovery do
         {acc_writes ++ w, st}
       end)
 
+    {code_writes, next_state, code_effects} = CodeMode.reconcile(next_state, now, writes)
     {round_writes, final_state, round_effects} = advance_ready_tool_rounds(next_state, now)
 
     {queued_writes, final_state, queued_effects} =
@@ -348,8 +351,12 @@ defmodule H.Session.Server.Recovery do
 
     # Promotion and tool-round reconciliation can both produce resume effects for
     # tasks visible in final_state. Never dispatch the same task twice on open.
-    effects = Enum.uniq(round_effects ++ queued_effects ++ collect_resume_effects(final_state))
-    {writes ++ round_writes ++ queued_writes, final_state, effects}
+    effects =
+      Enum.uniq(
+        code_effects ++ round_effects ++ queued_effects ++ collect_resume_effects(final_state)
+      )
+
+    {writes ++ code_writes ++ round_writes ++ queued_writes, final_state, effects}
   end
 
   def recover_unclean_task(task, state, now) do
@@ -365,6 +372,54 @@ defmodule H.Session.Server.Recovery do
         _ -> {[{:put_task, incremented}], State.put_task(state, incremented)}
       end
     end
+  end
+
+  def fail_task_restart_limit(
+        %{kind: "tool_call", checkpoint: %{"code_parent_id" => _}} = task,
+        state,
+        now
+      ) do
+    cid = task.checkpoint["conversation_id"]
+    {:ok, id, store} = Storage.mint_id(state.store)
+
+    entry =
+      State.build_entry(
+        id,
+        cid,
+        "code_result",
+        %{
+          "tool_call_id" => task.checkpoint["call_id"],
+          "name" => task.checkpoint["name"],
+          "content" => [
+            %{"type" => "text", "text" => "Code Mode operation exceeded its restart limit."}
+          ],
+          "details" => %{},
+          "is_error" => true,
+          "diagnostic" => "restart_limit"
+        },
+        now
+      )
+
+    done =
+      Task.complete(
+        task,
+        %{"entry_id" => id, "is_error" => true, "diagnostic" => "restart_limit"},
+        now
+      )
+
+    live = State.put_tool_status(state.docs[cid]["live"], task.checkpoint["call_id"], "done")
+
+    state =
+      %{state | store: store}
+      |> State.record_entry(cid, id)
+      |> State.put_task(done)
+      |> State.put_doc(cid, "live", live)
+
+    {[
+       {:append_entry, entry},
+       {:put_task, done},
+       {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)}
+     ], state}
   end
 
   def fail_task_restart_limit(task, state, now) do
@@ -480,7 +535,8 @@ defmodule H.Session.Server.Recovery do
 
     signal_effects = Signals.recovery_wake_effects(state.tasks, now)
 
-    inference_effects ++ tool_effects ++ shell_effects ++ signal_effects
+    inference_effects ++
+      tool_effects ++ shell_effects ++ signal_effects ++ CodeMode.resume_effects(state)
   end
 
   def stage_worker_crashed(tid, attempt_id, reason, state) do
@@ -567,6 +623,8 @@ defmodule H.Session.Server.Recovery do
         state = state |> Stream.clear_ephemeral_for_conv(cid) |> State.put_doc(cid, "live", live)
 
         {writes, state} = recover_unclean_task(task, state, now)
+        {code_writes, state, code_effects} = CodeMode.reconcile(state, now, writes)
+        writes = writes ++ code_writes
 
         {round_writes, state, round_effects} =
           if task.kind == "tool_call" do
@@ -598,6 +656,7 @@ defmodule H.Session.Server.Recovery do
 
         effects =
           [{:release_lease, cid}] ++
+            code_effects ++
             round_effects ++
             queued_effects ++
             collect_task_effect(state, tid)

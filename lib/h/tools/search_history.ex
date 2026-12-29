@@ -178,11 +178,18 @@ defmodule H.Tools.SearchHistory do
   defp excluded_from_provider?(entry) do
     kind = Schema.get_field(entry, :kind, nil, prefer: :atom) |> to_string()
 
-    if kind == "user_shell" do
-      data = Schema.get_field(entry, :data, nil, prefer: :atom)
-      not is_map(data) or Schema.get_field(data, :include_in_context, nil, prefer: :atom) != true
-    else
-      false
+    cond do
+      kind == "code_result" ->
+        true
+
+      kind == "user_shell" ->
+        data = Schema.get_field(entry, :data, nil, prefer: :atom)
+
+        not is_map(data) or
+          Schema.get_field(data, :include_in_context, nil, prefer: :atom) != true
+
+      true ->
+        false
     end
   end
 

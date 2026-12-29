@@ -44,7 +44,8 @@ defmodule H.Session.Server.Generation do
           Context.build_request(
             entries,
             state.docs[cid]["agent"],
-            State.build_tool_specs(state.tools),
+            State.build_tool_specs(state.tools)
+            |> H.Session.CodeMode.offered_specs(state.harness_id),
             cwd: state.cwd
           )
 

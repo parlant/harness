@@ -138,6 +138,9 @@ defmodule H.CodeMode.Catalogue do
     end
   end
 
+  @doc "Returns granted function IDs for the sandbox descriptor builders."
+  def function_ids(names), do: Enum.map(allowed_entries(names), & &1.id)
+
   defp allowed_entries(names) when is_list(names) do
     if valid_names?(names),
       do: Enum.filter(@entries, &(&1.module.name() in names)),

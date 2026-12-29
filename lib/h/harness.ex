@@ -52,6 +52,7 @@ defmodule H.Harness do
 
   @default_harnesses %{
     "coding" => H.Harness.Coding,
+    "code_mode" => H.Harness.CodeMode,
     "pi" => H.Harness.Coding
   }
 

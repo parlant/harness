@@ -6,7 +6,7 @@ defmodule H.Session.Server.Tools do
   """
 
   alias H.{Document, ExecutionEnv, Storage, Task, Tool}
-  alias H.Session.{LiveOutput, Signals, Subagents}
+  alias H.Session.{CodeMode, LiveOutput, Signals, Subagents}
 
   alias H.Session.Server.{
     ConversationEvents,
@@ -71,7 +71,8 @@ defmodule H.Session.Server.Tools do
     args = task.checkpoint["arguments"] || %{}
     tool = if Tool.selected?(name, state.docs[cid]["agent"]["tools"]), do: state.tools[name]
 
-    with {:ok, args} <- validate_tool(tool, name, args) do
+    with :ok <- CodeMode.admission_error(task, state, cid),
+         {:ok, args} <- validate_tool(tool, name, args) do
       cond do
         requires_approval?(tool, name, task, state.docs[cid]["agent"]) ->
           park_for_approval(cid, task, tool, name, args, state, apply_effects_fn)
@@ -143,6 +144,8 @@ defmodule H.Session.Server.Tools do
     {:ok, attempt_id, store} = Storage.mint_id(state.store)
     state = %{state | store: store}
 
+    validated_args = CodeMode.worker_arguments(tool_task, validated_args)
+
     running_task =
       Task.start_running(tool_task, attempt_id, now, %{
         "phase" => "execute",
@@ -189,17 +192,19 @@ defmodule H.Session.Server.Tools do
 
         abort_ref = if name == "bash", do: make_ref()
 
-        tool_ctx = %{
-          abort_ref: abort_ref,
-          env: env,
-          session_id: sid,
-          conversation_id: cid,
-          task_id: tool_task_id,
-          scan_entries: fn q ->
-            H.Session.Server.scan_entries(server_pid, cid, q)
-          end,
-          on_output: fn chunk, _total -> output_preview.(chunk) end
-        }
+        tool_ctx =
+          %{
+            abort_ref: abort_ref,
+            env: env,
+            session_id: sid,
+            conversation_id: cid,
+            task_id: tool_task_id,
+            scan_entries: fn q ->
+              H.Session.Server.scan_entries(server_pid, cid, q)
+            end,
+            on_output: fn chunk, _total -> output_preview.(chunk) end
+          }
+          |> Map.merge(CodeMode.worker_context(tool_task, state, cid))
 
         worker_spec = %{
           server_pid: server_pid,
@@ -273,50 +278,72 @@ defmodule H.Session.Server.Tools do
         {:skip, state}
 
       tool_task ->
-        now = System.system_time(:millisecond)
-        cid = tool_task.checkpoint["conversation_id"]
-        call_id = tool_task.checkpoint["call_id"]
-        name = tool_task.checkpoint["name"]
-
-        eph = Map.get(state.ephemeral, cid)
-        live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
-        state = Stream.clear_ephemeral_for_conv(state, cid)
-
-        {_result, out_map} = tool_res
-
-        {:ok, entry_id, store} = Storage.mint_id(state.store)
-        state = %{state | store: store}
-
-        is_error = Map.get(out_map, :is_error, false) == true
-
-        details =
-          out_map |> Map.get(:details, %{}) |> State.stringify_json() |> put_result_cwd(tool_task)
-
-        entry_data = %{
-          "tool_call_id" => call_id,
-          "name" => name,
-          "content" => State.stringify_json(Map.get(out_map, :content, [])),
-          "details" => details,
-          "is_error" => is_error,
-          "diagnostic" => Map.get(out_map, :diagnostic),
-          "duration_ms" => duration_ms
-        }
-
-        entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
-        state = State.record_entry(state, cid, entry_id)
-
-        done_task =
-          Task.complete(
-            tool_task,
-            %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
-            now
-          )
-
-        live = State.put_tool_status(live, call_id, "done")
-        state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
-
-        stage_after_tool_settled(cid, done_task, entry, live, state, now, [{:release_lease, cid}])
+        if CodeMode.plan_output?(tool_task, tool_res) do
+          {:ok, out} = tool_res
+          CodeMode.stage_plan(tool_task, out.details["code_value"], state)
+        else
+          stage_tool_result(tool_task, duration_ms, tool_res, state)
+        end
     end
+  end
+
+  defp stage_tool_result(tool_task, duration_ms, tool_res, state) do
+    now = System.system_time(:millisecond)
+    cid = tool_task.checkpoint["conversation_id"]
+    call_id = tool_task.checkpoint["call_id"]
+    name = tool_task.checkpoint["name"]
+
+    eph = Map.get(state.ephemeral, cid)
+    live = Stream.merge_ephemeral_into_live(state.docs[cid]["live"], eph)
+    state = Stream.clear_ephemeral_for_conv(state, cid)
+
+    {_result, out_map} = tool_res
+    out_map = H.CodeMode.ExecutionView.attach(out_map, tool_task, state.tasks)
+
+    {:ok, entry_id, store} = Storage.mint_id(state.store)
+    state = %{state | store: store}
+
+    is_error = Map.get(out_map, :is_error, false) == true
+
+    details =
+      out_map |> Map.get(:details, %{}) |> State.stringify_json() |> put_result_cwd(tool_task)
+
+    entry_data = %{
+      "tool_call_id" => call_id,
+      "name" => name,
+      "content" => State.stringify_json(Map.get(out_map, :content, [])),
+      "details" => details,
+      "is_error" => is_error,
+      "diagnostic" => Map.get(out_map, :diagnostic),
+      "duration_ms" => duration_ms
+    }
+
+    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+    state = State.record_entry(state, cid, entry_id)
+
+    done_task =
+      Task.complete(
+        tool_task,
+        %{"entry_id" => entry_id, "is_error" => entry_data["is_error"]},
+        now
+      )
+
+    live = State.put_tool_status(live, call_id, "done")
+    state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
+
+    stage_after_tool_settled(cid, done_task, entry, live, state, now, [{:release_lease, cid}])
+  end
+
+  def stage_after_tool_settled(
+        cid,
+        %{checkpoint: %{"code_parent_id" => _}} = task,
+        entry,
+        _live,
+        state,
+        now,
+        effects
+      ) do
+    CodeMode.stage_child_settled(cid, task, entry, state, now, effects)
   end
 
   def stage_after_tool_settled(cid, done_tool_task, entry, live, state, now, base_effects) do
@@ -556,7 +583,7 @@ defmodule H.Session.Server.Tools do
         "diagnostic" => "interrupted"
       }
 
-      entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+      entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
       state = State.record_entry(state, cid, entry_id)
 
       done_task =
@@ -585,6 +612,10 @@ defmodule H.Session.Server.Tools do
   end
 
   def abort_child_tools(child_ids, cid, live, reason, state, now) do
+    child_ids =
+      Enum.flat_map(child_ids, fn id -> CodeMode.descendants(state.tasks[id], state) ++ [id] end)
+      |> Enum.uniq()
+
     {writes_chunks_rev, state, kill_chunks_rev} =
       Enum.reduce(child_ids, {[], state, []}, fn tid, {acc_w, acc_s, acc_k} ->
         case Map.get(acc_s.tasks, tid) do
@@ -614,7 +645,9 @@ defmodule H.Session.Server.Tools do
               "diagnostic" => "aborted"
             }
 
-            entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+            entry =
+              State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+
             acc_s = State.record_entry(acc_s, cid, entry_id)
             aborted_tool = Task.abort(tool_task, reason, now)
             acc_s = State.put_task(acc_s, aborted_tool)
@@ -643,10 +676,22 @@ defmodule H.Session.Server.Tools do
                   {acc_s, []}
               end
 
+            waiting_workspace? = get_in(acc_s.workspace_waits, [cid, :task_id]) == tid
+            held_lease? = tool_task.status == "running" and Map.has_key?(acc_s.held_leases, cid)
+
+            next_live =
+              acc_s.docs[cid]["live"]
+              |> State.put_tool_status(call_id, "done")
+              |> clear_approval_entry(tid)
+              |> maybe_drop_workspace_wait(waiting_workspace?)
+
+            acc_s = State.put_doc(acc_s, cid, "live", next_live)
+
             kill_eff =
               State.worker_kill_effects(acc_s, tid) ++
                 subagent_effects ++
-                [{:cancel_wake_timer, tid}]
+                [{:cancel_wake_timer, tid}] ++
+                if(waiting_workspace? or held_lease?, do: [{:release_lease, cid}], else: [])
 
             {[[{:append_entry, entry}, {:put_task, aborted_tool}] | acc_w], acc_s,
              [kill_eff | acc_k]}
@@ -666,6 +711,16 @@ defmodule H.Session.Server.Tools do
   aborting sibling tools unless all sibling tools are now terminal.
   """
   def stage_abort_single_tool(tool_task, cid, reason, state, now) do
+    {child_writes, state, child_effects} =
+      abort_child_tools(
+        CodeMode.descendants(tool_task, state),
+        cid,
+        state.docs[cid]["live"],
+        reason,
+        state,
+        now
+      )
+
     call_id = tool_task.checkpoint["call_id"]
     name = tool_task.checkpoint["name"]
     eph = Map.get(state.ephemeral, cid)
@@ -689,7 +744,7 @@ defmodule H.Session.Server.Tools do
       "diagnostic" => "aborted"
     }
 
-    entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
     state = State.record_entry(state, cid, entry_id)
     aborted_tool = Task.abort(tool_task, reason, now)
     state = State.put_task(state, aborted_tool)
@@ -737,7 +792,14 @@ defmodule H.Session.Server.Tools do
     {:batch, staged, state} =
       stage_after_tool_settled(cid, aborted_tool, entry, live, state, now, base_effects)
 
-    {staged.writes, staged.conv_events[cid], staged.effects, state}
+    child_entries =
+      Enum.flat_map(child_writes, fn
+        {:append_entry, e} -> [e]
+        _ -> []
+      end)
+
+    event = %{staged.conv_events[cid] | entries: child_entries ++ staged.conv_events[cid].entries}
+    {child_writes ++ staged.writes, event, child_effects ++ staged.effects, state}
   end
 
   def clear_approval_entry(live, task_id) when is_map(live) do
@@ -813,7 +875,7 @@ defmodule H.Session.Server.Tools do
       "diagnostic" => diagnostic
     }
 
-    entry = State.build_entry(entry_id, cid, "tool_result", entry_data, now)
+    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
     state = State.record_entry(state, cid, entry_id)
 
     done_task =

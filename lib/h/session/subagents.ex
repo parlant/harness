@@ -856,6 +856,7 @@ defmodule H.Session.Subagents do
         |> maybe_put("model", memos["model"])
         |> maybe_put("thinking", memos["thinking"])
         |> maybe_put_read_only_tools(memos["read_only"] == true)
+        |> Map.merge(tool_task.checkpoint["code_child_agent"] || %{})
 
       parent_param =
         %{

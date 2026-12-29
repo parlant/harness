@@ -1,0 +1,493 @@
+defmodule H.CodeMode.ExecutionTest do
+  use ExUnit.Case, async: true
+
+  alias H.{Catalog, Daemon}
+  alias H.Provider.Fake
+
+  setup_all do
+    start_supervised!({Registry, keys: :unique, name: H.CodeMode.TestObservers})
+    :ok
+  end
+
+  defp stack(plan, agent \\ %{}, extra_opts \\ []) do
+    n = System.unique_integer([:positive])
+    root = Path.join("/private/tmp", "h-code-plan-#{n}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    registry = :"H.Code.Registry.#{n}"
+    pubsub = :"H.Code.Pubsub.#{n}"
+    catalog = :"H.Code.Catalog.#{n}"
+    table = :"h_code_catalog_#{n}"
+    lease = :"H.Code.Lease.#{n}"
+    runtime = :"H.Code.Runtime.#{n}"
+    start_supervised!({Registry, keys: :unique, name: registry})
+    start_supervised!({Registry, keys: :duplicate, name: pubsub})
+    start_supervised!({Catalog, data_dir: Path.join(root, "data"), name: catalog, table: table})
+    start_supervised!({H.WorkspaceLease, name: lease})
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+    observer = self()
+
+    fake =
+      start_supervised!(
+        {Fake,
+         script: [
+           {:reply, [],
+            %{
+              content: [],
+              tool_calls: [
+                %{id: "outer", name: "code", arguments: %{"source" => "plan", "input" => plan}}
+              ],
+              finish_reason: "tool_calls"
+            }},
+           fn request, _emit ->
+             send(observer, {:final_request, request})
+
+             {:ok,
+              %{
+                content: [%{type: "text", text: "done"}],
+                tool_calls: [],
+                finish_reason: "stop",
+                usage: %{}
+              }}
+           end
+         ]}
+      )
+
+    opts = [
+      registry: registry,
+      pubsub: pubsub,
+      catalog: catalog,
+      catalog_table: table,
+      workspace_lease: lease,
+      runtime_sup: runtime,
+      data_dir: Path.join(root, "data"),
+      provider: Fake,
+      provider_config: %{server: fake},
+      storage_mod: H.Storage.File,
+      storage_opts: [sync: :none],
+      default_model: "fake:coder",
+      tools: [
+        H.Test.CodeModeTool,
+        H.Tools.Read,
+        H.Tools.Write,
+        H.Tools.WaitSignal,
+        H.Tools.SearchHistory,
+        H.Tools.Subagent
+      ]
+    ]
+
+    opts = Keyword.merge(opts, extra_opts)
+    sid = "code-#{n}"
+
+    assert {:ok, _} =
+             Daemon.create_session(
+               %{
+                 "session_id" => sid,
+                 "cwd" => root,
+                 "agent" => Map.put(agent, "instructions", "fixture")
+               },
+               opts
+             )
+
+    [{server, _}] = Registry.lookup(registry, {:session, sid})
+    %{opts: opts, sid: sid, root: root, server: server, fake: fake}
+  end
+
+  defp submit(s) do
+    H.Session.Server.execute_command(
+      s.server,
+      command("run", "submit", %{"type" => "input", "content" => "execute the plan"})
+    )
+  end
+
+  defp command(id, command, args) do
+    {:ok, envelope} =
+      H.Daemon.Validation.validate_envelope(%{
+        "version" => 1,
+        "request_id" => id,
+        "conversation_id" => 1,
+        "command" => command,
+        "args" => args
+      })
+
+    envelope
+  end
+
+  defp plan(operations, opts \\ %{}),
+    do:
+      Map.merge(
+        %{
+          "type" => "h.code.plan",
+          "version" => 1,
+          "operations" => operations,
+          "on_error" => "stop"
+        },
+        opts
+      )
+
+  defp op(function, arguments), do: %{"function" => function, "arguments" => arguments}
+
+  defp await_state(server, predicate, remaining \\ 1000)
+  defp await_state(_server, _predicate, 0), do: flunk("coordinator did not reach expected state")
+
+  defp await_state(server, predicate, remaining) do
+    state = :sys.get_state(server)
+    if predicate.(state), do: state, else: await_state(server, predicate, remaining - 1)
+  end
+
+  defp reopen(s) do
+    H.Session.Supervisor.stop_session(s.opts[:registry], s.opts[:runtime_sup], s.sid)
+    assert {:ok, _} = Daemon.get_session_detail(s.sid, s.opts)
+    [{server, _}] = Registry.lookup(s.opts[:registry], {:session, s.sid})
+    %{s | server: server}
+  end
+
+  test "unsafe effect completed before lost result is not replayed after worker death" do
+    s =
+      stack(
+        plan([
+          op("fs.write", %{"path" => "counter", "content" => "x"}),
+          op("fs.write", %{"path" => "never", "content" => "bad"})
+        ]),
+        %{}, tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite])
+
+    Registry.register(H.CodeMode.TestObservers, s.sid, nil)
+    assert {:ok, _} = submit(s)
+    assert_receive {:effect_written, worker}, 5000
+    monitor = Process.monitor(worker)
+    Process.exit(worker, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    assert_receive {:final_request, request}, 5000
+    assert File.read!(Path.join(s.root, "counter")) == "x"
+    refute File.exists?(Path.join(s.root, "never"))
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert result.is_error
+    assert inspect(result.content) =~ "interrupted"
+    s = reopen(s)
+    assert File.read!(Path.join(s.root, "counter")) == "x"
+    assert :sys.get_state(s.server).held_leases == %{}
+  end
+
+  test "parent abort reaps running descendant and releases held workspace lease" do
+    s =
+      stack(plan([op("fs.write", %{"path" => "counter", "content" => "x"})]), %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite]
+      )
+
+    Registry.register(H.CodeMode.TestObservers, s.sid, nil)
+    assert {:ok, _} = submit(s)
+    assert_receive {:effect_written, worker}, 5000
+    monitor = Process.monitor(worker)
+    state = :sys.get_state(s.server)
+
+    parent =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "code", do: t end)
+
+    assert map_size(state.held_leases) == 1
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("abort", "abort", %{"task_id" => parent.id})
+             )
+
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 5000
+    assert :sys.get_state(s.server).held_leases == %{}
+
+    assert :ok =
+             H.WorkspaceLease.acquire(
+               s.opts[:workspace_lease],
+               {"host", s.root},
+               {"next", 1},
+               self()
+             )
+
+    assert File.read!(Path.join(s.root, "counter")) == "x"
+  end
+
+  test "approval survives file-store reopen and does not start the operation" do
+    s =
+      stack(plan([op("fs.write", %{"path" => "later", "content" => "yes"})]), %{
+        "approval_policy" => "mutating"
+      })
+
+    assert {:ok, _} = submit(s)
+
+    before =
+      await_state(s.server, fn state ->
+        map_size(state.docs[1]["live"]["approvals"] || %{}) == 1
+      end)
+
+    s = reopen(s)
+    after_reopen = :sys.get_state(s.server)
+    assert after_reopen.docs[1]["live"]["approvals"] == before.docs[1]["live"]["approvals"]
+    assert after_reopen.workers == %{}
+    refute File.exists?(Path.join(s.root, "later"))
+  end
+
+  test "approval-parked subagent is not dispatched as a recovered wait" do
+    s =
+      stack(plan([op("agents.wait", %{"prompt" => "audit one file"})]), %{
+        "approval_policy" => ["subagent"]
+      })
+
+    assert {:ok, _} = submit(s)
+
+    before =
+      await_state(s.server, fn state ->
+        map_size(state.docs[1]["live"]["approvals"] || %{}) == 1
+      end)
+
+    s = reopen(s)
+    state = :sys.get_state(s.server)
+    assert state.docs[1]["live"]["approvals"] == before.docs[1]["live"]["approvals"]
+
+    assert Enum.count(state.tasks, fn {_, t} ->
+             t.status == "waiting" and t.checkpoint["name"] == "subagent"
+           end) == 1
+
+    assert state.workers == %{}
+    refute_received {:final_request, _}
+  end
+
+  test "signal plan survives reopen and continues without replaying preparation" do
+    s =
+      stack(
+        plan([
+          op("signals.wait", %{"topic" => "wake"}),
+          op("fs.write", %{"path" => "after", "content" => "ok"})
+        ])
+      )
+
+    assert {:ok, _} = submit(s)
+
+    await_state(s.server, fn state ->
+      Enum.any?(state.tasks, fn {_, t} ->
+        t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+      end)
+    end)
+
+    s = reopen(s)
+
+    assert {:ok, _} =
+             H.Session.Server.deliver_signal(s.server, %{
+               request_id: "wake",
+               topic: "wake",
+               payload: nil
+             })
+
+    assert_receive {:final_request, _}, 5000
+    assert File.read!(Path.join(s.root, "after")) == "ok"
+    assert length(Fake.requests(s.fake)) == 2
+  end
+
+  test "parent abort removes descendant approval records" do
+    s =
+      stack(plan([op("fs.write", %{"path" => "never", "content" => "bad"})]), %{
+        "approval_policy" => "mutating"
+      })
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        map_size(state.docs[1]["live"]["approvals"] || %{}) == 1
+      end)
+
+    parent =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "code", do: t end)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("abort", "abort", %{"task_id" => parent.id})
+             )
+
+    state = :sys.get_state(s.server)
+    assert (state.docs[1]["live"]["approvals"] || %{}) == %{}
+    refute File.exists?(Path.join(s.root, "never"))
+  end
+
+  test "parent abort releases the descendant queued workspace reservation" do
+    s = stack(plan([op("fs.write", %{"path" => "never", "content" => "bad"})]))
+    key = {"host", s.root}
+    :ok = H.WorkspaceLease.acquire(s.opts[:workspace_lease], key, {"other", 1}, self())
+    assert {:ok, _} = submit(s)
+    state = await_state(s.server, &(map_size(&1.workspace_waits) == 1))
+
+    parent =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "code", do: t end)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("abort", "abort", %{"task_id" => parent.id})
+             )
+
+    state = :sys.get_state(s.server)
+    assert state.workspace_waits == %{}
+    assert state.held_leases == %{}
+    H.WorkspaceLease.release(s.opts[:workspace_lease], key, {"other", 1})
+    assert :ok = H.WorkspaceLease.acquire(s.opts[:workspace_lease], key, {"next", 1}, self())
+    refute File.exists?(Path.join(s.root, "never"))
+  end
+
+  test "capability revocation after signal prevents later mutation" do
+    s =
+      stack(
+        plan([
+          op("signals.wait", %{"topic" => "wake"}),
+          op("fs.write", %{"path" => "never", "content" => "bad"})
+        ])
+      )
+
+    assert {:ok, _} = submit(s)
+
+    await_state(s.server, fn state ->
+      Enum.any?(state.tasks, fn {_, t} ->
+        t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+      end)
+    end)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("revoke", "configure", %{"tools" => ["code", "wait_signal"]})
+             )
+
+    assert {:ok, _} =
+             H.Session.Server.deliver_signal(s.server, %{
+               request_id: "wake",
+               topic: "wake",
+               payload: nil
+             })
+
+    assert_receive {:final_request, _}, 5000
+    refute File.exists?(Path.join(s.root, "never"))
+  end
+
+  test "sequential plan commits inner evidence and returns only the outer result to the provider" do
+    s =
+      stack(
+        plan([
+          op("fs.write", %{"path" => "a.txt", "content" => "hello"}),
+          op("fs.read", %{"path" => "a.txt"})
+        ])
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    tools = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert [%{name: "code", tool_call_id: "outer"}] = tools
+    assert File.read!(Path.join(s.root, "a.txt")) == "hello"
+    assert {:ok, page} = H.Session.Server.scan_entries(s.server, 1, %{limit: 100})
+    assert Enum.count(page.items, &(&1.kind == "code_result")) == 2
+    assert Enum.count(page.items, &(&1.kind == "tool_result")) == 1
+    assert {:ok, detail} = H.Session.Server.get_detail(s.server)
+    assert Enum.all?(detail.tasks, &(&1.status == "terminal"))
+  end
+
+  test "approval parks with no worker or parent lease and resumes exactly the approved child" do
+    s =
+      stack(plan([op("fs.write", %{"path" => "approved.txt", "content" => "yes"})]), %{
+        "approval_policy" => "mutating"
+      })
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} -> t.checkpoint["phase"] == "approval" end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["phase"] == "approval", do: t end)
+
+    assert state.workers == %{}
+    assert state.held_leases == %{}
+    refute File.exists?(Path.join(s.root, "approved.txt"))
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("allow", "approve_tool", %{"task_id" => child.id, "decision" => "allow"})
+             )
+
+    assert_receive {:final_request, _}, 5000
+    assert File.read!(Path.join(s.root, "approved.txt")) == "yes"
+  end
+
+  test "signal plan waits without evaluator and runs pure reducer after committed result" do
+    s = stack(plan([op("signals.wait", %{"topic" => "ready"})], %{"reduce" => "reduce"}))
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    assert state.workers == %{}
+    assert state.held_leases == %{}
+
+    assert {:ok, _} =
+             H.Session.Server.deliver_signal(s.server, %{
+               request_id: "signal",
+               topic: "ready",
+               payload: %{"yes" => true}
+             })
+
+    assert_receive {:final_request, request}, 5000
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert inspect(result.content) =~ "count"
+  end
+
+  test "failed child stops undispatched mutations" do
+    s =
+      stack(
+        plan([
+          op("fs.read", %{"path" => "missing"}),
+          op("fs.write", %{"path" => "never", "content" => "bad"})
+        ])
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    refute File.exists?(Path.join(s.root, "never"))
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    assert result.is_error
+  end
+
+  test "outer abort cancels parked children and no following effect runs" do
+    s =
+      stack(
+        plan([
+          op("signals.wait", %{"topic" => "never"}),
+          op("fs.write", %{"path" => "never", "content" => "bad"})
+        ])
+      )
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    parent =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "code", do: t end)
+
+    assert {:ok, _} =
+             H.Session.Server.execute_command(
+               s.server,
+               command("abort", "abort", %{"task_id" => parent.id})
+             )
+
+    state = :sys.get_state(s.server)
+    assert Enum.all?(parent.checkpoint["code_child_ids"], &(state.tasks[&1].status == "terminal"))
+    refute File.exists?(Path.join(s.root, "never"))
+  end
+end
