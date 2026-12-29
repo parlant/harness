@@ -107,11 +107,14 @@ defmodule H.Tools.DiscoverTest do
     assert denied.details == %{}
   end
 
-  test "live definitions and namespace discovery do not advertise coordinator controls" do
+  test "live definitions advertise resident wait adapters under current grants" do
     context = %{code_mode_capabilities: ~w(read subagent wait_signal)}
 
-    assert {:ok, %{details: %{"results" => [%{"namespace" => "fs", "count" => 1}]}}} =
+    assert {:ok, %{details: %{"results" => namespaces}}} =
              Discover.execute(%{"op" => "namespaces"}, context)
+
+    assert %{"namespace" => "agents", "count" => 3} in namespaces
+    assert %{"namespace" => "signals", "count" => 1} in namespaces
 
     assert {:ok, %{details: %{"definitions" => [definition]}}} =
              Discover.execute(%{"op" => "describe", "ids" => ["fs.read"]}, context)
@@ -120,7 +123,7 @@ defmodule H.Tools.DiscoverTest do
     assert definition["signature"] == "tools.fs.read(arguments: Arguments): Promise<Result>"
 
     for id <- ["agents.wait", "signals.wait"] do
-      assert {:error, %{diagnostic: "invalid_request"}} =
+      assert {:ok, %{details: %{"definitions" => [%{"id" => ^id}]}}} =
                Discover.execute(%{"op" => "describe", "ids" => [id]}, context)
     end
   end

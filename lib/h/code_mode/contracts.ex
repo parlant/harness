@@ -3,7 +3,7 @@ defmodule H.CodeMode.Contracts do
 
   alias H.CodeMode.Contracts.Schema
 
-  @fixed ~w(fs.read fs.write fs.edit exec.bash history.search)
+  @fixed ~w(fs.read fs.write fs.edit exec.bash history.search signals.wait agents.wait agents.start agents.await)
   @envelope "type Result = { function: string | null; content: Array<{ type: \"text\"; text: string }>; value: Value | null; truncated: boolean; is_error: boolean; diagnostic: string | null };"
   @notes [
     "Calls perform live host I/O and return Promise<Result>; await the promise to inspect its result. Use tools.call(id, arguments) for an exact function ID, or the documented built-in tools namespace helper. Use ordinary JavaScript control flow to inspect results before making further calls.",
@@ -71,6 +71,16 @@ defmodule H.CodeMode.Contracts do
      "value.matches contains bounded history snippets, not complete entries; match IDs are strings. count/query are present only when reported. Search is case-insensitive substring matching over visible raw history."}
   end
 
+  defp result_contract("signals.wait") do
+    {"{ topic?: string | null; signal_id?: string | null; request_id?: string | null; timed_out?: boolean | null }",
+     "Consumes one signal, not a broadcast. Public signal text is in content; arbitrary payload details are not projected. Timeout resolves with timed_out. A crash after consumption does not requeue it. Waiting retains the runner and cannot exceed its remaining deadline."}
+  end
+
+  defp result_contract("agents." <> mode) when mode in ["wait", "start", "await"] do
+    {"{ status?: string | null; child_session_id?: string | null; session_id?: string | null; conversation_id?: string | null; request_id?: string | null; answer: string }",
+     "IDs identify ordinary durable child work, not inner tool tasks. wait owns cancellation of its new submission; start hands off background work; await requires an exact request ID and only observes. answer is bounded public status/result text. No automatic replay or rollback. The invocation deadline also bounds waiting."}
+  end
+
   defp result_contract(_) do
     {"null",
      "Use tools.call with the exact authorized function ID; no extension namespace helper is implied. Extension functions have value null. Read only the bounded public text in content plus envelope metadata; no extension details or output schema are exposed."}
@@ -91,6 +101,22 @@ defmodule H.CodeMode.Contracts do
   end
 
   defp examples(_), do: []
+
+  defp example_data("signals.wait"),
+    do:
+      {%{"topic" => "review.ready", "timeout_ms" => 10_000},
+       "timed_out: r.value?.timed_out ?? null, content: r.content"}
+
+  defp example_data("agents.await"),
+    do:
+      {%{"session_id" => "child-session", "request_id" => "child-request"}, "submission: r.value"}
+
+  defp example_data("agents." <> mode) when mode in ["wait", "start"],
+    do:
+      {%{
+         "prompt" => "Review the README for inconsistencies; do not edit files.",
+         "read_only" => true
+       }, "submission: r.value"}
 
   defp example_data("fs.read"),
     do:

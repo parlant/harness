@@ -24,7 +24,7 @@ defmodule H.Session.CodeMode do
 
       hidden =
         if Keyword.get(opts, :code_mode_exposure, :on) == :only,
-          do: deferred,
+          do: deferred -- ["subagent", "wait_signal"],
           else: Enum.filter(deferred, &(&1 == "search_history"))
 
       Enum.reject(specs, &(&1.name in hidden))
@@ -39,7 +39,7 @@ defmodule H.Session.CodeMode do
   @spec catalogue_scope(map(), pos_integer()) :: map()
   def catalogue_scope(state, cid),
     do: %{
-      capabilities: capabilities(state, cid) -- ["subagent", "wait_signal"],
+      capabilities: capabilities(state, cid),
       tools: state.tools
     }
 

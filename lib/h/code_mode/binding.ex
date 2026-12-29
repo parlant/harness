@@ -13,6 +13,7 @@ defmodule H.CodeMode.Binding do
             _ -> []
           end
         end)
+        |> Enum.uniq()
 
       _ ->
         []

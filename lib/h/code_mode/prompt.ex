@@ -37,7 +37,11 @@ defmodule H.CodeMode.Prompt do
   not confine host effects. Discovery is not authority: current grants are checked at
   dispatch. Namespaces group existing authorized functions; they do not establish
   connections or enable integrations. Only advertised functions are available via tools;
-  coordinator-owned controls remain direct tools when offered.
+  direct coordinator controls remain available when offered.
+  Live waits, where advertised, retain the runner and share the 120-second
+  invocation deadline, with at most 32 concurrent calls and 256 total calls.
+  Use direct tools for longer, zero-worker parked waits. Describe each adapter
+  for its submission ownership or signal consumption contract before using it.
   Truncated evidence is incomplete. A per-file audit needs an explicit manifest and
   rubric; a report is not proof of semantic completeness. Interrupted source is never
   automatically restarted, and live calls are not durable JavaScript continuations.

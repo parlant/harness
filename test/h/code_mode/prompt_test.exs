@@ -161,7 +161,7 @@ defmodule H.CodeMode.PromptTest do
     end
   end
 
-  test "only exposure retains unavailable coordinator controls as direct tools" do
+  test "only exposure retains direct controls for durable parking and broader modes" do
     modules = CodeMode.tools()
     tools = Map.new(modules, &{&1.name(), &1})
     scope = %{capabilities: Map.keys(tools), tools: tools}
@@ -177,8 +177,8 @@ defmodule H.CodeMode.PromptTest do
     assert %{name: "wait_signal"} in offered
     refute %{name: "read"} in offered
     text = Prompt.render(scope, code_mode_exposure: :only)
-    refute text =~ "agents.wait"
-    refute text =~ "signals.wait"
+    assert text =~ "agents.wait"
+    assert text =~ "signals.wait"
   end
 
   describe "prepare_context/2" do

@@ -23,7 +23,7 @@ defmodule H.CodeMode.CatalogueTest do
           "read",
           "h.fs.read",
           "fs.read@1",
-          "agents.start",
+          "agents.abort",
           "Elixir.H.Tools.Read",
           :read,
           nil
@@ -142,23 +142,32 @@ defmodule H.CodeMode.CatalogueTest do
     assert {:ok, %{"definitions" => [_]}} = Catalogue.describe(["fs.read", "fs.read"], @names)
   end
 
-  test "coordinator-owned controls stay direct and are absent from live discovery" do
+  test "wait adapters resolve under exact underlying grants and publish narrowed schemas" do
     modules = H.Harness.CodeMode.tools()
-    assert H.Tools.Subagent in modules
-    assert H.Tools.WaitSignal in modules
     tools = Map.new(modules, &{&1.name(), &1})
 
     for scope <- [@names, %{capabilities: @names, tools: tools}] do
-      for id <- ["agents.wait", "signals.wait"] do
-        assert {:error, "function unavailable"} = Catalogue.resolve(id, scope)
-        assert {:error, "function unavailable"} = Catalogue.describe([id], scope)
-        refute id in Catalogue.function_ids(scope)
+      for mode <- ["wait", "start", "await"] do
+        id = "agents." <> mode
+        assert {:ok, H.Tools.Subagent, %{"mode" => ^mode}} = Catalogue.resolve(id, scope)
+        assert {:ok, %{"definitions" => [definition]}} = Catalogue.describe([id], scope)
+        schema = definition["input_schema"]
+        refute Map.has_key?(schema["properties"], "mode")
+
+        assert schema["required"] ==
+                 if(mode == "await", do: ["session_id", "request_id"], else: ["prompt"])
+
+        assert definition["wait_behavior"] == "resident_invocation"
+        assert id in Catalogue.function_ids(scope)
       end
 
-      assert {:ok, %{"results" => []}} = Catalogue.search("subagent", scope)
-      assert {:ok, %{"results" => results}} = Catalogue.search("wait_signal", scope)
-      refute Enum.any?(results, &(&1["id"] in ["agents.wait", "signals.wait"]))
+      assert {:ok, H.Tools.WaitSignal, %{}} = Catalogue.resolve("signals.wait", scope)
+      assert {:ok, %{"definitions" => [signal]}} = Catalogue.describe(["signals.wait"], scope)
+      assert signal["input_schema"]["properties"]["timeout_ms"]["maximum"] == 120_000
     end
+
+    assert {:error, _} = Catalogue.resolve("agents.wait", ["read"])
+    assert {:error, _} = Catalogue.resolve("signals.wait", ["read"])
   end
 
   defp first_id(query) do

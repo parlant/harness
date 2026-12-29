@@ -4,10 +4,10 @@ defmodule H.CodeMode.Catalogue.Snapshot do
   alias H.CodeMode.Catalogue.{Builtins, Ranker}
 
   @reserved_names ~w(read write edit bash search_history subagent wait_signal code discover)
-  @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait signals.wait)
+  @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait agents.start agents.await signals.wait)
   @max_metadata_bytes 8_388_608
   # Bump when rendering/search contracts change incompatibly with issued cursors.
-  @presentation_version 3
+  @presentation_version 4
   @metadata_keys [:id, :summary, :aliases, :tags, :version]
   @callbacks [name: 0, description: 0, parameters_schema: 0, replay: 0, mutating?: 0, execute: 2]
 
@@ -59,6 +59,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
       |> Enum.reduce_while({:ok, []}, fn {name, module}, {:ok, acc} ->
         case entry(name, module) do
           {:ok, nil} -> {:cont, {:ok, acc}}
+          {:ok, entries} when is_list(entries) -> {:cont, {:ok, entries ++ acc}}
           {:ok, entry} -> {:cont, {:ok, [entry | acc]}}
           error -> {:halt, error}
         end
@@ -71,10 +72,10 @@ defmodule H.CodeMode.Catalogue.Snapshot do
   defp entries(_), do: {:ok, []}
 
   defp entry(name, module) when is_binary(name) and is_atom(module) do
-    builtin = Enum.find(Builtins.entries(), &(&1.name == name and &1.module == module))
+    builtins = Enum.filter(Builtins.entries(), &(&1.name == name and &1.module == module))
 
     cond do
-      builtin != nil -> {:ok, builtin}
+      builtins != [] -> {:ok, builtins}
       name in @reserved_names or module in [H.Tools.Code, H.Tools.Discover] -> {:ok, nil}
       not Code.ensure_loaded?(module) -> {:ok, nil}
       not function_exported?(module, :code_mode, 0) -> {:ok, nil}

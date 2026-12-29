@@ -38,7 +38,13 @@ defmodule H.CodeMode.Result do
     sanitized: :boolean,
     reason: :text
   ]
-  @agent_fields [status: :text, child_session_id: :id, session_id: :id, request_id: :id]
+  @agent_fields [
+    status: :text,
+    child_session_id: :id,
+    session_id: :id,
+    conversation_id: :id,
+    request_id: :id
+  ]
 
   @doc "Projects public tool output into a bounded live result, without durable inner-call identity."
   @spec from_output(String.t(), map()) :: map()
@@ -90,8 +96,9 @@ defmodule H.CodeMode.Result do
   defp value("exec.bash", details, text),
     do: Map.put(project(details, @bash_fields), "content", text)
 
-  defp value("agents.wait", details, text),
-    do: Map.put(project(details, @agent_fields), "answer", text)
+  defp value(function, details, text)
+       when function in ["agents.wait", "agents.start", "agents.await"],
+       do: Map.put(project(details, @agent_fields), "answer", text)
 
   defp value("fs.write", details, _text), do: project(details, path: :text, bytes: :integer)
 
