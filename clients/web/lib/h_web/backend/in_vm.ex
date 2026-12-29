@@ -130,6 +130,11 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def triage_branch(session_id, cid, params, opts \\ []) do
+    H.Daemon.triage_branch(session_id, cid, params, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
   def triage_session(session_id, params, opts \\ []) do
     H.Daemon.triage_session(session_id, params, daemon_opts(opts))
   end

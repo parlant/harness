@@ -667,32 +667,31 @@ defmodule HWeb.InboxComponents do
       )
 
     ~H"""
-    <.link
-      navigate={@href}
-      data-inbox-row="true"
-      data-inbox-row-id={"branch:#{@session.session_id}:#{@branch.id}"}
-      data-branch-session-id={@session.session_id}
-      data-branch-id={@branch.id}
-      data-attention={@branch.attention}
-      data-needs-attention={to_string(@branch.needs_attention)}
-      data-attention-target={to_string(@branch.needs_attention and is_nil(@session.parent))}
-      data-archived={to_string(@archived?)}
-      class={["inbox-row is-branch", @status_classes]}
-    >
-      <.status_indicator
-        attention={@branch.attention}
-        needs_attention={@branch.needs_attention}
-        archived={@archived?}
-        gate?={@gate?}
-      />
-      <div class="inbox-row-main">
+    <div class={["inbox-row is-branch", @status_classes]}>
+      <.link
+        navigate={@href}
+        data-inbox-row="true"
+        data-inbox-row-id={"branch:#{@session.session_id}:#{@branch.id}"}
+        data-branch-session-id={@session.session_id}
+        data-branch-id={@branch.id}
+        data-attention={@branch.attention}
+        data-needs-attention={to_string(@branch.needs_attention)}
+        data-attention-target={to_string(@branch.needs_attention and is_nil(@session.parent))}
+        data-archived={to_string(@archived?)}
+        class={["inbox-row-main", @status_classes]}
+      >
+        <.status_indicator
+          attention={@branch.attention}
+          needs_attention={@branch.needs_attention}
+          archived={@archived?}
+          gate?={@gate?}
+        />
         <div class="inbox-row-top">
-          <span class="inbox-row-name">{@label} <span class="mono">#{@branch.id}</span></span>
-          <span :if={@resume?} class="inbox-row-sid muted" title="Opens when you select the session">
-            Default
-          </span>
+          <span class="inbox-row-name">{@branch.title || @label}
+          <span class="mono">#{@branch.id}</span></span>
+          <span :if={@resume?} class="inbox-row-sid muted" title="Opens when you select the session">Default</span>
         </div>
-      </div>
+      </.link>
       <div class="inbox-row-tail">
         <span :if={@gate?} class="inbox-ready-tag mono">Needs action</span>
         <span
@@ -706,8 +705,38 @@ defmodule HWeb.InboxComponents do
           class="inbox-ready-tag mono"
         >ready</span>
         <span :if={@archived?} class="inbox-archived-tag mono">archived</span>
+        <form phx-submit="triage_branch" class="branch-controls">
+          <input type="hidden" name="sid" value={@session.session_id} />
+          <input type="hidden" name="cid" value={@branch.id} />
+          <input
+            aria-label={"Branch ##{@branch.id} name"}
+            name="title"
+            value={@branch.title || ""}
+            placeholder="Name branch"
+            maxlength="120"
+          />
+          <button type="submit">Save name</button>
+        </form>
+        <button
+          type="button"
+          phx-click="triage_branch"
+          phx-value-sid={@session.session_id}
+          phx-value-cid={@branch.id}
+          phx-value-needs_attention={to_string(!@branch.needs_attention)}
+        >
+          {if @branch.needs_attention, do: "Mark read", else: "Needs attention"}
+        </button>
+        <button
+          type="button"
+          phx-click="triage_branch"
+          phx-value-sid={@session.session_id}
+          phx-value-cid={@branch.id}
+          phx-value-archived={to_string(!@branch.archived)}
+        >
+          {if @branch.archived, do: "Restore", else: "Archive"}
+        </button>
       </div>
-    </.link>
+    </div>
     """
   end
 

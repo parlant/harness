@@ -115,9 +115,18 @@ defmodule HWeb.CatalogStateTest do
                  id: "9",
                  attention: "running",
                  needs_attention: true,
-                 activity_label: "approval"
+                 activity_label: "approval",
+                 title: nil,
+                 archived: false
                },
-               %{id: "5", attention: "error", needs_attention: false, activity_label: nil}
+               %{
+                 id: "5",
+                 attention: "error",
+                 needs_attention: false,
+                 activity_label: nil,
+                 title: nil,
+                 archived: false
+               }
              ]
 
       legacy = CatalogState.normalize_session(%{"root_conversation_id" => "5"})

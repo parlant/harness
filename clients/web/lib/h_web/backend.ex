@@ -33,6 +33,8 @@ defmodule HWeb.Backend do
   @callback list_all_stock_models(keyword()) :: {:ok, [map()]} | {:error, term()}
   @callback execute_command(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback deliver_signal(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback triage_branch(String.t(), String.t(), map(), keyword()) ::
+              {:ok, %{session: map()}} | {:error, term()}
   @callback triage_session(String.t(), map(), keyword()) ::
               {:ok, %{session: map()}} | {:error, term()}
   @callback stop_session(String.t(), map(), keyword()) ::
@@ -150,6 +152,9 @@ defmodule HWeb.Backend do
 
   def deliver_signal(session_id, params, opts \\ []),
     do: impl().deliver_signal(session_id, params, opts)
+
+  def triage_branch(session_id, cid, params, opts \\ []),
+    do: impl().triage_branch(session_id, cid, params, opts)
 
   def triage_session(session_id, params, opts \\ []),
     do: impl().triage_session(session_id, params, opts)

@@ -20,7 +20,9 @@ defmodule HWeb.CatalogState do
           id: String.t(),
           attention: String.t(),
           activity_label: String.t() | nil,
-          needs_attention: boolean()
+          needs_attention: boolean(),
+          title: String.t() | nil,
+          archived: boolean()
         }
 
   @type session :: %{
@@ -233,6 +235,22 @@ defmodule HWeb.CatalogState do
   @spec subsession_count([session()]) :: non_neg_integer()
   def subsession_count(sessions) when is_list(sessions) do
     Enum.count(sessions, &subsession?/1)
+  end
+
+  @doc "Returns a branch row, including a root-only fallback before its first edit."
+  def branch(session, cid) when is_map(session) do
+    id = to_string(cid)
+
+    Enum.find(Map.get(session, :branches, []), &(&1.id == id)) ||
+      if id == Map.get(session, :root_conversation_id) do
+        %{
+          id: id,
+          title: nil,
+          archived: Map.get(session, :archived, false),
+          needs_attention: Map.get(session, :needs_attention, false),
+          attention: Map.get(session, :attention, "idle")
+        }
+      end
   end
 
   @doc "Returns true if a top-level session or any of its branches needs Inbox attention."
@@ -674,13 +692,15 @@ defmodule HWeb.CatalogState do
             if(not archived?,
               do: normalize_non_empty_string(get_atom_or_str(row, :activity_label))
             ),
-          needs_attention: not archived? and get_atom_or_str(row, :needs_attention) == true
+          needs_attention: not archived? and get_atom_or_str(row, :needs_attention) == true,
+          title: normalize_non_empty_string(get_atom_or_str(row, :title)),
+          archived: archived?
         }
       end
       |> Enum.uniq_by(& &1.id)
 
     case branches do
-      [_, _ | _] -> branches
+      [_ | _] -> branches
       _ -> []
     end
   end

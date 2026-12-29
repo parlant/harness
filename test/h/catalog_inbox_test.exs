@@ -147,6 +147,69 @@ defmodule H.CatalogInboxTest do
     }
   end
 
+  test "branch triage edits an unloaded root, persists, and survives runtime reports" do
+    ctx = start_daemon_stack([])
+
+    {:ok, _} =
+      Catalog.put_session(ctx.catalog, %{session_id: "branch-metadata", cwd: ctx.cwd_a})
+
+    url = "#{ctx.base_url}/api/v1/sessions/branch-metadata/branches/1/triage"
+    post = fn body -> Req.post!(url, headers: ctx.headers, json: body, retry: false) end
+
+    assert post.(%{"title" => "\n Alpha  branch \t"}).status == 200
+
+    assert %{"title" => "Alpha  branch", "archived" => true, "needs_attention" => false} =
+             hd(post.(%{"archived" => true}).body["session"]["branches"])
+
+    assert post.(%{"archived" => false, "needs_attention" => true}).status == 200
+
+    assert post.(%{"needs_attention" => false}).body["session"]["branches"]
+           |> hd()
+           |> Map.fetch!("needs_attention") == false
+
+    assert post.(%{}).status == 422
+    assert post.(%{"title" => String.duplicate("x", 300)}).status == 422
+
+    assert Req.post!("#{ctx.base_url}/api/v1/sessions/branch-metadata/branches/2/triage",
+             headers: ctx.headers,
+             json: %{"title" => "missing"},
+             retry: false
+           ).status == 404
+
+    assert post.(%{"archived" => true}).status == 200
+
+    assert post.(%{"archived" => false}).body["session"]["branches"]
+           |> hd()
+           |> Map.fetch!("needs_attention") == false
+
+    assert Req.post!("#{ctx.base_url}/api/v1/sessions/branch-metadata/branches/nope/triage",
+             headers: ctx.headers,
+             json: %{"title" => "invalid"},
+             retry: false
+           ).status == 422
+
+    assert [] == Registry.lookup(ctx.registry, {:session, "branch-metadata"})
+
+    {:ok, _} = Catalog.report_runtime(ctx.catalog, "branch-metadata", %{branches: []})
+
+    assert {:ok, entry} = Catalog.get_session("branch-metadata", ctx.catalog_table)
+    assert [%{title: "Alpha  branch", needs_attention: false}] = entry.branches
+
+    # A fresh catalog instance loads the same durable metadata without opening the session.
+    another_table = :"h_catalog_reload_#{ctx.id}"
+
+    start_supervised!(
+      {Catalog,
+       data_dir: ctx.data_dir, name: nil, table: another_table, pubsub: nil, registry: nil},
+      id: {:catalog_reload, ctx.id}
+    )
+
+    assert {:ok, reloaded} = Catalog.get_session("branch-metadata", another_table)
+
+    assert [%{title: "Alpha  branch", archived: false, needs_attention: false}] =
+             reloaded.branches
+  end
+
   defp cmd(req_id, command, cid, args) do
     %{
       "version" => 1,

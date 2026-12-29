@@ -2852,10 +2852,67 @@
     border-left: 2px solid var(--h-border);
   }
 
+  .branch-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .branch-controls input {
+    min-width: 0;
+    width: 110px;
+    padding: 2px 4px;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--h-border);
+    border-radius: 4px;
+  }
+
+  .branch-controls button, .branch-switcher-item > button {
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--accent);
+  }
+
+  .branch-switcher-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .branch-switcher-item .branch-link {
+    flex: 1 1 100%;
+  }
+
+  .current-branch-badge {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
   .inbox-row.is-branch {
-    height: 36px;
+    height: auto;
+    min-height: 36px;
+    flex-wrap: wrap;
     font-size: 13px;
   }
+
+  .inbox-row.is-branch .inbox-row-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .inbox-row.is-branch .inbox-row-tail {
+    flex-wrap: wrap;
+    max-width: none;
+    overflow: visible;
+  }
+
 
   .inbox-subsession-list {
     list-style: none;

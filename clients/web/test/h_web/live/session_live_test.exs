@@ -6,6 +6,31 @@ defmodule HWeb.SessionLiveTest do
 
   import Phoenix.LiveViewTest
 
+  test "branch controls update current and switcher rows without navigating", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+
+    assert has_element?(view, "#branches-list .current-branch-badge", "Current branch")
+    assert has_element?(view, "#branches-list input[name=title]")
+
+    view |> form("#branches-list form", %{"title" => "Review notes"}) |> render_submit()
+    assert has_element?(view, "#branches-list .branch-link", "Review notes")
+
+    view |> element("#branches-list [phx-value-needs_attention=false]") |> render_click()
+
+    assert has_element?(
+             view,
+             "#branches-list [phx-value-needs_attention=true]",
+             "Needs attention"
+           )
+
+    view |> element("#branches-list [phx-value-archived=true]") |> render_click()
+    assert has_element?(view, "#branches-list [phx-value-archived=false]", "Restore")
+    assert has_element?(view, "#branches-list .branch-link", "Review notes")
+  end
+
   test "bare routes resume the newest branch without retargeting an open transcript", ctx do
     opts = ctx.daemon_opts
     {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)

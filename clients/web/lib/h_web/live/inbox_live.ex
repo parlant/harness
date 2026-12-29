@@ -110,6 +110,15 @@ defmodule HWeb.InboxLive do
     end
   end
 
+  def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
+    attrs = HWeb.BranchTriage.params(params)
+
+    case Backend.triage_branch(sid, cid, attrs) do
+      {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
+      {:error, reason} -> {:noreply, assign(socket, :error_banner, format_error(reason))}
+    end
+  end
+
   def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
 
   def handle_event("stop_session", %{"sid" => sid}, socket) when is_binary(sid) do

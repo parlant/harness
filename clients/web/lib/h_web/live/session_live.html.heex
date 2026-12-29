@@ -808,7 +808,7 @@
           <div class="sidebar-section sidebar-divider">
             <h3 class="section-title">Conversations</h3>
             <ul id="branches-list" class="branch-list">
-              <li :for={conv <- @conversations}>
+              <li :for={conv <- @conversations} class="branch-switcher-item">
                 <.link
                   patch={
                     InboxFilter.session_path(@session_id, @inbox_filter, @from_inbox?, conv.id)
@@ -818,11 +818,53 @@
                     if(to_string(conv.id) == @conversation_id, do: "is-active")
                   ]}
                 >
-                  <span>#{conv.id}</span>
-                  <span :if={conv.parent} class="muted">
-                    from #{conv.parent.conversation_id}@#{conv.parent.at}
-                  </span>
+                  <span>{(CatalogState.branch(@session || %{}, conv.id) || %{})[:title] ||
+                    if conv.parent, do: "Branch", else: "Original branch"} #{conv.id}</span>
+                  <span :if={conv.parent} class="muted">from #{conv.parent.conversation_id}@#{conv.parent.at}</span>
                 </.link>
+                <div :if={to_string(conv.id) == @conversation_id} class="current-branch-badge">
+                  Current branch
+                </div>
+                <form phx-submit="triage_branch" class="branch-controls">
+                  <input type="hidden" name="cid" value={conv.id} />
+                  <input
+                    name="title"
+                    aria-label={"Branch #{conv.id} name"}
+                    value={(CatalogState.branch(@session || %{}, conv.id) || %{})[:title] || ""}
+                    placeholder="Name branch"
+                    maxlength="120"
+                  />
+                  <button type="submit">Save name</button>
+                </form>
+                <button
+                  type="button"
+                  phx-click="triage_branch"
+                  phx-value-cid={conv.id}
+                  phx-value-needs_attention={
+                    to_string(
+                      !((CatalogState.branch(@session || %{}, conv.id) || %{})[:needs_attention] ==
+                          true)
+                    )
+                  }
+                >
+                  {if (CatalogState.branch(@session || %{}, conv.id) || %{})[:needs_attention],
+                    do: "Mark read",
+                    else: "Needs attention"}
+                </button>
+                <button
+                  type="button"
+                  phx-click="triage_branch"
+                  phx-value-cid={conv.id}
+                  phx-value-archived={
+                    to_string(
+                      !((CatalogState.branch(@session || %{}, conv.id) || %{})[:archived] == true)
+                    )
+                  }
+                >
+                  {if (CatalogState.branch(@session || %{}, conv.id) || %{})[:archived],
+                    do: "Restore",
+                    else: "Archive"}
+                </button>
               </li>
             </ul>
           </div>

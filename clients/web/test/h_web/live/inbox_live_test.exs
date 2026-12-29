@@ -66,7 +66,7 @@ defmodule HWeb.InboxLiveTest do
       base_path = ~p"/sessions/#{sid}?#{navigation}"
       error_path = ~p"/sessions/#{sid}/conversations/1?#{navigation}"
 
-      wait_until(fn -> has_element?(view, branch.(1), "model_error") end)
+      wait_until(fn -> has_element?(view, branch.(1) <> " + .inbox-row-tail", "model_error") end)
       assert has_element?(view, row <> ~s([href="#{base_path}"][data-attention-target="false"]))
       assert has_element?(view, row <> ".is-error .inbox-status-error")
       assert has_element?(view, row <> " .inbox-detail-badge", "model_error")
@@ -78,22 +78,27 @@ defmodule HWeb.InboxLiveTest do
       assert view
              |> render()
              |> LazyHTML.from_fragment()
-             |> LazyHTML.query(".inbox-branch-list a")
+             |> LazyHTML.query(".inbox-branch-list [data-inbox-row-id]")
              |> LazyHTML.attribute("data-inbox-row-id") ==
                Enum.map(5..1//-1, &"branch:#{sid}:#{&1}")
 
       assert has_element?(view, branch.(5), "Default")
       refute has_element?(view, branch.(1), "Default")
       assert has_element?(view, branch.(5) <> ".is-processing .inbox-status-running")
-      assert has_element?(view, branch.(4) <> ".needs-attention .inbox-ready-tag", "ready")
 
       assert has_element?(
                view,
-               branch.(3) <> ".needs-attention:not(.is-processing) .inbox-ready-tag",
+               branch.(4) <> ".needs-attention + .inbox-row-tail .inbox-ready-tag",
+               "ready"
+             )
+
+      assert has_element?(
+               view,
+               branch.(3) <> ".needs-attention + .inbox-row-tail .inbox-ready-tag",
                "Needs action"
              )
 
-      assert has_element?(view, branch.(3), "approval · write")
+      assert has_element?(view, branch.(3) <> " + .inbox-row-tail", "approval · write")
       assert has_element?(view, branch.(2) <> ".is-processing .inbox-status-retrying")
 
       assert has_element?(
@@ -103,7 +108,7 @@ defmodule HWeb.InboxLiveTest do
 
       assert has_element?(view, branch.(1), "Original branch #1")
       refute has_element?(view, "#inbox-filter-subsessions")
-      refute has_element?(view, ".inbox-branch-list [phx-click]")
+      assert has_element?(view, ".inbox-branch-list [phx-click=triage_branch]")
 
       view
       |> element(~s([data-session-row="#{sid}"] [phx-click="toggle_attention"]), "Done")
@@ -112,6 +117,47 @@ defmodule HWeb.InboxLiveTest do
       refute has_element?(view, row)
       assert has_element?(view, "#inbox-topbar-attention", "1 attention")
       assert has_element?(view, "#inbox-filter .inbox-running-pill", "Running 1")
+    end
+
+    test "branch row controls rename, mark read and archive without changing session", ctx do
+      catalog = ctx.daemon_opts[:catalog]
+      sid = "branch-controls"
+      assert {:ok, _} = Catalog.put_session(catalog, %{session_id: sid, cwd: ctx.projects_dir})
+
+      assert {:ok, _} =
+               Catalog.report_runtime(catalog, sid, %{
+                 branches: [%{id: 2, attention: "idle"}, %{id: 1, attention: "idle"}]
+               })
+
+      conn = log_in_owner(ctx.conn, ctx.owner_token)
+      {:ok, view, _} = live(conn, ~p"/inbox")
+      row = ~s([data-inbox-row-id="branch:#{sid}:2"])
+
+      view |> form(row <> " + .inbox-row-tail form", %{"title" => "Follow up"}) |> render_submit()
+      assert has_element?(view, row, "Follow up")
+
+      view
+      |> element(row <> " + .inbox-row-tail [phx-value-needs_attention=true]")
+      |> render_click()
+
+      assert has_element?(view, row <> ~s([data-needs-attention="true"]))
+
+      view
+      |> element(row <> " + .inbox-row-tail [phx-value-needs_attention=false]")
+      |> render_click()
+
+      assert has_element?(view, row <> ~s([data-needs-attention="false"]))
+
+      view |> element(row <> " + .inbox-row-tail [phx-value-archived=true]") |> render_click()
+
+      assert has_element?(
+               view,
+               row <> ~s([data-archived="true"]) <> " + .inbox-row-tail",
+               "archived"
+             )
+
+      assert {:ok, session} = Catalog.get_session(sid, ctx.daemon_opts[:catalog_table])
+      assert session.archived == false
     end
 
     test "styles each settled branch from its own triage status and retains dismissed failure detail",
@@ -143,7 +189,7 @@ defmodule HWeb.InboxLiveTest do
       default = ~s(a[data-inbox-row-id="branch:#{sid}:2"])
 
       assert has_element?(view, session <> ".needs-attention.is-error")
-      assert has_element?(view, original <> ".needs-attention.is-error", "aborted")
+      assert has_element?(view, original <> ".needs-attention.is-error")
       assert has_element?(view, default <> ".is-cleared .inbox-status-muted")
       assert has_element?(view, default <> ".is-cleared", "Default")
 
@@ -156,7 +202,7 @@ defmodule HWeb.InboxLiveTest do
       assert has_element?(
                view,
                original <>
-                 ~s|.is-cleared:not(.is-error)[data-attention-target="false"] .inbox-detail-badge|,
+                 ~s|.is-cleared:not(.is-error)[data-attention-target="false"] + .inbox-row-tail .inbox-detail-badge|,
                "aborted"
              )
 
@@ -166,7 +212,13 @@ defmodule HWeb.InboxLiveTest do
 
       assert {:ok, _} = Catalog.set_archived(catalog, sid, true)
       view |> element("#inbox-filter-archived") |> render_click()
-      assert has_element?(view, original <> ".is-archived:not(.is-cleared)", "archived")
+
+      assert has_element?(
+               view,
+               original <> ".is-archived:not(.is-cleared) + .inbox-row-tail",
+               "archived"
+             )
+
       refute has_element?(view, original <> " .inbox-detail-badge")
     end
 

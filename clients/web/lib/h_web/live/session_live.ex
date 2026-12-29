@@ -498,6 +498,21 @@ defmodule HWeb.SessionLive do
      })}
   end
 
+  def handle_event("triage_branch", %{"cid" => cid} = params, socket) do
+    sid = socket.assigns.session_id
+
+    case Backend.triage_branch(sid, cid, HWeb.BranchTriage.params(params)) do
+      {:ok, %{session: updated}} ->
+        {:noreply,
+         socket
+         |> apply_session_to_catalog(updated)
+         |> assign(session: CatalogState.normalize_session(updated), error_banner: nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, format_error(reason))}
+    end
+  end
+
   def handle_event("toggle_session_attention", _params, socket) do
     session = socket.assigns.session
 

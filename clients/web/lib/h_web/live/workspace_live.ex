@@ -324,6 +324,13 @@ defmodule HWeb.WorkspaceLive do
     end
   end
 
+  def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
+    case Backend.triage_branch(sid, cid, HWeb.BranchTriage.params(params)) do
+      {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+    end
+  end
+
   def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
 
   def handle_event("stop_session", %{"sid" => sid}, socket) when is_binary(sid) do

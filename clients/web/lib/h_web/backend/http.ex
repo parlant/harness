@@ -580,6 +580,18 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def triage_branch(session_id, cid, params, opts \\ []) do
+    with {:ok, %{"session" => session}} <-
+           request(
+             :post,
+             "/api/v1/sessions/#{URI.encode(session_id)}/branches/#{URI.encode(cid)}/triage",
+             Keyword.put(opts, :json, params)
+           ) do
+      {:ok, %{session: normalize_session(session)}}
+    end
+  end
+
+  @impl HWeb.Backend
   def triage_session(session_id, params, opts \\ []) do
     with {:ok, %{"session" => session}} <-
            request(
