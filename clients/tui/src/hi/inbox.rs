@@ -307,6 +307,7 @@ pub struct InboxState {
     sessions: HashMap<String, SessionSummary>,
     filter: InboxFilter,
     selected_id: Option<String>,
+    selected_branch: Option<String>,
     launch_env_id: String,
     launch_cwd: String,
     home_dir: Option<String>,
@@ -337,6 +338,7 @@ impl InboxState {
             sessions: HashMap::new(),
             filter: InboxFilter::Inbox,
             selected_id: preselect_sid,
+            selected_branch: None,
             launch_env_id,
             launch_cwd,
             home_dir,
@@ -446,6 +448,43 @@ impl InboxState {
     pub fn selected_session(&self) -> Option<&SessionSummary> {
         let sid = self.selected_id.as_deref()?;
         self.sessions.get(sid).filter(|s| self.is_visible(s))
+    }
+
+    /// Root remains actionable before the catalog reports a branch list.
+    pub fn selected_branch(&self) -> Option<(&SessionSummary, String)> {
+        let session = self.selected_session()?;
+        let cid = self
+            .selected_branch
+            .as_deref()
+            .filter(|id| {
+                session.branches.iter().any(|b| b.id == *id)
+                    || session.root_conversation_id.as_deref() == Some(*id)
+            })
+            .or(session.default_conversation_id())?;
+        Some((session, cid.to_owned()))
+    }
+
+    pub fn cycle_branch(&mut self) -> Option<String> {
+        let session = self.selected_session()?;
+        let mut ids: Vec<&str> = session.branches.iter().map(|b| b.id.as_str()).collect();
+        if let Some(root) = session.root_conversation_id.as_deref() {
+            if !ids.contains(&root) {
+                ids.push(root);
+            }
+        }
+        if ids.is_empty() {
+            ids.extend(session.default_conversation_id());
+        }
+        let current = self
+            .selected_branch
+            .as_deref()
+            .or(session.default_conversation_id());
+        let next = ids
+            .iter()
+            .position(|id| Some(*id) == current)
+            .map_or(0, |idx| (idx + 1) % ids.len());
+        self.selected_branch = Some(ids.get(next)?.to_string());
+        self.selected_branch.clone()
     }
 
     pub fn selected_id(&self) -> Option<&str> {
@@ -582,6 +621,7 @@ impl InboxState {
         {
             return;
         }
+        self.selected_branch = None;
         self.selected_id = ordered
             .iter()
             .find(|sid| {
@@ -609,6 +649,7 @@ impl InboxState {
             None if delta >= 0 => 0,
             None => ordered.len() - 1,
         };
+        self.selected_branch = None;
         self.selected_id = Some(ordered[next_idx].clone());
     }
 
@@ -659,6 +700,7 @@ impl InboxState {
                 }
             }
         };
+        self.selected_branch = None;
         self.selected_id = Some(next_sid.clone());
         true
     }
@@ -1019,6 +1061,26 @@ impl InboxState {
         let mut line = format!(
             "{mode} · j/k move · Tab next · Space attention · s stop · x archive · a all · t subsessions · Enter open · q quit"
         );
+        if let Some((session, cid)) = self.selected_branch() {
+            let branch = session.branches.iter().find(|b| b.id == cid);
+            let title = branch
+                .and_then(|b| b.title.as_deref())
+                .map(|t| format!(" {}", sanitize_single_line(t)))
+                .unwrap_or_default();
+            let archived = if branch
+                .is_some_and(|b| b.archived || b.attention.as_deref() == Some("archived"))
+            {
+                " [archived]"
+            } else {
+                ""
+            };
+            line.push_str(&format!(
+                " · branch #{}{}{} (b next · M mark · Z archive · R read · N name)",
+                sanitize_single_line(&cid),
+                title,
+                archived
+            ));
+        }
         if !note.trim().is_empty() {
             line.push_str(" · ");
             line.push_str(&sanitize_single_line(note));
@@ -1181,6 +1243,44 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn root_branch_fallback_and_selection_survive_catalog_updates() {
+        let mut inbox = InboxState::with_home("host".into(), "/tmp".into(), None, None);
+        let root = SessionSummary {
+            session_id: "s".into(),
+            cwd: "/tmp".into(),
+            root_conversation_id: Some("1".into()),
+            ..Default::default()
+        };
+        inbox.apply(CatalogUpdate::Snapshot(vec![root.clone()]));
+        assert_eq!(inbox.selected_branch().map(|(_, id)| id), Some("1".into()));
+        inbox.apply(CatalogUpdate::Upsert(Box::new(SessionSummary {
+            resume_conversation_id: Some("2".into()),
+            branches: vec![
+                crate::protocol::BranchSummary {
+                    id: "2".into(),
+                    title: None,
+                    attention: None,
+                    activity_label: None,
+                    needs_attention: true,
+                    archived: false,
+                },
+                crate::protocol::BranchSummary {
+                    id: "1".into(),
+                    title: None,
+                    attention: None,
+                    activity_label: None,
+                    needs_attention: false,
+                    archived: false,
+                },
+            ],
+            ..root
+        })));
+        assert_eq!(inbox.selected_branch().map(|(_, id)| id), Some("2".into()));
+        assert_eq!(inbox.cycle_branch().as_deref(), Some("1"));
+        assert_eq!(inbox.selected_branch().map(|(_, id)| id), Some("1".into()));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_session(
         id: &str,
@@ -1193,6 +1293,7 @@ mod tests {
         created_at: i64,
     ) -> SessionSummary {
         SessionSummary {
+            branches: vec![],
             session_id: id.to_string(),
             title: title.map(str::to_string),
             env_id: Some(env_id.to_string()),

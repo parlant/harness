@@ -167,6 +167,22 @@ pub struct SessionParent {
     pub depth: Option<u32>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BranchSummary {
+    #[serde(deserialize_with = "de_string_or_u64")]
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub attention: Option<String>,
+    #[serde(default)]
+    pub activity_label: Option<String>,
+    #[serde(default)]
+    pub needs_attention: bool,
+    #[serde(default)]
+    pub archived: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SessionSummary {
     pub session_id: String,
@@ -181,6 +197,8 @@ pub struct SessionSummary {
     pub root_conversation_id: Option<String>,
     #[serde(default)]
     pub resume_conversation_id: Option<String>,
+    #[serde(default)]
+    pub branches: Vec<BranchSummary>,
     #[serde(default)]
     pub created_at: Option<i64>,
     #[serde(default)]

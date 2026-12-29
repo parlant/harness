@@ -540,6 +540,39 @@ impl DaemonClient {
         Ok(resp.session)
     }
 
+    pub fn triage_branch(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+        title: Option<&str>,
+        archived: Option<bool>,
+        needs_attention: Option<bool>,
+    ) -> Result<SessionSummary, ClientError> {
+        #[derive(Deserialize)]
+        struct SessionResponse {
+            session: SessionSummary,
+        }
+        validate_path_segment("session_id", session_id)?;
+        validate_path_segment("conversation_id", conversation_id)?;
+        let path = format!(
+            "/api/v1/sessions/{}/branches/{}/triage",
+            percent_encode(session_id),
+            percent_encode(conversation_id)
+        );
+        let mut body = serde_json::Map::new();
+        if let Some(title) = title {
+            body.insert("title".into(), title.into());
+        }
+        if let Some(archived) = archived {
+            body.insert("archived".into(), archived.into());
+        }
+        if let Some(needs_attention) = needs_attention {
+            body.insert("needs_attention".into(), needs_attention.into());
+        }
+        let resp: SessionResponse = self.post_json(&path, &body)?;
+        Ok(resp.session)
+    }
+
     pub fn stop_session(
         &self,
         session_id: &str,

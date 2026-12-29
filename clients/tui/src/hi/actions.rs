@@ -127,6 +127,10 @@ pub enum Effect {
     Continue,
     Environments,
     Branch(String),
+    AttachBranch {
+        sid: String,
+        cid: String,
+    },
     Export {
         last: String,
         path: String,
@@ -145,6 +149,13 @@ pub enum Effect {
     TriageSession {
         sid: String,
         needs_attention: bool,
+    },
+    TriageBranch {
+        sid: String,
+        cid: String,
+        title: Option<String>,
+        archived: Option<bool>,
+        needs_attention: Option<bool>,
     },
     StopSession {
         sid: String,
@@ -588,6 +599,7 @@ pub fn execute(
         }
 
         Effect::Attach(sid) => attach_session_target(client, &sid, None),
+        Effect::AttachBranch { sid, cid } => attach_session_target(client, &sid, Some(&cid)),
 
         Effect::AttachConversation { sid, cid } => {
             attach_session_target(client, &sid, cid.as_deref())
@@ -1020,6 +1032,22 @@ pub fn execute(
             Ok(Reply::CatalogSession {
                 session: Box::new(session),
                 note,
+            })
+        }
+
+        Effect::TriageBranch {
+            sid,
+            cid,
+            title,
+            archived,
+            needs_attention,
+        } => {
+            let session = client
+                .triage_branch(&sid, &cid, title.as_deref(), archived, needs_attention)
+                .map_err(|e| format_client_error(&e))?;
+            Ok(Reply::CatalogSession {
+                session: Box::new(session),
+                note: format!("Updated branch #{}", sanitize_single_line(&cid)),
             })
         }
 
@@ -2161,6 +2189,7 @@ mod tests {
         // verify_created_target rejects sid mismatch, env_id mismatch, quarantined
         let mismatch_sid = CreateSessionResponse {
             session: SessionSummary {
+                branches: vec![],
                 session_id: "wrong-sid".to_string(),
                 title: None,
                 env_id: Some("host".to_string()),
@@ -2194,6 +2223,7 @@ mod tests {
 
         let mismatch_env = CreateSessionResponse {
             session: SessionSummary {
+                branches: vec![],
                 session_id: "expected-sid".to_string(),
                 title: None,
                 env_id: Some("remote".to_string()),

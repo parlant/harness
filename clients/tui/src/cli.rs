@@ -959,6 +959,7 @@ mod tests {
     fn pick_latest_session_skips_quarantined_when_healthy_available() {
         let mut sessions = vec![
             SessionSummary {
+                branches: vec![],
                 session_id: "old".to_string(),
                 title: None,
                 env_id: Some("host".to_string()),
@@ -983,6 +984,7 @@ mod tests {
                 cwd_exists: None,
             },
             SessionSummary {
+                branches: vec![],
                 session_id: "quar".to_string(),
                 title: None,
                 env_id: Some("host".to_string()),
@@ -1007,6 +1009,7 @@ mod tests {
                 cwd_exists: None,
             },
             SessionSummary {
+                branches: vec![],
                 session_id: "arch-user".to_string(),
                 title: None,
                 env_id: Some("host".to_string()),
@@ -1031,6 +1034,7 @@ mod tests {
                 cwd_exists: Some(true),
             },
             SessionSummary {
+                branches: vec![],
                 session_id: "arch-import".to_string(),
                 title: None,
                 env_id: Some("host".to_string()),
@@ -1181,6 +1185,7 @@ mod tests {
     fn pick_latest_session_skips_subsessions() {
         let mut sessions = vec![
             SessionSummary {
+                branches: vec![],
                 session_id: "root-old".to_string(),
                 title: Some("Root".to_string()),
                 env_id: Some("host".to_string()),
@@ -1201,6 +1206,7 @@ mod tests {
                 ..Default::default()
             },
             SessionSummary {
+                branches: vec![],
                 session_id: "sub-newer".to_string(),
                 title: Some("Subagent".to_string()),
                 env_id: Some("host".to_string()),

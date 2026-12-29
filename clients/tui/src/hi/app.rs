@@ -63,6 +63,9 @@ const COMMANDS: &[(&str, &str)] = &[
         "List harnesses or start a session with a specific harness",
     ),
     ("/name", "Show or rename session title"),
+    ("/branch-name", "Set the current branch title"),
+    ("/branch-archive", "Archive current branch (off to restore)"),
+    ("/branch-read", "Clear current branch attention"),
     ("/tree", "Browse turn-step tree across branches"),
     ("/fork", "Edit an earlier prompt on a new branch"),
     ("/branch", "Branch after a visible entry"),
@@ -206,6 +209,7 @@ struct PathLookup {
 struct InboxMode {
     state: InboxState,
     sub: CatalogSubscription,
+    name_draft: Option<String>,
 }
 
 struct Ui {
@@ -345,6 +349,7 @@ pub fn run_inbox(
         inbox: Some(InboxMode {
             state: inbox_state,
             sub: catalog_sub,
+            name_draft: None,
         }),
         entered_from_inbox: true,
         online: false,
@@ -690,14 +695,70 @@ impl Ui {
         self.inbox = Some(InboxMode {
             state: inbox_state,
             sub: catalog_sub,
+            name_draft: None,
         });
         self.entered_from_inbox = true;
         self.note.clear();
     }
 
+    fn inbox_name_key(&mut self, k: KeyEvent) {
+        let Some(inbox) = self.inbox.as_mut() else {
+            return;
+        };
+        let Some(draft) = inbox.name_draft.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => {
+                inbox.name_draft = None;
+                self.note = "Branch rename cancelled".into();
+            }
+            KeyCode::Backspace => {
+                draft.pop();
+            }
+            KeyCode::Char(ch)
+                if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) && draft.len() < 200 =>
+            {
+                draft.push(ch)
+            }
+            KeyCode::Enter => {
+                let title = inbox.name_draft.take().unwrap_or_default();
+                if let Some((sid, cid)) = inbox
+                    .state
+                    .selected_branch()
+                    .map(|(s, cid)| (s.session_id.clone(), cid))
+                {
+                    if !title.trim().is_empty() {
+                        self.start(
+                            Effect::TriageBranch {
+                                sid,
+                                cid,
+                                title: Some(title),
+                                archived: None,
+                                needs_attention: None,
+                            },
+                            None,
+                        );
+                    } else {
+                        self.note = "Branch name cannot be empty".into();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn inbox_key(&mut self, k: KeyEvent) {
         let is_ctrl_d = k.code == KeyCode::Char('d') && k.modifiers.contains(Mod::CONTROL);
         let is_ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(Mod::CONTROL);
+        if self
+            .inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.name_draft.is_some())
+        {
+            self.inbox_name_key(k);
+            return;
+        }
         if is_ctrl_d
             || is_ctrl_c
             || k.code == KeyCode::Esc
@@ -712,7 +773,6 @@ impl Ui {
         let Some(inbox) = self.inbox.as_mut() else {
             return;
         };
-
         match k.code {
             KeyCode::Down => {
                 inbox.state.move_selection(1);
@@ -745,7 +805,7 @@ impl Ui {
                     self.note = "No sessions needing attention".into();
                 }
             }
-            KeyCode::Char(' ' | 'm' | 'M') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
+            KeyCode::Char(' ' | 'm') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
                 let selected = inbox.state.selected_session().cloned();
                 let Some(session) = selected else {
                     self.note = "No session selected".into();
@@ -766,6 +826,47 @@ impl Ui {
                     Effect::TriageSession {
                         sid,
                         needs_attention: next_attention,
+                    },
+                    None,
+                );
+            }
+            KeyCode::Char('b') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
+                self.note = inbox.state.cycle_branch().map_or_else(
+                    || "No branch selected".into(),
+                    |cid| format!("Branch #{}", sanitize_single_line(&cid)),
+                );
+            }
+            KeyCode::Char('N') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
+                if inbox.state.selected_branch().is_some() {
+                    inbox.name_draft = Some(String::new());
+                    self.note = "Branch name: type title · Enter save · Esc cancel".into();
+                }
+            }
+            KeyCode::Char('M' | 'R' | 'Z') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
+                let Some((session, cid)) = inbox.state.selected_branch() else {
+                    self.note = "No branch selected".into();
+                    return;
+                };
+                if session.status.as_deref() == Some("archived") {
+                    self.note = "Imported archives are read-only".into();
+                    return;
+                }
+                let row = session.branches.iter().find(|b| b.id == cid);
+                let archived =
+                    row.is_some_and(|b| b.archived || b.attention.as_deref() == Some("archived"));
+                let (archive, attention) = match k.code {
+                    KeyCode::Char('Z') => (Some(!archived), None),
+                    KeyCode::Char('R') => (None, Some(false)),
+                    _ => (None, Some(!row.is_some_and(|b| b.needs_attention))),
+                };
+                let sid = session.session_id.clone();
+                self.start(
+                    Effect::TriageBranch {
+                        sid,
+                        cid,
+                        title: None,
+                        archived: archive,
+                        needs_attention: attention,
                     },
                     None,
                 );
@@ -854,9 +955,13 @@ impl Ui {
                     );
                     return;
                 }
-                let sid = session.session_id;
+                let sid = session.session_id.clone();
                 self.note = format!("Opening {}…", sanitize_single_line(&sid));
-                self.start(Effect::Attach(sid), None);
+                if let Some((_, cid)) = inbox.state.selected_branch() {
+                    self.start(Effect::AttachBranch { sid, cid }, None);
+                } else {
+                    self.start(Effect::Attach(sid), None);
+                }
             }
             KeyCode::Char('n' | 'N') if !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
                 let (env_id, cwd, cwd_exists) = inbox.state.new_session_workspace();
@@ -882,7 +987,15 @@ impl Ui {
     fn draw(&mut self, screen: &mut Screen) -> Result<(), String> {
         if let Some(inbox) = &self.inbox {
             let rendered = inbox.state.render(&self.config.theme);
-            let status = [inbox.state.status_line(&self.note)];
+            let note = if let Some(draft) = &inbox.name_draft {
+                format!(
+                    "Branch name: {}_ · Enter save · Esc cancel",
+                    sanitize_single_line(draft)
+                )
+            } else {
+                self.note.clone()
+            };
+            let status = [inbox.state.status_line(&note)];
             return local(screen.draw_inbox(
                 &rendered.rows,
                 rendered.selected_row,
@@ -2149,6 +2262,28 @@ impl Ui {
                 .collect(),
         );
     }
+    fn current_branch_triage(
+        &mut self,
+        title: Option<String>,
+        archived: Option<bool>,
+        needs_attention: Option<bool>,
+    ) {
+        if self.target.labels.is_imported_archive() {
+            self.note = "Imported archives are read-only".into();
+            return;
+        }
+        self.start(
+            Effect::TriageBranch {
+                sid: self.target.sid.clone(),
+                cid: self.target.cid.clone(),
+                title,
+                archived,
+                needs_attention,
+            },
+            None,
+        );
+    }
+
     fn command(&mut self, text: &str) {
         let (cmd, arg) = text
             .split_once(' ')
@@ -2466,6 +2601,20 @@ impl Ui {
             }
             "/name" if arg.is_empty() => self.start(Effect::ReadName, None),
             "/name" => self.start(Effect::Rename(Some(arg.to_owned())), None),
+            "/branch-name" => {
+                if arg.is_empty() {
+                    self.note = "Usage: /branch-name <title>".into();
+                } else {
+                    self.current_branch_triage(Some(arg.to_owned()), None, None);
+                }
+            }
+            "/branch-archive" => match arg {
+                "" => self.current_branch_triage(None, Some(true), None),
+                "off" => self.current_branch_triage(None, Some(false), None),
+                _ => self.note = "Usage: /branch-archive [off]".into(),
+            },
+            "/branch-read" if arg.is_empty() => self.current_branch_triage(None, None, Some(false)),
+            "/branch-read" => self.note = "Usage: /branch-read".into(),
             "/tree" => self.start(Effect::Tree, None),
             "/branches" => self.start(Effect::Branches, None),
             "/conv" if arg.parse::<u64>().is_ok() => {
@@ -5251,6 +5400,7 @@ mod tests {
                 .state
                 .apply(super::super::inbox::CatalogUpdate::Snapshot(vec![
                     crate::protocol::SessionSummary {
+                        branches: vec![],
                         session_id: "sess-1".into(),
                         title: Some("First".into()),
                         env_id: Some("host".into()),
@@ -5275,6 +5425,7 @@ mod tests {
                         cwd_exists: Some(true),
                     },
                     crate::protocol::SessionSummary {
+                        branches: vec![],
                         session_id: "sess-run".into(),
                         title: Some("Busy".into()),
                         env_id: Some("host".into()),
@@ -5299,6 +5450,7 @@ mod tests {
                         cwd_exists: Some(true),
                     },
                     crate::protocol::SessionSummary {
+                        branches: vec![],
                         session_id: "sess-2".into(),
                         title: Some("Second".into()),
                         env_id: Some("host".into()),
@@ -5323,6 +5475,7 @@ mod tests {
                         cwd_exists: Some(true),
                     },
                     crate::protocol::SessionSummary {
+                        branches: vec![],
                         session_id: "sess-q".into(),
                         title: Some("Broken".into()),
                         env_id: Some("host".into()),
@@ -5625,6 +5778,112 @@ mod tests {
         assert!(reqs[1].0.starts_with("POST /api/v1/sessions/sess-1/fork "));
         assert_eq!(reqs[1].1["cwd"], "/tmp/valid-dir");
         assert_eq!(reqs[1].1["conversation_id"], 1);
+    }
+
+    #[test]
+    fn branch_controls_post_exact_payloads_and_keep_session_open() {
+        let (srv, client) = TestServer::bind("branch-triage-controls");
+        let listener = srv.listener.try_clone().unwrap();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            while requests.len() < 7 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, body) = read_http_request(&mut stream);
+                if !head.starts_with("POST /api/v1/sessions/sess-1/branches/") {
+                    write_json_response(&mut stream, "404 Not Found", "{}");
+                    continue;
+                }
+                requests.push((
+                    head.lines().next().unwrap().to_string(),
+                    serde_json::from_str::<Value>(&body).unwrap(),
+                ));
+                write_json_response(&mut stream, "200 OK", &json!({"session": {
+                    "session_id": "sess-1", "cwd": "/tmp/proj", "root_conversation_id": "1",
+                    "branches": [{"id": "1", "needs_attention": false}, {"id": "2", "needs_attention": true}],
+                    "status": "ok"
+                }}).to_string());
+            }
+            requests
+        });
+        let (mut ui, mut screen) = make_ui(client, "sess-1", "1");
+        for invalid in [
+            "/branch-name",
+            "/branch-archive later",
+            "/branch-read later",
+        ] {
+            ui.command(invalid);
+            assert!(ui.note.starts_with("Usage:"), "{}", ui.note);
+            assert!(ui.job.is_none());
+        }
+        ui.command("/branch-name Root work");
+        wait_job_complete(&mut ui, &mut screen);
+        ui.command("/branch-archive");
+        wait_job_complete(&mut ui, &mut screen);
+        ui.command("/branch-archive off");
+        wait_job_complete(&mut ui, &mut screen);
+        ui.command("/branch-read");
+        wait_job_complete(&mut ui, &mut screen);
+        assert!(!ui.quit);
+        ui.enter_inbox();
+        let inbox = &mut ui.inbox.as_mut().unwrap().state;
+        inbox.apply(CatalogUpdate::Snapshot(vec![
+            crate::protocol::SessionSummary {
+                session_id: "sess-1".into(),
+                cwd: "/tmp/proj".into(),
+                root_conversation_id: Some("1".into()),
+                branches: vec![
+                    crate::protocol::BranchSummary {
+                        id: "1".into(),
+                        title: None,
+                        attention: Some("idle".into()),
+                        activity_label: None,
+                        needs_attention: false,
+                        archived: false,
+                    },
+                    crate::protocol::BranchSummary {
+                        id: "2".into(),
+                        title: None,
+                        attention: Some("idle".into()),
+                        activity_label: None,
+                        needs_attention: true,
+                        archived: false,
+                    },
+                ],
+                ..Default::default()
+            },
+        ]));
+        assert_eq!(inbox.cycle_branch().as_deref(), Some("2"));
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('R'), Mod::NONE));
+        wait_job_complete(&mut ui, &mut screen);
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('Z'), Mod::NONE));
+        wait_job_complete(&mut ui, &mut screen);
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('N'), Mod::NONE));
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('H'), Mod::NONE));
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('i'), Mod::NONE));
+        ui.inbox_key(KeyEvent::new(KeyCode::Enter, Mod::NONE));
+        wait_job_complete(&mut ui, &mut screen);
+        drop(ui);
+        let requests = handle.join().unwrap();
+        let bodies: Vec<Value> = requests.iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                json!({"title": "Root work"}),
+                json!({"archived": true}),
+                json!({"archived": false}),
+                json!({"needs_attention": false}),
+                json!({"needs_attention": false}),
+                json!({"archived": true}),
+                json!({"title": "Hi"})
+            ]
+        );
+        for (i, (head, _)) in requests.iter().enumerate() {
+            let cid = if i < 4 { "1" } else { "2" };
+            assert_eq!(
+                head,
+                &format!("POST /api/v1/sessions/sess-1/branches/{cid}/triage HTTP/1.1")
+            );
+        }
     }
 
     #[test]
