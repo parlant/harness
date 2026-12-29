@@ -128,9 +128,10 @@ defmodule H.CodeMode.CatalogueTest do
 
   test "definitions use the actual tool schema and replay/effect facts" do
     for {id, module, _} <- @bindings do
-      assert {:ok, %{"revision" => 1, "definitions" => [definition]}} =
+      assert {:ok, %{"revision" => revision, "definitions" => [definition]}} =
                Catalogue.describe([id], @names)
 
+      assert is_binary(revision) and byte_size(revision) == 64
       assert definition["id"] == id
       assert definition["mutating"] == module.mutating?()
       assert definition["replay_policy"] == Atom.to_string(module.replay())
