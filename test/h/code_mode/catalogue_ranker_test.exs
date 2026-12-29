@@ -27,6 +27,16 @@ defmodule H.CodeMode.CatalogueRankerTest do
     assert Ranker.rank(documents, query) == Ranker.rank(Enum.reverse(documents), query)
   end
 
+  test "preindexed ranking is equivalent and statistics use the filtered corpus only" do
+    documents = corpus(100)
+    {:ok, query} = Ranker.query("document")
+    indexed = Enum.map(documents, &Ranker.index/1)
+    assert Ranker.rank(documents, query) == Ranker.rank_indexed(indexed, query)
+
+    assert Ranker.rank(Enum.take(documents, 10), query) ==
+             Ranker.rank_indexed(Enum.take(indexed, 10), query)
+  end
+
   defp corpus(count) do
     target = %{
       "id" => "editor.target",

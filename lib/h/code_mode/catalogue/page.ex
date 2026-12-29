@@ -12,7 +12,8 @@ defmodule H.CodeMode.Catalogue.Page do
         limit: Keyword.get(opts, :limit, default_limit),
         max_bytes: Keyword.get(opts, :max_bytes, 65_536),
         cursor: Keyword.get(opts, :cursor),
-        namespace: Keyword.get(opts, :namespace)
+        namespace: Keyword.get(opts, :namespace),
+        include: Keyword.get(opts, :include, 0)
       }
 
       cond do
@@ -24,6 +25,9 @@ defmodule H.CodeMode.Catalogue.Page do
 
         not (is_nil(values.namespace) or valid_namespace?(values.namespace)) ->
           {:error, "invalid namespace"}
+
+        not (is_integer(values.include) and values.include in 0..2) ->
+          {:error, "include must be an integer in 0..2"}
 
         true ->
           {:ok, values}
@@ -39,12 +43,45 @@ defmodule H.CodeMode.Catalogue.Page do
   def valid_namespace?(_), do: false
 
   def render(items, key, revision, request, opts) do
+    with {:ok, page} <- prepare(items, key, revision, request, opts) do
+      render_prepared(page, opts.max_bytes)
+    end
+  end
+
+  # Preparation validates cursors even for batch operations that will not fit.
+  # Retain only the requested page, not another copy of the ranked corpus.
+  def prepare(items, key, revision, request, opts) do
     binding = Snapshot.digest(request)
 
     with {:ok, offset} <- offset(opts.cursor, revision, binding, length(items)) do
-      page = Enum.slice(items, offset, opts.limit)
-      fit(page, {key, revision, binding}, {offset, length(items)}, opts.max_bytes)
+      {:ok,
+       %{
+         items: Enum.slice(items, offset, opts.limit),
+         context: {key, revision, binding},
+         position: {offset, length(items)}
+       }}
     end
+  end
+
+  def render_prepared(page, max_bytes) do
+    fit(page.items, page.context, page.position, max_bytes)
+  end
+
+  # Bounded display hints are never a replacement for complete describe schemas.
+  def compact_text(nil, _, _), do: {"", false}
+
+  def compact_text(text, bytes, words) do
+    parts = String.split(text, ~r/\s+/u, trim: true)
+    word_bounded = parts |> Enum.take(words) |> Enum.join(" ")
+    prefix = binary_part(word_bounded, 0, min(byte_size(word_bounded), bytes))
+    bounded = valid_utf8_prefix(prefix)
+    {bounded, length(parts) > words or byte_size(word_bounded) > bytes}
+  end
+
+  defp valid_utf8_prefix(text) do
+    if String.valid?(text),
+      do: text,
+      else: valid_utf8_prefix(binary_part(text, 0, byte_size(text) - 1))
   end
 
   defp fit(items, context, position, max_bytes) do

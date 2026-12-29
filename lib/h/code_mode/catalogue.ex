@@ -24,6 +24,7 @@ defmodule H.CodeMode.Catalogue do
 
   @card_fields ~w(id version summary effects mutating replay_policy wait_behavior)
   @page_opts [:limit, :cursor, :max_bytes]
+  @execution_fields ~w(id version input_schema mutating replay_policy)
 
   @doc """
   Validates one ephemeral immutable catalogue for reuse within a preparation/request.
@@ -35,13 +36,22 @@ defmodule H.CodeMode.Catalogue do
   @spec snapshot(term()) :: {:ok, struct()} | {:error, String.t()}
   def snapshot(scope), do: Snapshot.build(scope)
 
-  @doc "Searches only the authorized corpus; supports limit, namespace, cursor and max_bytes."
+  @doc """
+  Searches the authorized corpus with limit, namespace, cursor, max_bytes and include.
+
+  `include` (0..2, default 0) adds compact contract text to that many top-ranked
+  matches, not every page. Signature/declaration/result semantics are capped at
+  512/2048/512 UTF-8 bytes and 64/256/64 whitespace-delimited words respectively.
+  `compact_truncated` explicitly marks shortened text. These are display hints,
+  not complete schemas; use describe for authoritative definitions.
+  """
   @spec search(term(), term(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def search(query, scope, opts \\ []) do
     with {:ok, query} <- Ranker.query(query),
-         {:ok, opts} <- Page.options(opts, [:namespace | @page_opts]),
-         {:ok, snapshot} <- Snapshot.build(scope) do
-      search_snapshot(query, snapshot, opts)
+         {:ok, opts} <- Page.options(opts, [:namespace, :include | @page_opts]),
+         {:ok, snapshot} <- Snapshot.build(scope),
+         {:ok, page} <- prepare_search(query, snapshot, opts) do
+      Page.render_prepared(page, opts.max_bytes)
     end
   end
 
@@ -52,6 +62,21 @@ defmodule H.CodeMode.Catalogue do
          {:ok, snapshot} <- Snapshot.build(scope) do
       cards = Enum.map(snapshot.records, &Map.take(&1.definition, @card_fields))
       Page.render(cards, "results", snapshot.revision, ["overview"], opts)
+    end
+  end
+
+  @doc "Lists sorted namespace/count summaries of authorized functions only, with bounded pagination."
+  @spec namespaces(term(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def namespaces(scope, opts \\ []) do
+    with {:ok, opts} <- Page.options(opts, @page_opts),
+         {:ok, snapshot} <- Snapshot.build(scope) do
+      Page.render(
+        namespace_summaries(snapshot),
+        "results",
+        snapshot.revision,
+        ["namespaces"],
+        opts
+      )
     end
   end
 
@@ -94,7 +119,13 @@ defmodule H.CodeMode.Catalogue do
     end
   end
 
-  @doc "Fingerprints one binding and its public contract, independent of unrelated grants."
+  @doc """
+  Fingerprints module identity, fixed arguments and execution-relevant contract fields.
+
+  Includes id, version, input_schema, mutating and replay_policy, not enrichment
+  prose or unrelated grants. Re-resolve current host authority before dispatch;
+  a fingerprint is not an authorization token.
+  """
   @spec fingerprint(term(), term()) :: {:ok, String.t()} | {:error, String.t()}
   def fingerprint(id, scope) do
     with {:ok, snapshot} <- Snapshot.build(scope),
@@ -103,7 +134,7 @@ defmodule H.CodeMode.Catalogue do
        Snapshot.digest([
          Atom.to_string(record.entry.module),
          record.entry.base,
-         record.definition
+         execution_contract(record.definition)
        ])}
     end
   end
@@ -122,26 +153,28 @@ defmodule H.CodeMode.Catalogue do
   def batch(requests, scope, opts \\ []) do
     with :ok <- requests_valid(requests),
          {:ok, opts} <- Page.options(opts, [:max_bytes]),
-         {:ok, snapshot} <- Snapshot.build(scope) do
-      batch_results(requests, snapshot, opts.max_bytes)
+         {:ok, snapshot} <- Snapshot.build(scope),
+         {:ok, pages} <- prepare_requests(requests, snapshot) do
+      batch_results(pages, snapshot, opts.max_bytes)
     end
   end
 
-  defp search_snapshot(query, snapshot, opts) do
+  defp prepare_search(query, snapshot, opts) do
     records = in_namespace(snapshot.records, opts.namespace)
     by_id = Map.new(records, &{&1.definition["id"], &1.definition})
 
     cards =
       records
-      |> Enum.map(& &1.definition)
-      |> Ranker.rank(query)
-      |> Enum.map(fn {id, _score} -> Map.take(by_id[id], @card_fields) end)
+      |> Enum.map(&record_index/1)
+      |> Ranker.rank_indexed(query)
+      |> Enum.with_index()
+      |> Enum.map(fn {{id, _score}, index} -> search_card(by_id[id], index < opts.include) end)
 
-    Page.render(
+    Page.prepare(
       cards,
       "results",
       snapshot.revision,
-      ["search", query.normalized, query.terms, opts.namespace],
+      ["search", query.normalized, query.terms, opts.namespace, opts.include],
       opts
     )
   end
@@ -173,7 +206,7 @@ defmodule H.CodeMode.Catalogue do
   defp requested_definitions(ids, snapshot) do
     Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, acc} ->
       case find(snapshot, id) do
-        {:ok, record} -> {:cont, {:ok, [record.definition | acc]}}
+        {:ok, record} -> {:cont, {:ok, [enrich(record.definition) | acc]}}
         error -> {:halt, error}
       end
     end)
@@ -197,9 +230,10 @@ defmodule H.CodeMode.Catalogue do
   defp validate_request(%{"op" => op} = request) do
     fields =
       case op do
-        "search" -> ~w(op query limit namespace cursor)
+        "search" -> ~w(op query limit namespace cursor include)
         "describe" -> ~w(op ids limit cursor)
         "overview" -> ~w(op limit cursor)
+        "namespaces" -> ~w(op limit cursor)
         "namespace" -> ~w(op name limit cursor)
         _ -> []
       end
@@ -211,24 +245,40 @@ defmodule H.CodeMode.Catalogue do
 
   defp validate_request(_), do: {:error, "invalid batch request"}
 
-  defp batch_results(requests, snapshot, budget) do
-    requests
+  defp prepare_requests(requests, snapshot) do
+    Enum.reduce_while(requests, {:ok, []}, fn request, {:ok, acc} ->
+      with {:ok, opts} <- request_options(request),
+           {:ok, page} <- prepare_operation(request, snapshot, opts) do
+        {:cont, {:ok, [page | acc]}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, pages} -> {:ok, Enum.reverse(pages)}
+      error -> error
+    end
+  end
+
+  defp batch_results(pages, snapshot, budget) do
+    pages
     |> Enum.with_index()
-    |> Enum.reduce_while({:ok, []}, fn {request, index}, {:ok, acc} ->
-      case run_request(request, snapshot, budget) do
-        {:ok, result} ->
-          results = Enum.reverse([%{"index" => index, "result" => result} | acc])
-          response = batch_response(results, snapshot.revision, length(requests))
+    |> Enum.reduce_while({:ok, []}, fn {page, index}, {:ok, acc} ->
+      # Reserve the exact enclosing JSON size before fitting this operation.
+      # Use the larger continuation shape so earlier results remain within cap
+      # if the following operation cannot fit.
+      placeholder = Enum.reverse([%{"index" => index, "result" => nil} | acc])
+      wrapper = batch_response(placeholder, snapshot.revision, length(pages))
 
-          if byte_size(JSON.encode!(response)) <= budget,
-            do: {:cont, {:ok, [%{"index" => index, "result" => result} | acc]}},
-            else: {:halt, {:ok, acc}}
+      reserve =
+        max(
+          encoded_size(wrapper),
+          encoded_size(%{wrapper | "truncated" => true, "next_index" => 8})
+        ) - 4
 
-        {:error, "response budget too small for a complete item"} when acc != [] ->
-          {:halt, {:ok, acc}}
-
-        error ->
-          {:halt, error}
+      case Page.render_prepared(page, budget - reserve) do
+        {:ok, result} -> {:cont, {:ok, [%{"index" => index, "result" => result} | acc]}}
+        {:error, "response budget too small for a complete item"} -> {:halt, {:ok, acc}}
       end
     end)
     |> case do
@@ -236,10 +286,7 @@ defmodule H.CodeMode.Catalogue do
         {:error, "response budget too small for a complete batch item"}
 
       {:ok, results} ->
-        {:ok, batch_response(Enum.reverse(results), snapshot.revision, length(requests))}
-
-      error ->
-        error
+        {:ok, batch_response(Enum.reverse(results), snapshot.revision, length(pages))}
     end
   end
 
@@ -252,28 +299,35 @@ defmodule H.CodeMode.Catalogue do
     }
   end
 
-  defp run_request(request, snapshot, budget) do
+  defp encoded_size(data), do: byte_size(JSON.encode!(data))
+
+  defp request_options(request) do
     opts =
-      for {wire, key} <- [{"limit", :limit}, {"cursor", :cursor}, {"namespace", :namespace}],
+      for {wire, key} <- [
+            {"limit", :limit},
+            {"cursor", :cursor},
+            {"namespace", :namespace},
+            {"include", :include}
+          ],
           Map.has_key?(request, wire),
           do: {key, request[wire]}
 
     default = if request["op"] == "describe", do: 20, else: 5
 
-    with {:ok, opts} <-
-           Page.options([{:max_bytes, budget} | opts], [:namespace | @page_opts], default) do
-      run_operation(request, snapshot, opts)
-    end
+    allowed =
+      if request["op"] == "search", do: [:namespace, :include | @page_opts], else: @page_opts
+
+    Page.options(opts, allowed, default)
   end
 
-  defp run_operation(%{"op" => "search", "query" => query}, snapshot, opts) do
-    with {:ok, query} <- Ranker.query(query), do: search_snapshot(query, snapshot, opts)
+  defp prepare_operation(%{"op" => "search", "query" => query}, snapshot, opts) do
+    with {:ok, query} <- Ranker.query(query), do: prepare_search(query, snapshot, opts)
   end
 
-  defp run_operation(%{"op" => "describe", "ids" => ids}, snapshot, opts) do
+  defp prepare_operation(%{"op" => "describe", "ids" => ids}, snapshot, opts) do
     with :ok <- ids_valid(ids),
          {:ok, definitions} <- requested_definitions(Enum.uniq(ids), snapshot) do
-      Page.render(
+      Page.prepare(
         definitions,
         "definitions",
         snapshot.revision,
@@ -283,19 +337,101 @@ defmodule H.CodeMode.Catalogue do
     end
   end
 
-  defp run_operation(%{"op" => "overview"}, snapshot, opts) do
+  defp prepare_operation(%{"op" => "overview"}, snapshot, opts) do
     cards = Enum.map(snapshot.records, &Map.take(&1.definition, @card_fields))
-    Page.render(cards, "results", snapshot.revision, ["overview"], opts)
+    Page.prepare(cards, "results", snapshot.revision, ["overview"], opts)
   end
 
-  defp run_operation(%{"op" => "namespace", "name" => name}, snapshot, opts) do
+  defp prepare_operation(%{"op" => "namespaces"}, snapshot, opts) do
+    Page.prepare(
+      namespace_summaries(snapshot),
+      "results",
+      snapshot.revision,
+      ["namespaces"],
+      opts
+    )
+  end
+
+  defp prepare_operation(%{"op" => "namespace", "name" => name}, snapshot, opts) do
     with :ok <- namespace_valid(name) do
       cards =
         snapshot.records |> in_namespace(name) |> Enum.map(&Map.take(&1.definition, @card_fields))
 
-      Page.render(cards, "results", snapshot.revision, ["namespace", name], opts)
+      Page.prepare(cards, "results", snapshot.revision, ["namespace", name], opts)
     end
   end
 
-  defp run_operation(_, _, _), do: {:error, "missing batch operation fields"}
+  defp prepare_operation(_, _, _), do: {:error, "missing batch operation fields"}
+
+  defp namespace_summaries(snapshot) do
+    snapshot.records
+    |> Enum.frequencies_by(fn record ->
+      hd(String.split(record.definition["id"], ".", parts: 2))
+    end)
+    |> Enum.sort()
+    |> Enum.map(fn {namespace, count} -> %{"namespace" => namespace, "count" => count} end)
+  end
+
+  defp search_card(definition, false), do: Map.take(definition, @card_fields)
+
+  defp search_card(definition, true) do
+    definition = enrich(definition)
+    {signature, signature_cut?} = Page.compact_text(definition["signature"], 512, 64)
+
+    {declaration, declaration_cut?} =
+      Page.compact_text(Map.get(definition, "declaration", signature), 2048, 256)
+
+    semantics = get_in(definition, ["result_contract", "semantics"])
+    {semantics, semantics_cut?} = Page.compact_text(semantics, 512, 64)
+
+    definition
+    |> Map.take(@card_fields)
+    |> Map.merge(%{
+      "signature" => signature,
+      "declaration" => declaration,
+      "result_semantics" => semantics,
+      "compact_truncated" => signature_cut? or declaration_cut? or semantics_cut?
+    })
+  end
+
+  defp record_index(%{index: index}), do: index
+  defp record_index(record), do: Ranker.index(record.definition)
+
+  defp enrich(definition) do
+    if Code.ensure_loaded?(H.CodeMode.Contracts) and
+         function_exported?(H.CodeMode.Contracts, :enrich, 1),
+       do: apply(H.CodeMode.Contracts, :enrich, [definition]),
+       else: definition
+  end
+
+  defp execution_contract(definition) do
+    definition
+    |> Map.take(@execution_fields)
+    |> Map.update!("input_schema", &execution_schema/1)
+  end
+
+  # Only schema positions are visited. A property literally called description,
+  # or a default/const/enum object containing that key, remains significant.
+  defp execution_schema(schema) when is_map(schema) do
+    schema
+    |> Map.drop(~w(description title examples $comment))
+    |> Map.new(fn
+      {key, schemas}
+      when key in ~w(properties patternProperties $defs definitions dependentSchemas dependencies) and
+             is_map(schemas) ->
+        {key, Map.new(schemas, fn {name, child} -> {name, execution_schema(child)} end)}
+
+      {key, schemas} when key in ~w(allOf anyOf oneOf prefixItems items) and is_list(schemas) ->
+        {key, Enum.map(schemas, &execution_schema/1)}
+
+      {key, child}
+      when key in ~w(items additionalItems additionalProperties unevaluatedProperties unevaluatedItems contains propertyNames not if then else contentSchema) ->
+        {key, execution_schema(child)}
+
+      pair ->
+        pair
+    end)
+  end
+
+  defp execution_schema(value), do: value
 end

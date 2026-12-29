@@ -29,7 +29,10 @@ defmodule H.CodeMode.Catalogue.Ranker do
   # Public only for synthetic corpus evaluation; documents are validated public
   # definitions. Returning IDs/scores here keeps benchmarks independent of tools.
   def rank(documents, query) do
-    indexed = Enum.map(documents, &index/1)
+    rank_indexed(Enum.map(documents, &index/1), query)
+  end
+
+  def rank_indexed(indexed, query) do
     count = length(indexed)
     average = Enum.reduce(indexed, 0, &(&1.length + &2)) / max(count, 1)
 
@@ -44,7 +47,7 @@ defmodule H.CodeMode.Catalogue.Ranker do
     |> Enum.sort_by(fn {id, score} -> {-score, id} end)
   end
 
-  defp index(document) do
+  def index(document) do
     terms =
       Enum.reduce(@weights, %{}, fn {field, weight}, acc ->
         document
