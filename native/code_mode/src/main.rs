@@ -222,11 +222,8 @@ fn run(
                 .send(Event::Call(output))
                 .map_err(|_| Failure::Protocol)?;
         } else {
-            if !pending.is_empty() {
-                return Err(Failure::Protocol);
-            }
             let response = serde_json::from_slice(&output).map_err(|_| Failure::InvalidResult)?;
-            validate_response(&response)?;
+            validate_response(&response, pending.len())?;
             return Ok(response);
         }
     }
@@ -295,10 +292,18 @@ fn validate_reply(bytes: &[u8]) -> Result<u32, Failure> {
     }
 }
 
-fn validate_response(value: &Value) -> Result<(), Failure> {
+fn validate_response(value: &Value, pending: usize) -> Result<(), Failure> {
     let obj = value.as_object().ok_or(Failure::InvalidResult)?;
     match obj.get("ok").and_then(Value::as_bool) {
-        Some(true) if obj.len() == 2 && obj.contains_key("value") => Ok(()),
+        Some(true) if obj.len() == 2 && obj.contains_key("value") => {
+            if pending == 0 {
+                Ok(())
+            } else {
+                Err(Failure::Protocol)
+            }
+        }
+        // A terminal error ends ownership even with outstanding wire calls.
+        // The parent owns callback cleanup; success must still drain all calls.
         Some(false) if obj.len() == 2 => {
             let error = obj
                 .get("error")
@@ -486,9 +491,33 @@ mod tests {
                 "ok": false, "error": {"code": code, "message": message}
             })
         };
-        assert!(validate_response(&error("c".repeat(80), "m".repeat(8192))).is_ok());
-        assert!(validate_response(&error("c".repeat(81), "message".into())).is_err());
-        assert!(validate_response(&error("code".into(), "☃".repeat(2731))).is_err());
+        assert!(validate_response(&error("c".repeat(80), "m".repeat(8192)), 0).is_ok());
+        assert!(validate_response(&error("c".repeat(81), "message".into()), 0).is_err());
+        assert!(validate_response(&error("code".into(), "☃".repeat(2731)), 0).is_err());
+    }
+
+    #[test]
+    fn only_valid_errors_can_finish_with_pending_calls() {
+        let success = json!({"ok": true, "value": null});
+        let error = json!({"ok": false, "error": {"code": "failed", "message": "root failed"}});
+        assert!(validate_response(&success, 0).is_ok());
+        assert!(matches!(
+            validate_response(&success, 1),
+            Err(Failure::Protocol)
+        ));
+        assert!(validate_response(&error, 32).is_ok());
+        for invalid in [
+            json!({"ok": false}),
+            json!({"ok": false, "value": null}),
+            json!({"ok": false, "error": {"code": "failed"}}),
+            json!({"ok": false, "error": {"code": "x".repeat(81), "message": "bad"}}),
+            json!({"ok": false, "error": {"code": "failed", "message": "bad"}, "extra": 0}),
+        ] {
+            assert!(matches!(
+                validate_response(&invalid, 1),
+                Err(Failure::InvalidResult)
+            ));
+        }
     }
 
     #[test]

@@ -181,16 +181,24 @@
     const api = query => call("$discover", query);
     let fn;
     try { fn = new AsyncFunction("input", "tools", "api", '"use strict";\n' + request.source); }
-    catch (reason) { outcome = {failure: "syntax_error", reason}; }
+    catch (reason) { closed = true; outcome = {failure: "syntax_error", reason}; }
     if (fn) {
       // Captured async wrapper awaits genuine promises, including host replies.
       (async () => {
         try { outcome = {failure: null, value: await fn(request.input, tools, api)}; }
-        catch (reason) { outcome = {failure: "javascript_error", reason}; }
+        catch (reason) {
+          // Only the root's uncaught failure terminates ownership. Individual
+          // rejections may still be caught while siblings and queued calls drain.
+          closed = true;
+          outcome = {failure: "javascript_error", reason};
+        }
       })();
     }
     return {
       next(hasUnhandled, unhandledReason) {
+        // A failed root never waits for host replies or dispatches queued work.
+        // The bridge is already closed before diagnostic reflection can run.
+        if (outcome && outcome.failure) return diagnostic(outcome.reason, outcome.failure);
         if (queue.length && active < 32) {
           active++;
           return shift(queue);
@@ -198,7 +206,6 @@
         if (outstanding) return undefined;
         if (!outcome) return null;
         closed = true;
-        if (outcome.failure) return diagnostic(outcome.reason, outcome.failure);
         if (hasUnhandled) return diagnostic(unhandledReason, "javascript_error");
         try { return '{"ok":true,"value":' + encode(outcome.value) + '}'; }
         catch (_) { return fail("invalid_result"); }

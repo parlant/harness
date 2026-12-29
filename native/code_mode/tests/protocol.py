@@ -107,10 +107,6 @@ class RunnerTests(unittest.TestCase):
         """, capabilities=["fs.read"], host=host)
         self.assertEqual(result, {"ok":True, "value":"early"})
         self.assertEqual([c["arguments"]["n"] for c in calls], [1,2])
-        calls.clear()
-        self.assert_error(execute("tools.fs.read({}); throw Error('fail');",
-                                capabilities=["fs.read"], host=host), "javascript_error")
-        self.assertEqual(len(calls), 1)
         def fail(call):
             return {"call":call["call"], "ok":False, "error":{"code":"oops", "message":"no"}}
         self.assert_error(execute("tools.fs.read({}); return 1;", capabilities=["fs.read"], host=fail),
@@ -134,24 +130,102 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result, {"ok":True, "value":{"text":"before"}})
         self.assertEqual(len(calls), 1)
 
-    def test_promise_all_rejection_drains_queued_effects(self):
+    def test_caught_promise_all_rejection_drains_all_64_calls(self):
         calls = []
         def host(call):
             calls.append(call)
             if call["call"] == 1:
                 return {"call":1, "ok":False, "error":{"code":"denied", "message":"no"}}
             return success(call, call["call"])
-        for catch in [False, True]:
-            calls.clear()
-            source = """
-              const work = Promise.all(Array.from({length:64}, (_,n) => tools.fs.read({n})));
-            """ + ("try { await work; } catch(e) { return e.code; }" if catch else "return await work;")
-            result = execute(source, capabilities=["fs.read"], host=host)
-            if catch:
-                self.assertEqual(result, {"ok":True, "value":"denied"})
-            else:
-                self.assert_error(result, "denied")
-            self.assertEqual([c["call"] for c in calls], list(range(1,65)))
+        result = execute("""
+          const work = Promise.all(Array.from({length:64}, (_,n) => tools.fs.read({n})));
+          try { await work; } catch(e) { return e.code; }
+        """, capabilities=["fs.read"], host=host)
+        self.assertEqual(result, {"ok":True, "value":"denied"})
+        self.assertEqual([c["call"] for c in calls], list(range(1,65)))
+
+    def assert_early_error(self, source, functions, reply_id, diagnostic):
+        # Leave siblings unanswered and stdin open. Final must arrive promptly,
+        # not at the 120s deadline, and no queued calls may follow the failure.
+        with start() as p:
+            try:
+                p.stdin.write(json.dumps(request(source, capabilities=["fs.read", "signals.wait"])).encode() + b"\n")
+                for call_id, function in enumerate(functions, 1):
+                    self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+                    call = json.loads(p.stdout.readline())
+                    self.assertEqual(call["call"], call_id)
+                    self.assertEqual(call["function"], function)
+                self.assertFalse(select.select([p.stdout], [], [], .05)[0])
+                p.stdin.write(json.dumps({"call":reply_id, "ok":False,
+                                         "error":diagnostic}).encode() + b"\n")
+                self.assertTrue(select.select([p.stdout], [], [], 3)[0])
+                self.assertEqual(json.loads(p.stdout.readline()), {"ok":False, "error":diagnostic})
+                self.assertEqual(p.wait(timeout=2), 0)
+                self.assertEqual(p.stdout.read(), b"")
+                self.assertEqual(p.stderr.read(), b"")
+            finally:
+                if p.poll() is None: p.kill(); p.wait()
+
+    def test_uncaught_promise_all_rejection_stops_queued_and_active_calls(self):
+        self.assert_early_error("""
+          return await Promise.all(Array.from({length:64}, (_,n) => tools.fs.read({n})));
+        """, ["fs.read"] * 32, 1, {"code":"denied", "message":"root failed"})
+
+    def test_pending_wait_does_not_hide_root_diagnostic(self):
+        self.assert_early_error("""
+          tools.signals.wait({topic:'never-replied'}).then(() => tools.fs.read({late:true}));
+          await tools.fs.read({});
+        """, ["signals.wait", "fs.read"], 2,
+            {"code":"missing_path", "message":"Supply input.path"})
+
+    def test_root_throw_stops_before_queued_dispatch(self):
+        self.assertEqual(execute("""
+          tools.signals.wait({topic:'never-dispatched'});
+          throw Error('root failed');
+        """, capabilities=["signals.wait"]),
+            {"ok":False, "error":{"code":"javascript_error", "message":"root failed"}})
+
+    def test_root_failure_closes_bridge_before_later_microtasks(self):
+        self.assertEqual(execute("""
+          const reason = Error('root failed');
+          Promise.resolve().then(() => {}).then(() => {}).then(() => {
+            tools.fs.read(new Proxy({}, {ownKeys() {
+              reason.message = 'bridge remained open';
+              return [];
+            }})).catch(() => {});
+          });
+          throw reason;
+        """, capabilities=["fs.read"]),
+            {"ok":False, "error":{"code":"javascript_error", "message":"root failed"}})
+
+    def test_detached_rejection_tracker_does_not_stop_draining(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            return success(call, None)
+        self.assertEqual(execute("""
+          Promise.reject('detached failure');
+          for (let n=0; n<64; n++) tools.fs.read({n});
+          return 'root succeeded';
+        """, capabilities=["fs.read"], host=host),
+            {"ok":False, "error":{"code":"javascript_error", "message":"detached failure"}})
+        self.assertEqual([c["call"] for c in calls], list(range(1,65)))
+
+    def test_root_diagnostic_extraction_closes_bridge_with_pending_calls(self):
+        self.assert_early_error("""
+          tools.signals.wait({topic:'never-replied'});
+          try { await tools.fs.read({}); }
+          catch (reason) {
+            throw new Proxy(reason, {getOwnPropertyDescriptor(target, key) {
+              tools.fs.read(new Proxy({}, {ownKeys() {
+                target.message = 'diagnostic dispatched work';
+                return [];
+              }})).catch(() => {});
+              return Reflect.getOwnPropertyDescriptor(target, key);
+            }});
+          }
+        """, ["signals.wait", "fs.read"], 2,
+            {"code":"root_error", "message":"original diagnostic"})
 
     def test_bridge_handles_and_intrinsics_are_private(self):
         source = """

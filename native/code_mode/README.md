@@ -86,7 +86,8 @@ The runner emits live host calls on stdout (IDs strictly increase from 1 to 256)
 {"call":1,"function":"fs.read","arguments":{"path":"README.md"}}
 ```
 
-The host sends exactly one response for each outstanding call on stdin:
+The host sends exactly one response for each outstanding call on stdin, unless
+an error final terminates the invocation first:
 
 ```json
 {"call":1,"ok":true,"value":{"text":"example"}}
@@ -98,7 +99,7 @@ Or rejects that promise with an `Error` carrying `code` and `message`:
 {"call":1,"ok":false,"error":{"code":"permission_denied","message":"Read denied"}}
 ```
 
-The final stdout frame retains the existing envelope:
+The final stdout frame retains the existing v2 envelope (no cancel frame):
 
 ```json
 {"ok":true,"value":{"text":"example"}}
@@ -122,6 +123,12 @@ the runner permits at most 32 outstanding wire calls, queues subsequent calls
 inside the guest, and accepts replies in any order. Frames are at most 1 MiB
 including LF. The native input queue is also bounded; unsolicited/flooded input
 is not supported. The protocol is invocation-local, never resumable.
+
+A valid error final may arrive while wire calls are still outstanding. It ends
+the invocation immediately: the host must stop replying and cancel/clean up its
+active callbacks. Success still requires all calls to drain. This is a semantic
+update to v2, not a new envelope or version; hosts must accept an error final
+with active calls rather than treating it as a protocol violation.
 
 Ordinary final success/errors exit 0. Exit code alone is not success: require one
 complete validated final frame. The main thread owns stdout and a **120-second
@@ -165,10 +172,17 @@ return {entries, reviewed: false};
 - At most **256 accepted calls total**, **32 outstanding wire calls**. Further
   accepted calls queue inside the guest until replies release slots. Limits
   include discovery. Invalid calls are rejected before consuming a call ID.
-- Returning or throwing with pending host calls **drains them**, including
-  promise continuations and queued calls, before final output. `Promise.all`
-  rejecting does not cancel its siblings. Unhandled rejections fail final output
-  with the safe public rejection diagnostic. There is no effect dispatch after final output.
+- A successful root return **drains** pending host calls, promise continuations
+  and queued calls before final output. Individual call rejections do not close
+  the bridge. A **caught** `Promise.all` rejection still drains its siblings.
+- An **uncaught root failure** closes the bridge as soon as the root failure is
+  observed and produces a terminal error without dispatching queued calls or
+  awaiting outstanding replies. Already sent calls may have external effects;
+  the parent owns cancellation/cleanup, not rollback. There is no effect dispatch
+  after final output.
+- Detached unhandled rejections are not an early termination signal: tracking
+  still allows later handlers and normal draining. Remaining unhandled rejections
+  fail final output with the safe public rejection diagnostic.
   A promise with neither jobs nor host calls capable of settling it fails with
   `pending_promise`; CPU/job/deadline limits terminate nonsettling work.
 
@@ -254,10 +268,12 @@ claimed. No continuation persistence, recovery or automatic replay exists.
 
 ## Evidence
 
-On macOS arm64, five Cargo tests, warning-free Clippy and formatting passed.
+On macOS arm64, six Cargo tests, warning-free Clippy and formatting passed.
 The black-box suite exercises real dynamic host-result branches, discovery,
 catchable structured errors, out-of-order replies, the 32/256 limits, unawaited
-calls/continuations, `Promise.all` rejection draining, hostile global mutation,
+calls/continuations, caught `Promise.all` rejection draining, uncaught root failure
+with outstanding/queued calls and pending waits, closed-bridge diagnostic
+extraction, hostile global mutation,
 malformed replies, pure JS, strict serialization, absent ambient authority,
 CPU/jobs/memory limits, EOF and no trailing frames. The opt-in slow cases exercise
 actual 120-second blocked-host/incomplete-input deadlines and the 121-second
