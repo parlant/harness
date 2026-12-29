@@ -3,8 +3,12 @@ defmodule H.Session.CodeMode.Live do
 
   alias H.{ExecutionEnv, Tool, WorkspaceLease}
   alias H.CodeMode.{Catalogue, Result}
-  alias H.Session.CodeMode
+  alias H.Session.{CodeMode, Server}
   alias H.Session.Server.Tools.Approval
+
+  @max_error_bytes 8192
+  @error_truncation "\n[Error message truncated]"
+  @error_fallback "Host tool call failed. Earlier effects remain; inspect arguments and retry explicitly."
 
   # The runtime invokes this closure synchronously in the outer tool worker.
   # Its identity is also checked by the coordinator: spawning a callback task
@@ -34,13 +38,13 @@ defmodule H.Session.CodeMode.Live do
   defp call(fence, context, function, args) do
     request = %{fence: fence, function: function, args: args, phase: :prepare}
 
-    with {:ok, dispatch} <- authorize_call(request),
+    with {:ok, dispatch} <- Server.authorize_code_call(fence.server, request),
          {:ok, env} <- bind_cwd(dispatch),
          {:ok, lease} <- acquire_lease(dispatch, env) do
       try do
         request = Map.merge(request, %{phase: :execute, fingerprint: dispatch.fingerprint})
 
-        with :ok <- authorize_call(request) do
+        with :ok <- Server.authorize_code_call(fence.server, request) do
           context =
             context
             |> Map.put(:env, env)
@@ -61,10 +65,6 @@ defmodule H.Session.CodeMode.Live do
       {:error, "interrupted", "Code invocation is no longer available. Submit new code."}
   end
 
-  defp authorize_call(%{fence: %{server: server}} = request) do
-    GenServer.call(server, {:code_mode_authorize, request})
-  end
-
   defp active_worker(fence, pid, state) do
     task = state.tasks[fence.task_id]
     worker = state.workers[fence.attempt_id]
@@ -74,7 +74,11 @@ defmodule H.Session.CodeMode.Live do
          match?(%{status: "running", checkpoint: %{"name" => "code"}}, task) and
          task.checkpoint["attempt_id"] == fence.attempt_id and not CodeMode.legacy?(task) and
          Tool.selected?("code", state.docs[worker.conv_id]["agent"]["tools"]) do
-      {:ok, task, worker}
+      if System.monotonic_time(:millisecond) < worker.deadline_mono_ms,
+        do: {:ok, task, worker},
+        else:
+          {:error, "invocation_expired",
+           "Code invocation exceeded its execution deadline. Submit new code."}
     else
       {:error, "stale_invocation", "Code invocation is no longer active or authorized."}
     end
@@ -216,7 +220,7 @@ defmodule H.Session.CodeMode.Live do
         {:ok, output.details}
 
       {:error, output} ->
-        {:error, output.diagnostic || "discovery_failed", "Discovery request failed."}
+        tool_error(Result.from_output("$discover", output))
     end
   end
 
@@ -226,14 +230,36 @@ defmodule H.Session.CodeMode.Live do
         result = Result.from_output(dispatch.function, output)
 
         if status == :error or result["is_error"] do
-          code = result["diagnostic"]
-          code = if is_binary(code) and byte_size(code) <= 80, do: code, else: "tool_failed"
-
-          {:error, code,
-           "Host tool call failed. Earlier effects remain; inspect arguments and retry explicitly."}
+          tool_error(result)
         else
           {:ok, result}
         end
     end
+  end
+
+  defp tool_error(result) do
+    code = result["diagnostic"]
+    code = if is_binary(code) and byte_size(code) in 1..80, do: code, else: "tool_failed"
+
+    message =
+      result["content"]
+      |> Enum.flat_map(fn
+        %{"type" => "text", "text" => text} when is_binary(text) -> [text]
+        _ -> []
+      end)
+      |> Enum.join("\n")
+      |> String.trim()
+
+    message = if message == "", do: @error_fallback, else: message
+    {:error, code, bound_error_message(message)}
+  end
+
+  defp bound_error_message(message) when byte_size(message) <= @max_error_bytes, do: message
+
+  defp bound_error_message(message) do
+    # Projection already guarantees valid UTF-8. Only the final codepoint can
+    # be split by this byte limit; drop it rather than returning invalid JSON.
+    prefix = binary_part(message, 0, @max_error_bytes - byte_size(@error_truncation))
+    String.replace_invalid(prefix, "") <> @error_truncation
   end
 end

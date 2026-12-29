@@ -21,7 +21,7 @@ defmodule H.CodeMode.LiveAuthorizationTest do
       pid: self(),
       monitor_ref: make_ref(),
       started_at: 0,
-      deadline_mono_ms: 1000
+      deadline_mono_ms: System.monotonic_time(:millisecond) + 60_000
     }
 
     state = %{
@@ -68,6 +68,25 @@ defmodule H.CodeMode.LiveAuthorizationTest do
 
     assert {{:error, "stale_invocation", _}, ^terminal} =
              Live.authorize(request, self(), terminal)
+  end
+
+  test "elapsed deadline rejects preparation and execution even while the worker is registered" do
+    {request, state} = fixture()
+    assert {{:ok, dispatch}, state} = Live.authorize(request, self(), state)
+    expired = put_in(state.workers[3].deadline_mono_ms, System.monotonic_time(:millisecond))
+
+    for request <- [
+          request,
+          Map.merge(request, %{phase: :execute, fingerprint: dispatch.fingerprint})
+        ] do
+      assert {{:error, "invocation_expired", message}, ^expired} =
+               Live.authorize(request, self(), expired)
+
+      assert message =~ "deadline"
+    end
+
+    assert expired.tasks == state.tasks
+    assert expired.workers[3].code_mode_calls == 1
   end
 
   test "current grants and approval policy are rechecked before inline execution" do

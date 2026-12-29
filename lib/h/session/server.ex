@@ -35,6 +35,13 @@ defmodule H.Session.Server do
     GenServer.start_link(__MODULE__, init_opts, gen_opts)
   end
 
+  @doc "Authorizes a runtime-only Code Mode call from its fenced outer worker."
+  @spec authorize_code_call(GenServer.server(), map()) ::
+          :ok | {:ok, map()} | {:error, String.t(), String.t()}
+  def authorize_code_call(server, request) do
+    GenServer.call(server, {:code_mode_authorize, request})
+  end
+
   @doc "Returns session metadata, conversations, and active/completed tasks."
   @spec get_detail(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def get_detail(server) do
