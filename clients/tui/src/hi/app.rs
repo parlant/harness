@@ -63,9 +63,6 @@ const COMMANDS: &[(&str, &str)] = &[
         "List harnesses or start a session with a specific harness",
     ),
     ("/name", "Show or rename session title"),
-    ("/branch-name", "Set the current branch title"),
-    ("/branch-archive", "Archive current branch (off to restore)"),
-    ("/branch-read", "Clear current branch attention"),
     ("/tree", "Browse turn-step tree across branches"),
     ("/fork", "Edit an earlier prompt on a new branch"),
     ("/branch", "Branch after a visible entry"),
@@ -2262,28 +2259,6 @@ impl Ui {
                 .collect(),
         );
     }
-    fn current_branch_triage(
-        &mut self,
-        title: Option<String>,
-        archived: Option<bool>,
-        needs_attention: Option<bool>,
-    ) {
-        if self.target.labels.is_imported_archive() {
-            self.note = "Imported archives are read-only".into();
-            return;
-        }
-        self.start(
-            Effect::TriageBranch {
-                sid: self.target.sid.clone(),
-                cid: self.target.cid.clone(),
-                title,
-                archived,
-                needs_attention,
-            },
-            None,
-        );
-    }
-
     fn command(&mut self, text: &str) {
         let (cmd, arg) = text
             .split_once(' ')
@@ -2601,20 +2576,6 @@ impl Ui {
             }
             "/name" if arg.is_empty() => self.start(Effect::ReadName, None),
             "/name" => self.start(Effect::Rename(Some(arg.to_owned())), None),
-            "/branch-name" => {
-                if arg.is_empty() {
-                    self.note = "Usage: /branch-name <title>".into();
-                } else {
-                    self.current_branch_triage(Some(arg.to_owned()), None, None);
-                }
-            }
-            "/branch-archive" => match arg {
-                "" => self.current_branch_triage(None, Some(true), None),
-                "off" => self.current_branch_triage(None, Some(false), None),
-                _ => self.note = "Usage: /branch-archive [off]".into(),
-            },
-            "/branch-read" if arg.is_empty() => self.current_branch_triage(None, None, Some(false)),
-            "/branch-read" => self.note = "Usage: /branch-read".into(),
             "/tree" => self.start(Effect::Tree, None),
             "/branches" => self.start(Effect::Branches, None),
             "/conv" if arg.parse::<u64>().is_ok() => {
@@ -5781,12 +5742,40 @@ mod tests {
     }
 
     #[test]
-    fn branch_controls_post_exact_payloads_and_keep_session_open() {
+    fn removed_branch_slash_commands_are_not_offered_or_dispatched() {
+        let (_srv, client) = TestServer::bind("branch-slash-removal");
+        let (mut ui, mut screen) = make_ui(client, "sess-1", "1");
+        let removed = ["/branch-name", "/branch-archive", "/branch-read"];
+        for name in removed {
+            assert!(!COMMANDS.iter().any(|(cmd, _)| *cmd == name));
+            ui.draft.editor.set(name);
+            ui.key(KeyEvent::new(KeyCode::Tab, Mod::NONE), &mut screen);
+            assert!(ui.completion.is_none(), "{name} should not complete");
+            ui.command(name);
+            assert_eq!(ui.note, format!("Unknown command {name} · /help"));
+            assert!(ui.job.is_none());
+        }
+        ui.command("/help");
+        let lines = ui.picker.as_ref().unwrap().picker.lines().join("\n");
+        for name in removed {
+            assert!(!lines.contains(name), "{name} should not appear in help");
+        }
+        assert_eq!(
+            ui.picker.as_ref().unwrap().picker.total_len(),
+            COMMANDS.len()
+        );
+        for name in ["/name", "/attention", "/archive"] {
+            assert!(COMMANDS.iter().any(|(cmd, _)| *cmd == name));
+        }
+    }
+
+    #[test]
+    fn inbox_branch_keys_post_exact_payloads_and_keep_session_open() {
         let (srv, client) = TestServer::bind("branch-triage-controls");
         let listener = srv.listener.try_clone().unwrap();
         let handle = thread::spawn(move || {
             let mut requests = Vec::new();
-            while requests.len() < 7 {
+            while requests.len() < 5 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let (head, body) = read_http_request(&mut stream);
                 if !head.starts_with("POST /api/v1/sessions/sess-1/branches/") {
@@ -5806,24 +5795,6 @@ mod tests {
             requests
         });
         let (mut ui, mut screen) = make_ui(client, "sess-1", "1");
-        for invalid in [
-            "/branch-name",
-            "/branch-archive later",
-            "/branch-read later",
-        ] {
-            ui.command(invalid);
-            assert!(ui.note.starts_with("Usage:"), "{}", ui.note);
-            assert!(ui.job.is_none());
-        }
-        ui.command("/branch-name Root work");
-        wait_job_complete(&mut ui, &mut screen);
-        ui.command("/branch-archive");
-        wait_job_complete(&mut ui, &mut screen);
-        ui.command("/branch-archive off");
-        wait_job_complete(&mut ui, &mut screen);
-        ui.command("/branch-read");
-        wait_job_complete(&mut ui, &mut screen);
-        assert!(!ui.quit);
         ui.enter_inbox();
         let inbox = &mut ui.inbox.as_mut().unwrap().state;
         inbox.apply(CatalogUpdate::Snapshot(vec![
@@ -5855,6 +5826,32 @@ mod tests {
         assert_eq!(inbox.cycle_branch().as_deref(), Some("2"));
         ui.inbox_key(KeyEvent::new(KeyCode::Char('R'), Mod::NONE));
         wait_job_complete(&mut ui, &mut screen);
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('M'), Mod::NONE));
+        wait_job_complete(&mut ui, &mut screen);
+        ui.inbox_key(KeyEvent::new(KeyCode::Char('Z'), Mod::NONE));
+        wait_job_complete(&mut ui, &mut screen);
+        // Catalog updates may lag the POST response; update the row as the daemon would
+        // before toggling Z back to restore it.
+        ui.inbox
+            .as_mut()
+            .unwrap()
+            .state
+            .apply(CatalogUpdate::Snapshot(vec![
+                crate::protocol::SessionSummary {
+                    session_id: "sess-1".into(),
+                    cwd: "/tmp/proj".into(),
+                    root_conversation_id: Some("1".into()),
+                    branches: vec![crate::protocol::BranchSummary {
+                        id: "2".into(),
+                        title: None,
+                        attention: Some("idle".into()),
+                        activity_label: None,
+                        needs_attention: false,
+                        archived: true,
+                    }],
+                    ..Default::default()
+                },
+            ]));
         ui.inbox_key(KeyEvent::new(KeyCode::Char('Z'), Mod::NONE));
         wait_job_complete(&mut ui, &mut screen);
         ui.inbox_key(KeyEvent::new(KeyCode::Char('N'), Mod::NONE));
@@ -5862,26 +5859,25 @@ mod tests {
         ui.inbox_key(KeyEvent::new(KeyCode::Char('i'), Mod::NONE));
         ui.inbox_key(KeyEvent::new(KeyCode::Enter, Mod::NONE));
         wait_job_complete(&mut ui, &mut screen);
+        assert!(ui.inbox.is_some());
+        assert!(!ui.quit);
         drop(ui);
         let requests = handle.join().unwrap();
         let bodies: Vec<Value> = requests.iter().map(|(_, b)| b.clone()).collect();
         assert_eq!(
             bodies,
             vec![
-                json!({"title": "Root work"}),
+                json!({"needs_attention": false}),
+                json!({"needs_attention": false}),
                 json!({"archived": true}),
                 json!({"archived": false}),
-                json!({"needs_attention": false}),
-                json!({"needs_attention": false}),
-                json!({"archived": true}),
                 json!({"title": "Hi"})
             ]
         );
-        for (i, (head, _)) in requests.iter().enumerate() {
-            let cid = if i < 4 { "1" } else { "2" };
+        for (head, _) in &requests {
             assert_eq!(
                 head,
-                &format!("POST /api/v1/sessions/sess-1/branches/{cid}/triage HTTP/1.1")
+                "POST /api/v1/sessions/sess-1/branches/2/triage HTTP/1.1"
             );
         }
     }
