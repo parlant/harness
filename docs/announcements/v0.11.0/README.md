@@ -32,6 +32,21 @@ record below is historical; it is not the current publication checklist.
   Branch CI: [3262040937](https://gitlab.com/parlant-co/harness/-/pipelines/3262040937).
   Subsequent packaging-only hardening and production-signed checks precede the
   final tag. No new native artifacts or website promotion are claimed here.
+- All five branch test jobs passed at `3fff1e3` in pipeline 3262040937.
+  Production preflight subsequently Developer ID-signed and notarized H.app and
+  the DMG with team `BXD32S4426`; Apple returned Accepted for both. Stapling and
+  Gatekeeper passed. Completed ZIP and mounted read-only DMG both passed embedded
+  provenance, 109-crate notice verification, BEAM/Scandir boot, helper filesystem
+  smoke and signed WASM pure/live/error callback smoke. The preflight uses the
+  `3fff1e3` bundle; it is not the final tagged artifact and will not be uploaded.
+- Sparkle now extracts a fresh private copy from the checksum-verified archive;
+  unverified framework overrides are rejected for production. JIT exceptions are
+  restricted to `beam.smp` and `hi-code-mode`, not launchers, helpers or CLI tools.
+  Final container checks cover app-ZIP metadata and notices as well as all three
+  tarballs; DMG signatures, stapling and contents are checked on macOS.
+- Local packaging regressions passed: **16 artifact-container tests**, **22 notice
+  tests**, and **9 macOS packaging tests**. All run in website CI. Final tag CI
+  still must rebuild and pass before the public assets are accepted.
 - Approved artifact/rollout scope remains the 12 assets on both forges, signed
   H.app/DMG and Sparkle, followed by verified native download promotion on both
   sites. The already-published Hex version is retained. GUI permission

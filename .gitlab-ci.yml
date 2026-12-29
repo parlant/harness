@@ -131,6 +131,7 @@ test:websites:
     - python3 scripts/test-generate-appcast.py
     - python3 scripts/test-release-artifacts.py
     - python3 scripts/test-package-code-mode-notices.py
+    - python3 scripts/test-macos-packaging.py
     - diff -u scripts/install.sh websites/hiness.dev/install.sh
     - |
       for site in websites/hiness.dev websites/hiness.app; do
