@@ -25,6 +25,18 @@ defmodule Extensions.EditorHost.BufferSummaryTool do
   end
 
   @impl H.Tool
+  def code_mode do
+    %{
+      id: "editor.buffer_summary",
+      summary:
+        "Read a bounded live editor buffer summary for the session workspace at an expected revision.",
+      version: 1,
+      aliases: [],
+      tags: []
+    }
+  end
+
+  @impl H.Tool
   def parameters_schema do
     %{
       "type" => "object",

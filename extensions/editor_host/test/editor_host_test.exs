@@ -2,7 +2,7 @@ defmodule Extensions.EditorHostTest do
   use ExUnit.Case, async: false
 
   alias Extensions.EditorHost
-  alias Extensions.EditorHost.{Broker, BufferSummaryTool, Harness}
+  alias Extensions.EditorHost.{Broker, BufferSummaryTool, CodeModeHarness, Harness}
   alias H.{ExecutionEnv, StoreLock}
 
   setup do
@@ -31,7 +31,7 @@ defmodule Extensions.EditorHostTest do
     test "validates settings and rejects unknown keys or out-of-range bounds" do
       assert {:ok,
               %{
-                harnesses: [Harness],
+                harnesses: [Harness, CodeModeHarness],
                 status_projections: [%{namespace: "editor_host", module: EditorHost}],
                 children: [{Broker, broker_opts}]
               }} =
@@ -529,6 +529,7 @@ defmodule Extensions.EditorHostTest do
 
       opts = H.Daemon.instance_options()
       true = opts[:harnesses]["editor_coding"] == Extensions.EditorHost.Harness
+      true = opts[:harnesses]["editor_code_mode"] == Extensions.EditorHost.CodeModeHarness
       true = Enum.any?(opts[:status_projections], &(&1.namespace == "editor_host"))
       true = is_pid(Process.whereis(Extensions.EditorHost.Broker))
 

@@ -10,6 +10,8 @@ defmodule Extensions.EditorHost do
       `tool_timeout` handling.
     * `Extensions.EditorHost.Harness` (`id: "editor_coding"`): standard coding
       tools plus `editor_buffer_summary`.
+    * `Extensions.EditorHost.CodeModeHarness` (`id: "editor_code_mode"`): opt-in
+      Code Mode tools plus the installed `editor.buffer_summary` contract.
     * `Extensions.EditorHost.BufferSummaryTool` (`name: "editor_buffer_summary"`):
       read-only live editor buffer summary proxy requiring an `expected_revision`
       precondition.
@@ -20,7 +22,7 @@ defmodule Extensions.EditorHost do
   @behaviour H.Extension
   @behaviour H.Extension.StatusProjection
 
-  alias Extensions.EditorHost.{Broker, Harness}
+  alias Extensions.EditorHost.{Broker, CodeModeHarness, Harness}
 
   @default_grant_ttl_ms 60_000
   @default_invocation_timeout_ms 5_000
@@ -90,7 +92,7 @@ defmodule Extensions.EditorHost do
 
       {:ok,
        %{
-         harnesses: [Harness],
+         harnesses: [Harness, CodeModeHarness],
          status_projections: [%{namespace: "editor_host", module: __MODULE__}],
          children: [{Broker, broker_opts}]
        }}
