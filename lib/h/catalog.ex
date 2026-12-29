@@ -52,7 +52,9 @@ defmodule H.Catalog do
                      {:attention, {:enum, ~w(idle running sleeping retrying error)},
                       required: true},
                      {:activity_label, :string, nullable: true, default: nil},
-                     {:needs_attention, :boolean, default: false}
+                     {:needs_attention, :boolean, default: false},
+                     {:title, :title, nullable: true, default: nil},
+                     {:archived, :boolean, default: false}
                    ]}}
   @max_activity_label_length 120
 
@@ -111,9 +113,11 @@ defmodule H.Catalog do
       for branch <- entry[:branches] || [], status != "quarantined" do
         %{
           id: to_string(branch.id),
-          attention: if(archived, do: "archived", else: branch.attention),
-          activity_label: if(archived, do: nil, else: branch.activity_label),
-          needs_attention: not archived and branch.needs_attention
+          attention: if(archived or branch.archived, do: "archived", else: branch.attention),
+          activity_label: if(archived or branch.archived, do: nil, else: branch.activity_label),
+          needs_attention: not archived and not branch.archived and branch.needs_attention,
+          title: branch.title,
+          archived: archived or branch.archived
         }
       end
 
@@ -125,7 +129,8 @@ defmodule H.Catalog do
       harness_id: Map.get(entry, :harness_id) || "coding",
       cwd: entry.cwd,
       root_conversation_id: to_string(Map.get(entry, :root_conversation_id) || 1),
-      resume_conversation_id: (List.first(branches) || %{})[:id],
+      resume_conversation_id:
+        (Enum.find(branches, &(not &1.archived)) || List.first(branches) || %{})[:id],
       branches: branches,
       parent: wire_parent(Map.get(entry, :parent)),
       role: Map.get(entry, :role),
@@ -409,6 +414,12 @@ defmodule H.Catalog do
   def set_triage(server \\ __MODULE__, session_id, attrs)
       when is_binary(session_id) and is_map(attrs) do
     GenServer.call(server, {:set_triage, session_id, attrs})
+  end
+
+  @doc "Updates one branch's catalog-only name, archive flag, or read flag."
+  def set_branch_triage(server, session_id, cid, attrs)
+      when is_binary(session_id) and is_integer(cid) and is_map(attrs) do
+    GenServer.call(server, {:set_branch_triage, session_id, cid, attrs})
   end
 
   @doc """
@@ -724,6 +735,57 @@ defmodule H.Catalog do
     end
   end
 
+  def handle_call({:set_branch_triage, session_id, cid, attrs}, _from, state) do
+    with {:ok, changes} <-
+           Schema.validate_map(attrs, [
+             {:title, :title, nullable: true},
+             {:archived, :boolean},
+             {:needs_attention, :boolean}
+           ]),
+         :ok <- ensure_branch_changes(changes),
+         {:ok, existing} <- fetch_entry(state.entries, session_id),
+         :ok <- branch_edit_allowed(existing),
+         {:ok, branch} <- find_branch(existing, cid),
+         :ok <- branch_archive_allowed(branch, changes) do
+      branches =
+        Enum.map(if(existing.branches == [], do: [branch], else: existing.branches), fn row ->
+          if row.id == cid do
+            row
+            |> Map.merge(changes)
+            |> then(fn updated ->
+              cond do
+                changes[:needs_attention] == true -> %{updated | archived: false}
+                updated.archived -> %{updated | needs_attention: false}
+                true -> updated
+              end
+            end)
+          else
+            row
+          end
+        end)
+
+      candidate = %{
+        existing
+        | branches: branches,
+          needs_attention: Enum.any?(branches, &(&1.needs_attention and not &1.archived))
+      }
+
+      if entry_changed?(existing, candidate) do
+        updated = %{candidate | updated_at: System.system_time(:millisecond)}
+        entries = Map.put(state.entries, session_id, updated)
+        persist_entries!(state.file_path, entries)
+        :ets.insert(state.table, {session_id, updated})
+        next_seq = state.seq + 1
+        broadcast_upsert(state.pubsub, state.registry, next_seq, updated)
+        {:reply, {:ok, updated}, %{state | entries: entries, seq: next_seq}}
+      else
+        {:reply, {:ok, existing}, state}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
   def handle_call({:set_archived, session_id, archived?, opts}, _from, state) do
     case Map.fetch(state.entries, session_id) do
       :error ->
@@ -812,6 +874,48 @@ defmodule H.Catalog do
       {:reply, :ok, state}
     end
   end
+
+  defp ensure_branch_changes(changes) when map_size(changes) > 0, do: :ok
+  defp ensure_branch_changes(_), do: {:error, "expected title, archived or needs_attention"}
+
+  defp branch_edit_allowed(%{status: "archived"}),
+    do: {:error, {:conflict, "session is archived"}}
+
+  defp branch_edit_allowed(%{status: "quarantined"}),
+    do: {:error, {:conflict, "session is quarantined"}}
+
+  defp branch_edit_allowed(_), do: :ok
+
+  defp find_branch(%{branches: []} = entry, cid), do: find_root_branch(entry, cid)
+
+  defp find_branch(%{branches: branches}, cid) when is_list(branches) do
+    case Enum.find(branches, &(&1.id == cid)) do
+      nil -> {:error, :not_found}
+      branch -> {:ok, branch}
+    end
+  end
+
+  defp find_branch(entry, cid), do: find_root_branch(entry, cid)
+
+  defp find_root_branch(%{root_conversation_id: cid} = entry, cid) do
+    {:ok,
+     %{
+       id: cid,
+       title: nil,
+       archived: false,
+       attention: entry.attention,
+       activity_label: entry.activity_label,
+       needs_attention: entry.needs_attention
+     }}
+  end
+
+  defp find_root_branch(_, _), do: {:error, :not_found}
+
+  defp branch_archive_allowed(%{attention: attention}, %{archived: true})
+       when attention in @processing_attentions,
+       do: {:error, {:conflict, "branch is busy"}}
+
+  defp branch_archive_allowed(_, _), do: :ok
 
   defp ensure_non_empty_triage(updates) when map_size(updates) > 0, do: :ok
   defp ensure_non_empty_triage(_), do: {:error, "expected needs_attention or tags"}
@@ -1005,7 +1109,7 @@ defmodule H.Catalog do
   defp validate_branches(branches) do
     with {:ok, %{branches: branches}} <-
            Schema.validate_map(%{branches: branches}, branches: @branch_schema),
-         [_, _ | _] <- branches,
+         [_ | _] <- branches,
          true <- Enum.uniq_by(branches, & &1.id) == branches do
       {:ok,
        for(branch <- branches, do: Map.update!(branch, :activity_label, &sanitize_branch_label/1))}
@@ -1018,6 +1122,28 @@ defmodule H.Catalog do
 
   defp sanitize_branch_label(label) do
     if String.valid?(label), do: label |> H.Credentials.sanitize() |> sanitize_activity_label()
+  end
+
+  defp merge_branch_triage(candidate, existing, %{branches: []})
+       when existing.branches != nil and existing.branches != [] do
+    # A single-branch coordinator reports no branch rows; retain catalog-only labels.
+    if Enum.all?(existing.branches, &(&1.id == existing.root_conversation_id)) do
+      root = hd(existing.branches)
+
+      updated = %{
+        root
+        | attention: candidate.attention,
+          activity_label: candidate.activity_label,
+          archived: root.archived and candidate.attention not in @processing_attentions,
+          needs_attention:
+            not root.archived and
+              (candidate.needs_attention or root.needs_attention)
+      }
+
+      %{candidate | branches: [updated]}
+    else
+      %{candidate | branches: []}
+    end
   end
 
   defp merge_branch_triage(candidate, existing, %{branches: reported}) do
@@ -1033,15 +1159,25 @@ defmodule H.Catalog do
         needs_attention =
           cond do
             candidate.archived -> false
-            branch.needs_attention -> true
             branch.attention in @processing_attentions -> false
+            before != nil and Map.get(before, :archived, false) -> false
+            branch.needs_attention -> true
             before == nil -> branch.attention == "error"
             before.attention in @processing_attentions -> true
             branch.attention == "error" and before.attention != "error" -> true
             true -> before.needs_attention
           end
 
-        %{branch | needs_attention: needs_attention}
+        %{
+          branch
+          | needs_attention: needs_attention,
+            title: if(before && Map.has_key?(before, :id), do: before.title, else: branch.title),
+            archived:
+              if(before && Map.has_key?(before, :id),
+                do: before.archived and branch.attention not in @processing_attentions,
+                else: branch.archived
+              )
+        }
       end)
 
     %{candidate | branches: branches}

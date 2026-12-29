@@ -756,6 +756,32 @@ defmodule H.Daemon do
     end
   end
 
+  @doc "Updates one branch's display title, read flag, or archive flag without waking the session."
+  def triage_branch(session_id, conversation_id, params, opts \\ [])
+
+  def triage_branch(session_id, conversation_id, params, opts)
+      when is_binary(session_id) and is_map(params) and is_list(opts) do
+    H.Daemon.Maintenance.admit(opts, fn ->
+      with {:ok, _sid} <- Validation.validate_sid_or_not_found(session_id),
+           {:ok, cid} <- Validation.parse_cid(conversation_id),
+           {:ok, updated} <-
+             Catalog.set_branch_triage(
+               Keyword.get(opts, :catalog, @default_catalog),
+               session_id,
+               cid,
+               params
+             ) do
+        {:ok, %{session: wire_session(updated, opts)}}
+      else
+        {:error, msg} when is_binary(msg) -> {:error, {:bad_request, msg}}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  def triage_branch(_session_id, _conversation_id, _params, _opts),
+    do: {:error, {:bad_request, "expected a map"}}
+
   @doc "Stops all active runs across all conversations in a session."
   @spec stop_session(String.t(), map(), keyword()) ::
           {:ok, %{session: map()}}
