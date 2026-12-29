@@ -101,7 +101,17 @@ defmodule H.Session.Server.Recovery do
           @default_tools
         end
 
-      tools = State.resolve_tools(Keyword.get(opts, :tools, default_tools))
+      # A durable narrow audit-child policy wins over generic daemon tool
+      # options on every reopen, including catalog-driven startup recovery.
+      audit_child? =
+        Map.get(meta, "code_mode_audit_child") == true or
+          Keyword.get(opts, :code_mode_audit_child, false) == true
+
+      tools =
+        if audit_child?,
+          do: State.resolve_tools([H.Tools.Read, H.Tools.SearchHistory]),
+          else: State.resolve_tools(Keyword.get(opts, :tools, default_tools))
+
       provider_mod = Keyword.get(opts, :provider, H.Provider.ReqLLM)
       provider_config = Keyword.get(opts, :provider_config, %{})
 
@@ -187,6 +197,7 @@ defmodule H.Session.Server.Recovery do
           |> Map.delete("env_id")
           |> Map.delete("parent")
           |> Map.delete("role")
+          |> Map.put("code_mode_audit_child", audit_child?)
           |> Map.merge(%{
             session_id: session_id,
             env_id: env_id,

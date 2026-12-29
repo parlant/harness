@@ -381,6 +381,7 @@ defmodule H.Daemon.Coordinator do
         |> maybe_copy_kw(opts, :maintenance_table)
         |> maybe_copy_kw(opts, :provider)
         |> Keyword.put(:provider_config, provider_config(opts))
+        |> maybe_copy_kw(opts, :code_mode_audit_child)
         |> maybe_copy_kw(opts, :code_mode_runtime)
         |> maybe_copy_kw(opts, :code_mode_exposure)
         |> maybe_copy_kw(opts, :code_mode_inline_budget)

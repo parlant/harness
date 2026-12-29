@@ -126,7 +126,9 @@ defmodule H.Session.Subagents.Dispatch do
 
     cond do
       not is_nil(task) and CodeMode.child?(task) ->
-        Keyword.put(base, :tools, [H.Tools.Read, H.Tools.SearchHistory])
+        base
+        |> Keyword.put(:tools, [H.Tools.Read, H.Tools.SearchHistory])
+        |> Keyword.put(:code_mode_audit_child, true)
 
       is_list(explicit_tools) ->
         child_depth = parent_depth(state) + 1

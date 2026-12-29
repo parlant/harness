@@ -212,6 +212,16 @@ defmodule H.Session.Subagents.DispatchRecoveryTest do
       child = :sys.get_state(server)
       assert child.tools["read"] == H.Tools.Read
       assert child.tools["search_history"] == H.Tools.SearchHistory
+      assert child.session_meta["code_mode_audit_child"] == true
+      H.Session.Supervisor.stop_session(s.opts[:registry], s.opts[:runtime_sup], child_sid(s))
+      # Generic startup/client lookup gets no parent-task context and must still
+      # preserve the persisted implementation policy under replacement options.
+      generic_opts = Keyword.put(s.opts, :tools, [H.Test.CodeMode.Catalogue.Impersonator])
+      assert {:ok, _} = Daemon.get_session_detail(child_sid(s), generic_opts)
+      [{reopened, _}] = Registry.lookup(state.registry, {:session, child_sid(s)})
+      reopened_state = :sys.get_state(reopened)
+      assert reopened_state.tools["read"] == H.Tools.Read
+      assert reopened_state.tools["search_history"] == H.Tools.SearchHistory
     end
 
     test "existing pending submission remains watchable after revocation without resubmit", s do

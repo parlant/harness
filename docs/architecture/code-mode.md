@@ -135,6 +135,8 @@ version when semantics change. At dispatch, removal/replacement/revocation or co
 change fails with `catalogue_version_unavailable`; no alternative adapter is chosen.
 Legacy unpinned operations can resolve only the original seven builtin bindings.
 Safe restart attempts still check the pin; ambiguous unsafe effects never replay.
+Audit children persist a plain stock-binding policy marker, enforced even when
+generic daemon startup/client lookup reopens them before the parent.
 Already admitted child submissions are watched without resubmission; a missing
 submission requires fresh admission and cannot relax its persisted child policy.
 
