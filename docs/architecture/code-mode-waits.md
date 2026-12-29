@@ -69,9 +69,18 @@ a reentrant lease-holder identity accidentally.
 
 Coordinator atomically checks the existing queue and registers an ephemeral waiter
 when empty. Preserve session-wide competing-consumer semantics: one signal, one
-waiter, deterministic order across direct and live waiters. Commit consumption
+waiter, shared coordinator registration order across direct and live waiters
+(not outer task age). Recovered direct waits precede new registrations, with
+stable task-ID ordering among recovered waits. Registration order is runtime-only.
+Commit consumption
 before resolving a promise. Timeout/cancellation versus delivery is ordered by
 the coordinator; a consumed signal is not requeued after a script crashes.
+
+Signal timeout rejects with `code: "signal_timeout"`; it does not resolve a
+successful `timed_out` result. This matches the existing direct `wait_signal`
+result, which has `is_error: true`, diagnostic `signal_timeout`, and details
+containing `timed_out: true`. Reaching the outer invocation deadline instead
+rejects with `invocation_expired`.
 
 **Durable consumption does not guarantee observation by JavaScript.** A crash
 between commit and delivery loses the observation, not the consumption. No

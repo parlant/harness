@@ -6,8 +6,9 @@ defmodule H.Session.Signals do
   Signals are idempotent by `request_id` + payload fingerprint, persisted in
   `{:session, "signals"}`, and either immediately wake the oldest eligible
   direct task or live Code Mode callback for `topic`, or remain queued for a
-  subsequent wait. Consumers are ordered by owning task ID, then callback
-  registration order. Live consumption is attributed to the outer task and
+  subsequent wait. Direct and live consumers share an ephemeral registration
+  order. Recovered direct waits precede new registrations, with task ID breaking
+  ties among recovered waits. Live consumption is attributed to the outer task and
   committed before replying, without an inner task or transcript entry.
 
   Queued records retain their dedup keys until consumption; only consumed
@@ -107,7 +108,7 @@ defmodule H.Session.Signals do
 
         waiting_task = find_oldest_waiting_task(state, topic)
         {live_waiter, stale_effects, state} = LiveSignals.oldest(state, topic)
-        consumer = oldest_consumer(waiting_task, live_waiter)
+        consumer = oldest_consumer(waiting_task, live_waiter, state)
         waiting_task = if match?({:direct, _}, consumer), do: waiting_task
         live_waiter = if match?({:live, _}, consumer), do: live_waiter
         consumer_id = if consumer, do: elem(consumer, 1)
@@ -248,6 +249,11 @@ defmodule H.Session.Signals do
           now
         )
 
+      state = %{
+        state
+        | direct_signal_orders: Map.delete(state.direct_signal_orders, tool_task.id)
+      }
+
       {:batch, %{tool_staged | raw_item: {:wake_task, tool_task.id}}, state}
     else
       {:skip, state}
@@ -340,7 +346,22 @@ defmodule H.Session.Signals do
 
     case Storage.commit(state.store, [writes]) do
       {:ok, %{seqs: [batch_seq]}, committed_store} ->
-        state = %{state | store: committed_store, seq: batch_seq}
+        # Register only after the direct waiting checkpoint commits. Calls
+        # cannot interleave with this coordinator callback.
+        orders =
+          Map.filter(state.direct_signal_orders, fn {id, _} ->
+            match?(%{status: "waiting"}, state.tasks[id])
+          end)
+
+        order = state.signal_wait_order + 1
+
+        state = %{
+          state
+          | store: committed_store,
+            seq: batch_seq,
+            signal_wait_order: order,
+            direct_signal_orders: Map.put(orders, waiting_task.id, order)
+        }
 
         state =
           Stream.broadcast_commit_frame(state, cid, batch_seq, [], %{
@@ -437,17 +458,18 @@ defmodule H.Session.Signals do
 
     live = State.put_tool_status(state.docs[cid]["live"], call_id, "done")
     state = state |> State.put_task(done_task) |> State.put_doc(cid, "live", live)
+    state = %{state | direct_signal_orders: Map.delete(state.direct_signal_orders, tool_task.id)}
     {entry, done_task, live, state}
   end
 
-  # Preserve direct-wait ordering by task ID; callbacks of one outer task
-  # compete by their coordinator registration sequence, never map iteration.
-  defp oldest_consumer(nil, nil), do: nil
-  defp oldest_consumer(task, nil), do: {:direct, task.id}
-  defp oldest_consumer(nil, waiter), do: {:live, waiter.request.fence.task_id}
+  # Missing runtime order denotes a recovered direct wait: it predates every
+  # registration in this incarnation. Task IDs only break recovery ties.
+  defp oldest_consumer(nil, nil, _state), do: nil
+  defp oldest_consumer(task, nil, _state), do: {:direct, task.id}
+  defp oldest_consumer(nil, waiter, _state), do: {:live, waiter.request.fence.task_id}
 
-  defp oldest_consumer(task, waiter) do
-    if task.id <= waiter.request.fence.task_id,
+  defp oldest_consumer(task, waiter, state) do
+    if Map.get(state.direct_signal_orders, task.id, 0) <= waiter.order,
       do: {:direct, task.id},
       else: {:live, waiter.request.fence.task_id}
   end
@@ -461,7 +483,7 @@ defmodule H.Session.Signals do
         get_in(t.wake, ["on"]) == "signal" and
         get_in(t.wake, ["topic"]) == topic
     end)
-    |> Enum.min_by(& &1.id, fn -> nil end)
+    |> Enum.min_by(&{Map.get(state.direct_signal_orders, &1.id, 0), &1.id}, fn -> nil end)
   end
 
   defp pop_unconsumed(signals_doc, topic) do

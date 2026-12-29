@@ -45,7 +45,7 @@ defmodule H.Session.CodeMode.Signals do
     {waiters, effects, state} =
       state.code_signal_waiters
       |> Map.values()
-      |> Enum.sort_by(&{&1.request.fence.task_id, &1.order})
+      |> Enum.sort_by(& &1.order)
       |> Enum.reduce({[], [], state}, fn waiter, {valid, effects, acc} ->
         case valid_waiter(waiter, acc) do
           :ok ->
@@ -108,7 +108,7 @@ defmodule H.Session.CodeMode.Signals do
         else: worker.deadline_mono_ms
 
     id = make_ref()
-    order = state.code_signal_order + 1
+    order = state.signal_wait_order + 1
 
     waiter = %{
       id: id,
@@ -128,7 +128,7 @@ defmodule H.Session.CodeMode.Signals do
      %{
        state
        | code_signal_waiters: Map.put(state.code_signal_waiters, id, waiter),
-         code_signal_order: order
+         signal_wait_order: order
      }}
   end
 

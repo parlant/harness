@@ -195,50 +195,161 @@ defmodule H.CodeMode.SignalsTest do
     assert :sys.get_state(ctx.server).code_signal_waiters == %{}
   end
 
-  test "direct and live consumers retain deterministic task-ID ordering", ctx do
-    for direct_id <- [15, 25] do
-      {request, state} = prepare(ctx)
-      tag = make_ref()
-      {:noreply, state} = Signals.register(request, {self(), tag}, state)
+  test "older outer registering after a younger direct wait consumes second", ctx do
+    {request, state} = prepare(ctx)
+    {direct, state} = direct_wait(state, 25)
 
-      direct =
-        H.Task.new(%{
-          id: direct_id,
-          kind: "tool_call",
-          owner: {:task, 10},
-          status: "waiting",
-          checkpoint: %{"name" => "wait_signal", "conversation_id" => 1, "call_id" => "direct"},
-          wake: %{"on" => "signal", "topic" => "build"}
-        })
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        direct,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
 
-      generation =
-        H.Task.new(%{
-          id: 10,
-          kind: "generation",
-          owner: {:conversation, 1},
-          status: "waiting",
-          checkpoint: %{"tool_task_ids" => [20, direct_id], "conversation_id" => 1}
-        })
+    assert state.direct_signal_orders[25] == 1
+    tag = make_ref()
+    {:noreply, state} = Signals.register(request, {self(), tag}, state)
+    assert state.signal_wait_order == 2
+    {:batch, staged, state} = H.Session.Signals.stage_deliver(nil, params("direct-first"), state)
+    assert staged.receipt.consumed_by_task_id == "25"
+    state = commit(staged, state)
+    refute_receive {^tag, _}
+    assert state.direct_signal_orders == %{}
+    {:batch, staged, state} = H.Session.Signals.stage_deliver(nil, params("live-second"), state)
+    assert staged.receipt.consumed_by_task_id == "20"
+    commit(staged, state)
+    assert_receive {^tag, {:ok, %{"details" => %{"request_id" => "live-second"}}}}
+  end
 
-      state = %{state | tasks: Map.merge(state.tasks, %{direct_id => direct, 10 => generation})}
-      {:batch, staged, next} = H.Session.Signals.stage_deliver(nil, params("competing"), state)
-      assert staged.receipt.consumed_by_task_id == to_string(min(direct_id, 20))
-      {:ok, _, store} = Storage.commit(next.store, [staged.writes])
-      next = Effects.apply_effects_list(staged.effects, %{next | store: store})
+  test "live registration precedes a later direct wait even with an older task ID", ctx do
+    {request, state} = prepare(ctx)
+    tag = make_ref()
+    {:noreply, state} = Signals.register(request, {self(), tag}, state)
+    {direct, state} = direct_wait(state, 15)
 
-      if direct_id < 20 do
-        assert next.tasks[direct_id].status == "terminal"
-        assert map_size(next.code_signal_waiters) == 1
-        refute_receive {^tag, _}
-        Signals.close(next)
-        assert_receive {^tag, {:error, "interrupted", _}}
-      else
-        assert next.tasks[direct_id].status == "waiting"
-        assert next.code_signal_waiters == %{}
-        assert_receive {^tag, {:ok, _}}
-        refute Enum.any?(staged.writes, &match?({:append_entry, _}, &1))
-      end
-    end
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        direct,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
+
+    assert state.direct_signal_orders[15] == 2
+    {:batch, staged, state} = H.Session.Signals.stage_deliver(nil, params("live-first"), state)
+    assert staged.receipt.consumed_by_task_id == "20"
+    state = commit(staged, state)
+    assert_receive {^tag, {:ok, _}}
+    assert state.tasks[15].status == "waiting"
+  end
+
+  test "live waits from different outer tasks use registration order", ctx do
+    younger = %{ctx.state.tasks[20] | id: 25}
+    younger = put_in(younger.checkpoint["attempt_id"], 35)
+    worker = %{ctx.state.workers[30] | task_id: 25}
+
+    state = %{
+      ctx.state
+      | tasks: Map.put(ctx.state.tasks, 25, younger),
+        workers: Map.put(ctx.state.workers, 35, worker)
+    }
+
+    fence = %{ctx.fence | task_id: 25, attempt_id: 35}
+    {request, state} = prepare(%{ctx | state: state, fence: fence})
+    first = make_ref()
+    {:noreply, state} = Signals.register(request, {self(), first}, state)
+    {request, state} = prepare(%{ctx | state: state})
+    second = make_ref()
+    {:noreply, state} = Signals.register(request, {self(), second}, state)
+    {:batch, staged, state} = H.Session.Signals.stage_deliver(nil, params("younger-live"), state)
+    assert staged.receipt.consumed_by_task_id == "25"
+    state = commit(staged, state)
+    assert_receive {^first, {:ok, _}}
+    refute_receive {^second, _}
+    Signals.close(state)
+    assert_receive {^second, {:error, "interrupted", _}}
+  end
+
+  test "direct waiters also consume in registration rather than task-ID order", ctx do
+    {younger, state} = direct_wait(ctx.state, 25)
+
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        younger,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
+
+    {older, state} = direct_wait(state, 15)
+
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        older,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
+
+    {:batch, staged, state} = H.Session.Signals.stage_deliver(nil, params("younger-first"), state)
+    assert staged.receipt.consumed_by_task_id == "25"
+    state = commit(staged, state)
+    assert state.tasks[15].status == "waiting"
+  end
+
+  test "recovered direct waits precede fresh live registrations", ctx do
+    {direct, state} = direct_wait(ctx.state, 25)
+
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        direct,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
+
+    {:ok, bootstrap, _} = Storage.read_bootstrap(state.store)
+    refute Map.has_key?(bootstrap.tasks[25].checkpoint, "signal_wait_order")
+    # Recovery discards all runtime registration metadata, not durable waits.
+    state = %{state | direct_signal_orders: %{}, signal_wait_order: 0}
+    {request, state} = prepare(%{ctx | state: state})
+    tag = make_ref()
+    {:noreply, state} = Signals.register(request, {self(), tag}, state)
+
+    {:batch, staged, state} =
+      H.Session.Signals.stage_deliver(nil, params("recovered-first"), state)
+
+    assert staged.receipt.consumed_by_task_id == "25"
+    state = commit(staged, state)
+    refute_receive {^tag, _}
+    Signals.close(state)
+    assert_receive {^tag, {:error, "interrupted", _}}
+  end
+
+  test "direct timeout is an error with timed_out details, matching live rejection", ctx do
+    {direct, state} = direct_wait(ctx.state, 25)
+
+    state =
+      H.Session.Signals.dispatch_wait_signal(
+        1,
+        direct,
+        %{"topic" => "build"},
+        state,
+        &Effects.apply_effects_list/2
+      )
+
+    {:batch, staged, state} = H.Session.Signals.stage_timeout(state.tasks[25], state)
+    assert state.direct_signal_orders == %{}
+    assert {:append_entry, entry} = Enum.find(staged.writes, &match?({:append_entry, _}, &1))
+    assert entry.data["is_error"]
+    assert entry.data["diagnostic"] == "signal_timeout"
+    assert entry.data["details"]["timed_out"]
   end
 
   test "callback death through Server leaves the signal available for the next consumer", ctx do
@@ -364,6 +475,36 @@ defmodule H.CodeMode.SignalsTest do
     legacy = Map.put(state.signals, "records", %{})
     restored = H.Session.Signals.from_doc(legacy)
     assert restored["records"]["queued-520"]["status"] == "queued"
+  end
+
+  defp direct_wait(state, id) do
+    direct =
+      H.Task.new(%{
+        id: id,
+        kind: "tool_call",
+        owner: {:task, 10},
+        checkpoint: %{
+          "name" => "wait_signal",
+          "conversation_id" => 1,
+          "call_id" => "direct-#{id}"
+        }
+      })
+
+    generation =
+      H.Task.new(%{
+        id: 10,
+        kind: "generation",
+        owner: {:conversation, 1},
+        status: "waiting",
+        checkpoint: %{"tool_task_ids" => [20, id], "conversation_id" => 1}
+      })
+
+    {direct, %{state | tasks: Map.merge(state.tasks, %{id => direct, 10 => generation})}}
+  end
+
+  defp commit(staged, state) do
+    {:ok, _, store} = Storage.commit(state.store, [staged.writes])
+    Effects.apply_effects_list(staged.effects, %{state | store: store})
   end
 
   defp await_waiters(server, count) do
