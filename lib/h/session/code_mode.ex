@@ -2,7 +2,8 @@ defmodule H.Session.CodeMode do
   @moduledoc """
   Runtime-only Code Mode scope and historical plan projections.
 
-  Only the outer unsafe invocation is durable. Legacy plans are interrupted on
+  Only the outer unsafe invocation and its child cancellation identities are
+  persisted, never inner calls or continuations. Legacy plans are interrupted on
   open; no child operation or reducer is ever resumed.
   """
 

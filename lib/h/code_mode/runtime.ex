@@ -1,7 +1,8 @@
 defmodule H.CodeMode.Runtime do
   @moduledoc """
   Live external runner boundary. Inner calls are ephemeral and owned by this
-  invocation; only the outer tool is persisted. No shell, fallback interpreter or automatic
+  invocation; no inner call is persisted. The coordinator records only outer-tool
+  intent and minimal child cancellation ownership. No shell, fallback interpreter or automatic
   source replay. The runner must exit on stdin EOF and enforce its own deadline;
   closing a Port alone is not a guarantee of native process termination.
   """

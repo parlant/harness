@@ -1,6 +1,6 @@
-# Live Code Mode waits and subagents — implementation plan
+# Live Code Mode waits and subagents — accepted design
 
-**Status: accepted design, implementation in progress.** The user selected
+**Status: implemented.** The user selected
 **minimal durable cancellation ownership**. This document records the agreed
 boundary; [Code Mode](code-mode.md) describes the validated execution surface.
 No durable inner-call workflow or replay is introduced.
@@ -16,11 +16,12 @@ No durable inner-call workflow or replay is introduced.
 - All calls retain current authorization, schema, approval, cwd and budget checks.
   Waiting holds no writer lease. There is no live JS process/network API.
 
-## Proposed API and ownership
+## API and ownership
 
 Use the existing subagent argument semantics through a documented live adapter,
-not the old restricted read-only `agents.wait` plan adapter. Exact namespace names
-are finalized with the contracts; the direct `subagent` tool remains unchanged.
+not the old restricted read-only plan adapter. The live IDs are `agents.wait`,
+`agents.start`, `agents.await`, and `signals.wait`. Direct controls remain available.
+Exact-request cancellation is internal cleanup, not an additional JavaScript API.
 
 | Operation | Effect / owner | Outer invocation ends |
 | --- | --- | --- |
@@ -50,12 +51,12 @@ until resolved even after the outer invocation becomes terminal.
 The rejected alternative was entirely ephemeral ownership, which would let
 admitted children survive the parent after VM failure without a cleanup record.
 
-## Implementation milestones
+## Implemented boundaries
 
 ### 1. Bounded concurrent bridge ownership
 
-Replace the single delegate with a bounded invocation-local table of call IDs,
-workers and monitors. Process replies independently so a signal wait cannot block
+A bounded invocation-local table holds call IDs, workers and monitors. Replies
+are processed independently so a signal wait cannot block
 a call that starts the operation producing the signal. Preserve total-call,
 frame, guest CPU and aggregate output bounds; configure active-call/child limits.
 A terminal invocation closes admission and cancels outstanding owned work.
@@ -86,7 +87,9 @@ rejects with `invocation_expired`.
 between commit and delivery loses the observation, not the consumption. No
 persisted live waiter is reopened. Test prequeued signals, registration races,
 duplicate delivery, timeout, cancellation, competing consumers and VM restart.
-Review existing queue/history bounds separately from runtime waiter capacity.
+Queued signal dedup identities are pinned until consumption. Consumed history
+retains 512 records; new pending deliveries cap at 1024 per session, independent
+of runtime waiter capacity.
 
 ### 3. Submission-scoped subagent adapter
 
@@ -96,8 +99,7 @@ Expose precise child session/conversation/request IDs in results and normal chil
 navigation, including background submissions whose return value was lost.
 Watch registration followed by outcome query prevents missed settlement events.
 
-Add a target-side conditional cancellation operation before claiming scoped
-cancellation. A query followed by conversation-wide abort is unsafe: a later,
+Target-side conditional cancellation matches exact submissions. A query followed by conversation-wide abort is unsafe: a later,
 unrelated request may have become active. Queued work should be withdrawn;
 terminal work is a no-op; active work requires an exact owning-request/run match.
 For submissions merged into one run, define shared cancellation explicitly or
@@ -110,9 +112,9 @@ obligations survive outer terminal state until resolved, without reviving JS.
 
 ### 4. Contracts, integration and failure validation
 
-Only advertise the adapters once executable. Provide real async examples for
+The executable adapters include real async examples for
 parallel review, background start then explicit await, and signal wait alongside
-triggering work. Validate fake-provider child budgets/authority, read-only and
+triggering work. Tests exercise fake-provider child budgets/authority, read-only and
 writable children, exact-request cancellation, no ownership transfer on await,
 background survival, cleanup on uncaught errors, child failures, daemon restart
 and ambiguous admission. No paid calls, transport or workflow framework.
@@ -126,3 +128,19 @@ watchdog and 125-second coordinator deadline. Direct tools remain the option for
 longer durable parking. The bridge permits at most 32 concurrent calls and 256
 total calls. Guest fuel and job budgets remain separate and are never reset by
 waiting or receiving replies.
+
+## Concrete implementation and caveats
+
+See [minimal ownership records and recovery](code-mode-subagent-ownership.md) for
+precise persistence and admission semantics. New children are created empty before
+ownership commits; submission occurs afterward. A crash in that gap can leave an
+empty child, not submitted work. Parent authorization and child admission are not
+a globally atomic operation. `start` hands off at the parent's authorization
+acknowledgment; exact target cancellation/tombstones order races at the child.
+There is no aggregate parent-plus-children monetary reservation.
+
+The outer task retains at most 32 ownership records. A session admits at most 128
+pending cancellation obligations. Cleanup has four concurrent workers with
+independent acknowledgments and 1–60 second runtime retry backoff; obligations
+are durable, cleanup workers and timers are not. Unavailable/ambiguous targets
+remain pending and may prevent idle unload. Cancellation never undoes effects.

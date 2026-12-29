@@ -359,7 +359,7 @@ defmodule H.Session.CodeMode.LiveSubagents do
   defp capacity(fence, %{"mode" => "wait"}, state) do
     count =
       Enum.reduce(state.tasks, 0, fn {_id, task}, n ->
-        n + Enum.count(Map.get(task.memos, @key, []), &(&1["cleanup"] == "pending"))
+        n + length(pending_records(task))
       end)
 
     cond do

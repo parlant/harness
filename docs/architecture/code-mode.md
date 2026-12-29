@@ -249,7 +249,15 @@ Minimal durable ownership on the outer task records only child submission IDs
 and cleanup state. It is not an inner call/task/result/checkpoint. Cleanup targets
 the exact request, not whatever happens to be running in a reused child session.
 Recovery may cancel but never recreate a child, resubmit a prompt or resume source.
-Partial effects remain. See the [accepted ownership design](code-mode-waits.md).
+Partial effects remain. New children are created empty before ownership commits;
+a crash in that gap may leave an empty session but cannot admit work. Parent
+handoff and child admission are not globally atomic. New children inherit per-run
+budget limits; there is no aggregate parent-plus-children spend reservation.
+At most 32 ownership records per invocation and 128 pending obligations per session
+are admitted. Cleanup uses four workers and bounded retry backoff; unavailable
+targets retain their obligations and can prevent idle unload. See the
+[ownership implementation](code-mode-subagent-ownership.md) and
+[accepted design](code-mode-waits.md).
 
 Exact live-request cancellation stays scoped through direct `subagent` tools in
 the cancelled run: `await` only detaches its watch, while `wait` cancels its

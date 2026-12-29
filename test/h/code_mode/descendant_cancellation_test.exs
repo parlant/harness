@@ -182,9 +182,12 @@ defmodule H.CodeMode.DescendantCancellationTest do
     refute run.checkpoint["isolated_submission"]
 
     assert {:ok, _} = cancel(s)
-    cleanup = await(fn -> Map.get(:sys.get_state(s.server), :code_subagent_cleanup_worker) end)
-    ref = Process.monitor(cleanup)
-    assert_receive {:DOWN, ^ref, :process, ^cleanup, _}, 2000
+
+    await(fn ->
+      jobs = Map.get(:sys.get_state(s.server), :code_subagent_cleanup_jobs, %{})
+      Enum.any?(jobs, fn {_, job} -> is_nil(job.pid) and job.failures > 0 end)
+    end)
+
     state = :sys.get_state(s.server)
     assert LiveSubagents.pending?(state.tasks[tool.id])
     assert H.Session.Server.State.derive_catalog_runtime(state).active
@@ -200,7 +203,12 @@ defmodule H.CodeMode.DescendantCancellationTest do
     :sys.suspend(s.grand_server)
     on_exit(fn -> if Process.alive?(s.grand_server), do: :sys.resume(s.grand_server) end)
     assert {:ok, _} = cancel(s)
-    await(fn -> Map.get(:sys.get_state(s.server), :code_subagent_cleanup_worker) end)
+
+    await(fn ->
+      jobs = Map.get(:sys.get_state(s.server), :code_subagent_cleanup_jobs, %{})
+      Enum.any?(jobs, fn {_, job} -> is_pid(job.pid) end)
+    end)
+
     assert {:ok, _} = Server.get_seq(s.server)
     assert LiveSubagents.pending?(:sys.get_state(s.server).tasks[tool.id])
 
