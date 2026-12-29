@@ -4,7 +4,7 @@
 
 **H baseline:** `d3e3038f47952d7b0ea454d3e1ba75edd15be428`
 
-**Status:** research/proposal only. No runtime, tools, dependencies or persistence behavior were changed. Code examples are illustrative proposed APIs unless explicitly labelled as upstream provider examples.
+**Status:** original research/proposal, retained as design input. The first implementation now uses explicit sequential prepare → execute → reduce plans, not transparent durable JS or a separate audit workflow engine. See [implemented contract and release limitations](../../docs/architecture/code-mode.md). Examples in this research remain illustrative proposals unless explicitly labelled otherwise.
 
 ## Recommended direction in one page
 

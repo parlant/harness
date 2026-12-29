@@ -415,6 +415,7 @@ defmodule H.Session.Subagents do
   # Mode handlers
 
   defp dispatch_wait(cid, tool_task, validated_args, target_entry, state, now, _apply_effects_fn) do
+    tool_task = H.Session.CodeMode.prepare_child_dispatch(tool_task, state, cid)
     memos = child_input_memos("wait", cid, tool_task, validated_args, target_entry, state)
     child_sid = memos["child_session_id"]
     child_req_id = memos["child_request_id"]
@@ -800,6 +801,9 @@ defmodule H.Session.Subagents do
            ) do
       watch_and_track(child_sid, child_req_id, tool_task.id, state)
     else
+      {:error, :daemon_draining} ->
+        state
+
       {:error, reason} ->
         send(self(), {:subagent_failed, tool_task.id, reason})
         state

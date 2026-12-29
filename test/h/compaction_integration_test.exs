@@ -207,6 +207,95 @@ defmodule H.CompactionIntegrationTest do
     end
   end
 
+  test "automatic compaction preserves Code Mode delegated budget reservations" do
+    plan = %{
+      "type" => "h.code.plan",
+      "version" => 1,
+      "on_error" => "stop",
+      "operations" => [
+        %{"function" => "agents.wait", "arguments" => %{"prompt" => "audit"}},
+        %{"function" => "fs.read", "arguments" => %{"path" => "large.txt"}}
+      ]
+    }
+
+    script = [
+      {:reply, [],
+       %{
+         tool_calls: [
+           %{id: "outer", name: "code", arguments: %{"source" => "plan", "input" => plan}}
+         ],
+         content: [],
+         finish_reason: "tool_calls"
+       }},
+      {:reply, [], %{content: [%{type: "text", text: "Audit complete"}]}},
+      {:reply, [], %{content: [%{type: "text", text: "Keep investigating"}]}},
+      {:reply, [], %{content: [%{type: "text", text: "Finished"}]}}
+    ]
+
+    %{opts: opts, cwd: cwd, registry: registry} =
+      start_daemon_env(script,
+        tools: [H.Test.CodeModeTool, H.Tools.Read, H.Tools.Subagent]
+      )
+
+    opts =
+      Keyword.put(opts, :auto_compaction, %{
+        :default => 100_000,
+        {:cwd, cwd, "fake:coder"} => 3_000
+      })
+
+    File.write!(Path.join(cwd, "large.txt"), String.duplicate("detail ", 1_300))
+    sid = "code-budget-compaction"
+
+    {:ok, _} =
+      Daemon.create_session(
+        %{"session_id" => sid, "cwd" => cwd, "agent" => %{"budget" => %{"max_cost_usd" => 1.0}}},
+        opts
+      )
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("run", "submit", "1", %{"type" => "input", "content" => "Audit then read"}),
+        opts
+      )
+
+    wait_until(fn ->
+      {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+
+      Enum.any?(items, &(&1.kind == "compaction")) and
+        List.last(items).data["content"] == [%{"type" => "text", "text" => "Finished"}]
+    end)
+
+    [{server, _}] = Registry.lookup(registry, {:session, sid})
+    state = :sys.get_state(server)
+    [generation] = for {_, task} <- state.tasks, task.kind == "generation", do: task
+    [compaction] = for {_, task} <- state.tasks, task.kind == "compaction", do: task
+    assert generation.id != compaction.id
+    assert H.Session.CodeMode.budget_id(generation) == H.Session.CodeMode.budget_id(compaction)
+
+    assert H.Session.CodeMode.reserved_cost(state, H.Session.CodeMode.budget_id(generation)) ==
+             0.5
+
+    limited = put_in(state.docs[1]["agent"]["budget"]["max_cost_usd"], 0.5)
+
+    assert {:exceeded, %{"limit" => "max_cost_usd"}} =
+             H.Session.Server.Generation.check_run_budget(
+               generation,
+               1,
+               limited,
+               System.system_time(:millisecond)
+             )
+
+    H.Session.Supervisor.stop_session(registry, opts[:runtime_sup], sid)
+    {:ok, _} = Daemon.get_session_detail(sid, opts)
+    [{reopened, _}] = Registry.lookup(registry, {:session, sid})
+
+    assert H.Session.CodeMode.reserved_cost(
+             :sys.get_state(reopened),
+             H.Session.CodeMode.budget_id(generation)
+           ) == 0.5
+  end
+
   test "a long tool result triggers one checkpoint and the original submission completes without replay" do
     call = %{id: "auto-read", name: "read", arguments: %{"path" => "large.txt"}}
 

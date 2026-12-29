@@ -26,6 +26,8 @@ defmodule H.CodeMode.ExecutionTest do
     start_supervised!({H.WorkspaceLease, name: lease})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
     observer = self()
+    {source, extra_opts} = Keyword.pop(extra_opts, :code_source, "plan")
+    {harness_id, extra_opts} = Keyword.pop(extra_opts, :harness_id, "coding")
 
     fake =
       start_supervised!(
@@ -35,7 +37,7 @@ defmodule H.CodeMode.ExecutionTest do
             %{
               content: [],
               tool_calls: [
-                %{id: "outer", name: "code", arguments: %{"source" => "plan", "input" => plan}}
+                %{id: "outer", name: "code", arguments: %{"source" => source, "input" => plan}}
               ],
               finish_reason: "tool_calls"
             }},
@@ -83,6 +85,7 @@ defmodule H.CodeMode.ExecutionTest do
              Daemon.create_session(
                %{
                  "session_id" => sid,
+                 "harness_id" => harness_id,
                  "cwd" => root,
                  "agent" => Map.put(agent, "instructions", "fixture")
                },
@@ -142,6 +145,211 @@ defmodule H.CodeMode.ExecutionTest do
     %{s | server: server}
   end
 
+  if System.get_env("H_CODE_MODE_RUNNER") do
+    @tag timeout: 30_000
+    test "real WASM preparation and reduction pass through committed host execution" do
+      admission = start_supervised!({H.CodeMode.Admission, name: nil})
+
+      s =
+        stack(%{"file" => "actual.txt"}, %{},
+          tools: [H.Tools.Code, H.Tools.Read, H.Tools.Write],
+          code_mode_runtime: [admission: admission],
+          code_source:
+            "return h.plan([h.fs.write({path: input.file, content: 'real WASM'}), h.fs.read({path: input.file})], {reduce: 'return results.map(r => ({function:r.function, value:r.value, entry:r.entry_id}));'});"
+        )
+
+      assert {:ok, _} = submit(s)
+      assert_receive {:final_request, request}, 15_000
+      [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+      refute result.is_error
+      assert inspect(result.content) =~ "real WASM"
+      assert File.read!(Path.join(s.root, "actual.txt")) == "real WASM"
+      assert {:ok, page} = H.Session.Server.scan_entries(s.server, 1, %{limit: 100})
+      assert Enum.count(page.items, &(&1.kind == "code_result")) == 2
+    end
+  end
+
+  test "continue admits later operations and reducer receives failures" do
+    s =
+      stack(
+        plan(
+          [
+            op("fs.read", %{"path" => "missing"}),
+            op("fs.write", %{"path" => "after", "content" => "yes"})
+          ],
+          %{"on_error" => "continue", "reduce" => "reduce"}
+        )
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    refute result.is_error
+    assert inspect(result.content) =~ "count"
+    assert File.read!(Path.join(s.root, "after")) == "yes"
+  end
+
+  test "dispatch narrows prepared child grants and reserves cost across plans" do
+    s =
+      stack(
+        plan([
+          op("signals.wait", %{"topic" => "gate"}),
+          op("agents.wait", %{"prompt" => "audit"})
+        ]),
+        %{"budget" => %{"max_cost_usd" => 1.0}}
+      )
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if t.checkpoint["function"] == "agents.wait", do: t
+      end)
+
+    state = put_in(state.docs[1]["agent"]["tools"], ["code", "subagent", "search_history"])
+    state = put_in(state.docs[1]["agent"]["approval_policy"], ["search_history"])
+    prepared = H.Session.CodeMode.prepare_child_dispatch(child, state, 1)
+    assert prepared.checkpoint["code_child_agent"]["tools"] == ["search_history"]
+    assert prepared.checkpoint["code_child_agent"]["approval_policy"] == ["search_history"]
+    assert prepared.checkpoint["code_reserved_cost"] == 0.5
+    generation_id = prepared.checkpoint["code_budget_generation"]
+    state = put_in(state.tasks[prepared.id], prepared)
+    assert H.Session.CodeMode.reserved_cost(state, generation_id) == 0.5
+    next = H.Session.CodeMode.prepare_child_dispatch(child, state, 1)
+    assert next.checkpoint["code_reserved_cost"] == 0.25
+    assert H.Session.CodeMode.reserved_cost(state, generation_id + 1) == 0.0
+  end
+
+  test "drain parks the next plan operation and reopen resumes its intent" do
+    s =
+      stack(
+        plan([
+          op("fs.write", %{"path" => "first", "content" => "once"}),
+          op("fs.read", %{"path" => "first"})
+        ]),
+        %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite, H.Tools.Read]
+      )
+
+    Registry.register(H.CodeMode.TestObservers, s.sid, nil)
+    assert {:ok, _} = submit(s)
+    assert_receive {:effect_written, worker}, 5000
+    table = :ets.new(:code_drain, [:set, :public])
+    :ets.insert(table, {:draining, true})
+    :sys.replace_state(s.server, &Map.put(&1, :maintenance_table, table))
+    send(worker, :finish)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "write" and t.status == "terminal"
+        end)
+      end)
+
+    read = Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "read", do: t end)
+    assert read.status == "pending"
+    assert state.workers == %{}
+    s = reopen(s)
+    assert_receive {:final_request, _}, 5000
+    assert File.read!(Path.join(s.root, "first")) == "once"
+  end
+
+  test "deferred subagent resume is inert during drain" do
+    s =
+      stack(plan([op("agents.wait", %{"prompt" => "audit"})]), %{
+        "approval_policy" => ["subagent"]
+      })
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        map_size(state.docs[1]["live"]["approvals"] || %{}) == 1
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} -> if t.checkpoint["name"] == "subagent", do: t end)
+
+    table = :ets.new(:code_resume_drain, [:set, :public])
+    :ets.insert(table, {:draining, true})
+    :sys.replace_state(s.server, &Map.put(&1, :maintenance_table, table))
+    send(s.server, {:resume_subagents, [{:resume_subagent, 1, child.id}]})
+    state = :sys.get_state(s.server)
+    assert state.tasks[child.id].status == "waiting"
+    assert state.docs[1]["live"]["approvals"] != %{}
+    refute_received {:final_request, _}
+  end
+
+  test "safe child restart exhaustion reconciles the parent using staged evidence" do
+    s =
+      stack(
+        plan([op("signals.wait", %{"topic" => "gate"}), op("fs.read", %{"path" => "missing"})])
+      )
+
+    assert {:ok, _} = submit(s)
+
+    state =
+      await_state(s.server, fn state ->
+        Enum.any?(state.tasks, fn {_, t} ->
+          t.checkpoint["name"] == "wait_signal" and t.status == "waiting"
+        end)
+      end)
+
+    child =
+      Enum.find_value(state.tasks, fn {_, t} ->
+        if t.checkpoint["name"] == "wait_signal", do: t
+      end)
+
+    now = System.system_time(:millisecond)
+    {writes, recovered} = H.Session.Server.Recovery.fail_task_restart_limit(child, state, now)
+    {next, recovered, _effects} = H.Session.CodeMode.reconcile(recovered, now, writes)
+    assert recovered.tasks[child.checkpoint["code_parent_id"]].status == "terminal"
+
+    assert Enum.count(writes ++ next, fn
+             {:append_entry, %{kind: "code_result"}} -> true
+             _ -> false
+           end) == 1
+
+    assert Enum.count(writes ++ next, fn
+             {:append_entry, %{kind: "tool_result"}} -> true
+             _ -> false
+           end) == 1
+  end
+
+  test "Code Mode profile hides the direct history descriptor but executes discovered history" do
+    s =
+      stack(plan([op("history.search", %{"query" => "execute the plan"})]), %{},
+        harness_id: "code_mode",
+        tools: [H.Test.CodeModeTool, H.Tools.Discover, H.Tools.SearchHistory]
+      )
+
+    assert {:ok, _} = submit(s)
+    assert_receive {:final_request, request}, 5000
+    assert Enum.map(request.tools, & &1.name) |> Enum.sort() == ["code", "discover"]
+    [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+    refute result.is_error
+    assert inspect(result.content) =~ "execute the plan"
+    state = :sys.get_state(s.server)
+    assert state.tools["search_history"] == H.Tools.SearchHistory
+    assert {:ok, page} = H.Session.Server.scan_entries(s.server, 1, %{limit: 100})
+    inner = Enum.find(page.items, &(&1.kind == "code_result"))
+    assert inner.data["details"]["count"] >= 1
+
+    assert {:ok, out} =
+             H.Tools.SearchHistory.execute(%{"query" => "execute the plan"}, %{
+               scan_entries: fn _ -> {:ok, %{items: [inner], next_cursor: nil}} end
+             })
+
+    assert out.details["count"] == 0
+  end
+
   test "unsafe effect completed before lost result is not replayed after worker death" do
     s =
       stack(
@@ -149,7 +357,9 @@ defmodule H.CodeMode.ExecutionTest do
           op("fs.write", %{"path" => "counter", "content" => "x"}),
           op("fs.write", %{"path" => "never", "content" => "bad"})
         ]),
-        %{}, tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite])
+        %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite]
+      )
 
     Registry.register(H.CodeMode.TestObservers, s.sid, nil)
     assert {:ok, _} = submit(s)

@@ -25,6 +25,26 @@ defmodule H.Session.CodeMode do
 
   def result_kind(task), do: if(child?(task), do: "code_result", else: "tool_result")
 
+  def entry_data(task, data, tasks) do
+    data =
+      if child?(task),
+        do: Map.put(data, "code_parent_id", to_string(task.checkpoint["code_parent_id"])),
+        else: data
+
+    if plan?(task) do
+      execution = H.CodeMode.ExecutionView.build(%{task | status: "terminal"}, tasks)
+
+      Map.update(
+        data,
+        "details",
+        %{"execution" => execution},
+        &Map.put(&1, "execution", execution)
+      )
+    else
+      data
+    end
+  end
+
   def worker_context(task, state, cid) do
     %{
       code_mode_capabilities: capabilities(state, cid),
@@ -139,7 +159,10 @@ defmodule H.Session.CodeMode do
 
         generation ->
           start_cost = generation.checkpoint["run_start_cost"] || 0.0
-          spent = max(0.0, (state.docs[cid]["usage"]["cost"] || 0.0) - start_cost)
+
+          spent =
+            max(0.0, (state.docs[cid]["usage"]["cost"] || 0.0) - start_cost) +
+              reserved_cost(state, budget_id(generation))
 
           if is_number(budget["max_cost_usd"]),
             do: Map.put(budget, "max_cost_usd", max(0.0, budget["max_cost_usd"] - spent)),
@@ -164,6 +187,53 @@ defmodule H.Session.CodeMode do
       "budget" => child_budget
     }
   end
+
+  # Reservations are conservative, run-scoped and never refunded: child provider
+  # calls can overshoot their turn-boundary ceiling. Persist with dispatch intent.
+  def budget_id(generation), do: generation.checkpoint["run_budget_id"] || generation.id
+
+  def reserved_cost(state, generation_id) do
+    Enum.reduce(state.tasks, 0.0, fn {_id, task}, total ->
+      if task.checkpoint["code_budget_generation"] == generation_id,
+        do: total + (task.checkpoint["code_reserved_cost"] || 0.0),
+        else: total
+    end)
+  end
+
+  def prepare_child_dispatch(task, state, cid) do
+    case task.checkpoint["code_child_agent"] do
+      nil ->
+        task
+
+      ceiling ->
+        parent = state.tasks[task.checkpoint["code_parent_id"]]
+        {:task, generation_id} = parent.owner
+        current = child_agent_policy(state, cid, length(parent.checkpoint["code_child_ids"]))
+        tools = Enum.filter(ceiling["tools"], &(&1 in current["tools"]))
+
+        approvals =
+          Enum.uniq(
+            approval_names(ceiling["approval_policy"]) ++
+              approval_names(current["approval_policy"])
+          )
+
+        budget = Map.merge(ceiling["budget"], current["budget"], fn _, a, b -> min(a, b) end)
+        policy = %{"tools" => tools, "approval_policy" => approvals, "budget" => budget}
+
+        checkpoint =
+          task.checkpoint
+          |> Map.put("code_child_agent", policy)
+          |> Map.put("code_budget_generation", budget_id(state.tasks[generation_id]))
+          |> Map.put("code_reserved_cost", budget["max_cost_usd"] || 0.0)
+
+        %{task | checkpoint: checkpoint}
+    end
+  end
+
+  # Audit children only have these nonmutating tools. A mutating-only gate
+  # therefore adds no gates, while explicit read/history gates remain sticky.
+  defp approval_names(names) when is_list(names), do: names
+  defp approval_names(_), do: []
 
   defp parent_owner_generation(state, cid) do
     Enum.find_value(state.tasks, fn {_id, t} ->
@@ -270,7 +340,10 @@ defmodule H.Session.CodeMode do
     cid = parent.checkpoint["conversation_id"]
     reducer = parent.checkpoint["code_plan"]["reduce"]
 
-    if is_binary(reducer) and not failed? do
+    reduce_errors? = parent.checkpoint["code_plan"]["on_error"] == "continue"
+
+    if is_binary(reducer) and parent.checkpoint["code_failure"] == nil and
+         (not failed? or reduce_errors?) do
       next = %{
         parent
         | status: "pending",

@@ -276,6 +276,7 @@ defmodule H.Session.Server.Submissions do
           "retry_count" => 0,
           "phase" => "stream",
           "submission_ids" => sub_ids,
+          "run_budget_id" => Keyword.get(run_opts, :run_budget_id, gen_task_id),
           "run_started_at" => run_started_at,
           "run_start_cost" => run_start_cost
         },

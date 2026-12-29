@@ -1125,7 +1125,7 @@ defmodule H.Session.Server do
   end
 
   defp apply_effect({:resume_subagent, cid, tid}, state) do
-    Subagents.resume_waiting(cid, tid, state)
+    if State.draining?(state), do: state, else: Subagents.resume_waiting(cid, tid, state)
   end
 
   defp apply_effect({:unwatch_subagent, child_sid, child_req_id}, state) do

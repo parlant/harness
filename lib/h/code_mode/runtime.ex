@@ -51,7 +51,7 @@ defmodule H.CodeMode.Runtime do
   defp encode(request) do
     encoded = JSON.encode!(request)
 
-    if byte_size(encoded) <= @max_frame and byte_size(request["source"] || "") <= 32_768,
+    if byte_size(encoded) + 1 <= @max_frame and byte_size(request["source"] || "") <= 32_768,
       do: {:ok, encoded},
       else: {:error, "input_limit", "Code Mode source or input exceeds its byte limit."}
   rescue
@@ -112,11 +112,13 @@ defmodule H.CodeMode.Runtime do
 
   defp decode(line) do
     case JSON.decode(line) do
-      {:ok, %{"ok" => true, "value" => value}} ->
+      {:ok, %{"ok" => true, "value" => value} = envelope} when map_size(envelope) == 2 ->
         {:ok, value}
 
-      {:ok, %{"ok" => false, "error" => %{"code" => code, "message" => message}}}
-      when is_binary(code) and byte_size(code) <= 80 and is_binary(message) and
+      {:ok,
+       %{"ok" => false, "error" => %{"code" => code, "message" => message} = error} = envelope}
+      when map_size(envelope) == 2 and map_size(error) == 2 and is_binary(code) and
+             byte_size(code) <= 80 and is_binary(message) and
              byte_size(message) <= 8192 ->
         {:error, code, message}
 

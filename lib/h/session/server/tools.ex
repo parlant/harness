@@ -318,7 +318,15 @@ defmodule H.Session.Server.Tools do
       "duration_ms" => duration_ms
     }
 
-    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+    entry =
+      State.build_entry(
+        entry_id,
+        cid,
+        CodeMode.result_kind(tool_task),
+        CodeMode.entry_data(tool_task, entry_data, state.tasks),
+        now
+      )
+
     state = State.record_entry(state, cid, entry_id)
 
     done_task =
@@ -583,7 +591,15 @@ defmodule H.Session.Server.Tools do
         "diagnostic" => "interrupted"
       }
 
-      entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+      entry =
+        State.build_entry(
+          entry_id,
+          cid,
+          CodeMode.result_kind(tool_task),
+          CodeMode.entry_data(tool_task, entry_data, state.tasks),
+          now
+        )
+
       state = State.record_entry(state, cid, entry_id)
 
       done_task =
@@ -646,7 +662,13 @@ defmodule H.Session.Server.Tools do
             }
 
             entry =
-              State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+              State.build_entry(
+                entry_id,
+                cid,
+                CodeMode.result_kind(tool_task),
+                CodeMode.entry_data(tool_task, entry_data, acc_s.tasks),
+                now
+              )
 
             acc_s = State.record_entry(acc_s, cid, entry_id)
             aborted_tool = Task.abort(tool_task, reason, now)
@@ -744,7 +766,15 @@ defmodule H.Session.Server.Tools do
       "diagnostic" => "aborted"
     }
 
-    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+    entry =
+      State.build_entry(
+        entry_id,
+        cid,
+        CodeMode.result_kind(tool_task),
+        CodeMode.entry_data(tool_task, entry_data, state.tasks),
+        now
+      )
+
     state = State.record_entry(state, cid, entry_id)
     aborted_tool = Task.abort(tool_task, reason, now)
     state = State.put_task(state, aborted_tool)
@@ -875,7 +905,15 @@ defmodule H.Session.Server.Tools do
       "diagnostic" => diagnostic
     }
 
-    entry = State.build_entry(entry_id, cid, CodeMode.result_kind(tool_task), entry_data, now)
+    entry =
+      State.build_entry(
+        entry_id,
+        cid,
+        CodeMode.result_kind(tool_task),
+        CodeMode.entry_data(tool_task, entry_data, state.tasks),
+        now
+      )
+
     state = State.record_entry(state, cid, entry_id)
 
     done_task =

@@ -270,7 +270,7 @@ defmodule H.ExtensionSeamsTest do
 
       assert harnesses_conn.status == 200
       %{"harnesses" => harnesses} = JSON.decode!(harnesses_conn.resp_body)
-      assert Enum.map(harnesses, & &1["id"]) == ["coding", "prepared"]
+      assert Enum.map(harnesses, & &1["id"]) == ["coding", "code_mode", "prepared"]
       assert Enum.find(harnesses, &(&1["id"] == "coding"))["aliases"] == ["pi"]
 
       assert {:ok, _} =

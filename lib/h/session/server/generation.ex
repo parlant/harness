@@ -1118,7 +1118,13 @@ defmodule H.Session.Server.Generation do
       elapsed_ms = max(0, now - started_at)
       current_cost = get_in(state.docs, [cid, "usage", "cost"]) || 0.0
       start_cost = gen_task.checkpoint["run_start_cost"] || 0.0
-      run_cost = Float.round(max(0.0, current_cost * 1.0 - start_cost * 1.0), 8)
+
+      run_cost =
+        Float.round(
+          max(0.0, current_cost * 1.0 - start_cost * 1.0) +
+            H.Session.CodeMode.reserved_cost(state, H.Session.CodeMode.budget_id(gen_task)),
+          8
+        )
 
       max_turns = Map.get(budget, "max_turns")
       max_cost = Map.get(budget, "max_cost_usd")
@@ -1381,6 +1387,7 @@ defmodule H.Session.Server.Generation do
             run_opts =
               if automatic? do
                 [
+                  run_budget_id: H.Session.CodeMode.budget_id(comp_task),
                   run_started_at: comp_task.checkpoint["run_started_at"] || now,
                   run_start_cost:
                     comp_task.checkpoint["run_start_cost"] ||

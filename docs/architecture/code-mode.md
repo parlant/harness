@@ -1,29 +1,158 @@
-# Code Mode implementation work log
+# Code Mode
 
-Status: implementation in progress on `feature/code-mode`, isolated from the active checkout. This document will be updated to distinguish tested behavior from remaining work.
+Implemented on `feature/code-mode`. Code Mode is an opt-in harness, not a change
+to the default `coding`/`pi` profile. The implementation uses **prepare → execute
+→ reduce**, not transparent durable JavaScript continuations.
 
-## Refined first implementation contract
+## Use
 
-- Opt-in `code_mode` harness; the existing `coding` harness remains compatible.
-- Portable `code` and `discover` tools. No new provider transport or persistence dependency.
-- Optional external `hi-code-mode` runner: trusted QuickJS guest inside Wasmtime; no native JavaScript/Node fallback. Runtime dependency is confined to the optional runner, not Hex/core storage.
-- **Prepare → execute → reduce**, not transparent durable JavaScript. Source receives explicit input, builds a bounded immutable operation plan using `h.call`/`h.plan`, and exits before effects start. H validates and commits the plan, executes its operations sequentially through normal tool admission, and optionally runs a pure reducer over committed results.
-- Plans have at most 64 operations. Mutations use existing approvals, leases and unsafe interruption policy; signals and subagent waits park without evaluator workers. No parent workspace lease. Arbitrary snippets/reducers interrupted during execution are not restarted automatically.
-- Existing tool selection is the authority ceiling. The Code Mode profile hides history's direct descriptor in its provider projection, not in durable registry/authorization. Explicit read-only children retain existing restricted tools; Code Mode cannot widen them.
-- Host read capabilities have the existing delegated host-user authority. They are **not filesystem-confined**. No stronger snapshot or secret-isolation claim is made. Pure guest execution has no ambient filesystem/network/BEAM access.
-- Per-file map/reduce is initially a bounded explicit plan of one `agents.wait` submission per input item and a pure report reducer. Sequential execution is deliberate; no unbounded fan-out, automatic worktree repair or semantic audit-quality guarantee.
-- Inner effects have separate trace records, not forged provider tool calls. The outer provider sees one result. Owner clients retain inspectable execution evidence and graph/group metadata.
+Choose **Code Mode** in the web workspace's harness picker, or create a session
+with `"harness_id": "code_mode"`. Existing sessions retain their harness.
+`discover` searches/describes the authorized catalogue; `code` evaluates a strict
+JavaScript async function body with explicit `input`, `results`, and `h` values.
+Single actions can still use direct read/write/edit/bash tools.
 
-## Delivery sequence
+Source checkouts require the source-built runner described in
+[`native/code_mode/README.md`](../../native/code_mode/README.md):
 
-1. Catalogue, schemas, allowlists, plan validation and tests (confined worktree).
-2. Real bounded WASM runner and adversarial tests (confined worktree).
-3. Coordinator plan lifecycle, nested effect admission/settlement, recovery/abort/approval/wait integration.
-4. Opt-in harness and discovery, runtime owner, tests with fakes and actual runner.
-5. Execution views and documentation, complete relevant regression suite, review/reconcile.
+```sh
+export H_CODE_MODE_RUNNER=/absolute/path/to/hi-code-mode
+```
 
-## Validation rules
+The daemon owns a bounded runner-admission process. Embedded users who start
+session coordinators without the daemon must also start `H.CodeMode.Admission`
+and may pass `code_mode_runtime: [executable: path, admission: server]`.
+No executable found means a structured error, **never a Node or Elixir fallback**.
+The standalone bundle source-builds and includes the helper, and `h-daemon`
+selects its adjacent executable. H.app uses that bundle and its existing
+inside-out signing pipeline, with a post-signing runner smoke check.
 
-Fake providers, disposable stores and controlled effects only. Dedicated `MIX_BUILD_PATH` under `/private/tmp`; no shared app startup or account access. No copied upstream executable code is run outside the isolated runtime build/test workflow. Final durability claims require file-storage, VM-restart and ambiguous-effect tests.
+## Contract
 
-The referenced Elixir skill was not found in the installed skill locations inspected (`~/.agents/skills`, `~/.claude/skills`, `~/.config`, local repository). The checked-in Elixir/OTP rules and relevant Elixir/OTP/Rust style guides were read and apply throughout.
+```javascript
+return h.plan([
+  h.fs.read({path: input.path}, "file"),
+  h.history.search({query: input.query, limit: 5}, "history")
+], {on_error: "continue", reduce:
+  "return results.map(r => ({label:r.label, value:r.value, error:r.is_error, truncated:r.truncated, entry:r.entry_id}));"
+});
+```
+
+`h.call(id, arguments, label?)` and namespace helpers create **descriptors**.
+Even `await h.fs.read(...)` only returns a descriptor; it performs no host call.
+Return `h.plan` explicitly. A non-plan JSON value is returned directly.
+
+The exact plan is `{type:"h.code.plan",version:1,operations,on_error,reduce?}`.
+Operations are `{function,arguments,label?}`. There are at most 64 operations,
+256 KiB of plan JSON, 32 KiB of source/reducer, 32 levels of plan nesting, and
+160 bytes per label. Validation rejects unknown fields, ungranted functions,
+invalid tool arguments, non-JSON values and unsupported versions before effects.
+The catalogue has seven fixed IDs:
+
+| ID | Delegated tool |
+| --- | --- |
+| `fs.read`, `fs.write`, `fs.edit` | read, write, edit |
+| `exec.bash` | bash |
+| `history.search` | search_history |
+| `agents.wait` | new read-only child, synchronous settlement |
+| `signals.wait` | coordinator-parked external signal wait |
+
+Discovery is dependency-free lexical retrieval over fixed metadata, capability
+filtered with deny-by-default behavior. No vector database, RAG, SQLite, package
+registry, arbitrary function registry or provider-specific transport is added.
+The Code Mode profile hides the direct history descriptor while keeping its
+underlying authorization grant. Coding's history tool remains unchanged.
+
+## Durable execution and authority
+
+1. A one-shot external runner prepares JSON. It cannot access host tools.
+2. The coordinator validates the whole plan and atomically commits the parent
+   wait plus owned operation tasks before scheduling effects.
+3. Operations run sequentially through ordinary tool validation, current grants,
+   approvals, workspace leases, budgets and worker attempt fencing. The parent
+   holds no lease. Long signal/subagent waits hold no evaluator worker.
+4. Each result is committed as `code_result`; the provider gets only the outer
+   `tool_result`, not synthetic tool calls or orphan results.
+5. A fresh runner can reduce bounded projections of committed evidence. Source
+   and reducers are not restarted automatically after an interrupted attempt.
+
+`on_error: "stop"` skips undispatched operations after a failure and does not
+run the reducer. `continue` executes subsequent operations and permits the
+reducer to summarize both successes and errors. A successful reducer's result
+can therefore be successful despite failed operations; inspect `is_error` and
+the execution evidence. Without a reducer, any failed operation makes the outer
+result unsuccessful. Aggregate-result exhaustion always stops the plan.
+
+Unsafe interrupted write/edit/bash effects are **not replayed**, including when
+an external write happened before its result could commit. Safe nested reads
+may retry under the normal restart limit. Recovery reconstructs missing bounded
+result projections from committed entries. Abort traverses owned plan children,
+clears approvals and waits, cancels workers/child sessions, and releases queued
+and held leases. Drain lets admitted work settle but parks later operations;
+reopening resumes persisted intent, not an interpreter stack.
+
+The guest has no ambient filesystem, network, BEAM, provider credentials or
+session history. Host tools retain delegated authority: **host read is not
+filesystem confinement**, and a workspace lease is only writer coordination.
+Discovery is not an authorization token; current grants are checked at dispatch.
+
+## Per-file audit and budgets
+
+A bounded manifest can map to `h.agents.wait({prompt: ...}, file)` operations,
+then reduce their answers. This first implementation is deliberately sequential,
+with new read-only children only: no arbitrary await/steer of existing children,
+parallel repair jobs or general workflow engine. Prompts must state the rubric,
+expected evidence and missing-evidence behavior. A report is not proof of audit
+completeness or a coherent filesystem snapshot.
+
+Child tools are the intersection of prepared and current read/history grants.
+Explicit approval gates remain sticky and new stricter gates apply at dispatch.
+Child limits are at most eight turns/five minutes, narrowed by parent policy.
+When a parent cost ceiling exists, each child receives a bounded share of the
+remaining allowance. That share is durably reserved at child-dispatch intent,
+**not refunded**, and counted against subsequent parent admission and allocation.
+A stable run-budget ID preserves reservations across automatic compaction and
+restart; an explicit new run resets accounting. This conservative reservation
+scheme is not aggregate actual-spend billing: provider calls are checked only at
+turn boundaries and may overshoot, and unknown provider costs remain unknown.
+
+## Evidence and presentation
+
+Reducers receive allowlisted structured values, public text, string task/entry
+IDs, error metadata and explicit truncation flags. Per-result JSON is capped at
+32 KiB, aggregate at 256 KiB. Images/private detail fields are not copied.
+Read text is the existing formatted output, not reconstructed raw file contents.
+Oversized evidence becomes an explicit incomplete-evidence notice with an entry
+pointer. `code_result` is excluded from provider history/search projection.
+
+The outer result includes a bounded `details.execution` projection: parent,
+operation nodes, sequential dependency edges, status/outcome and artifact IDs.
+Web activity exposes inner results and live operation labels; the outer inspector
+renders an accessible, escaped, scroll-bounded evidence table with artifact links.
+This is a table-first sequential DAG view, not a parallel graphical scheduler.
+Terminal rendering, tree filtering and export recognize inner tool evidence.
+
+## Validation and release limitations
+
+Tests use disposable stores, fake providers, and only required supervised children.
+Coverage includes real WASM Port calls and end-to-end execution, owner-death native
+cleanup, admission, validation/discovery, result bounds, approvals/revocation,
+subagent policy, conservative budgets and compaction, cancellation/leases, drain,
+file-store reopen, worker interruption, and **OS BEAM SIGKILL** during a nested
+unsafe effect plus an independent parked signal plan. The native suite exercises
+fuel, memory, jobs, framing, strict serialization and EOF/watchdog behavior.
+Run optional real-runtime Elixir tests with `H_CODE_MODE_RUNNER` set.
+
+These are regression tests, not a sandbox certification. Only macOS arm64 native
+execution has been exercised. No OS sandbox, hard native RSS ceiling, independent
+escape audit, cross-platform distribution verification, or signed/notarized
+H.app verification is claimed. The build/sign/smoke wiring is implemented but a
+complete packaged-app build was not run for this change. Before distribution,
+review current native advisories, assemble full transitive license notices,
+measure aggregate native memory, and run signed/relocated artifact tests on each
+supported target. The optional native dependency does not alter Hex, storage or
+transport dependencies.
+
+Research and rationale: [`research/code-mode/`](../../research/code-mode/README.md).
+The referenced Elixir skill was unavailable in the searched installed locations;
+checked-in OTP/style rules were used.
