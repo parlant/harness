@@ -2,7 +2,7 @@ defmodule HWeb.ConversationComponents do
   @moduledoc "Stateless rendering for committed messages and in-flight conversation activity."
   use HWeb, :html
 
-  alias HWeb.{Activity, Markdown}
+  alias HWeb.{Activity, CodeMode, Markdown}
 
   def message?(%{"kind" => "user"}), do: true
 
@@ -263,7 +263,7 @@ defmodule HWeb.ConversationComponents do
               phx-value-result_entry={tool.result_entry}
               phx-value-live_id={tool.live_id}
             >
-              {tool.name || "Tool call"}
+              {tool.name || "Tool call"}{if tool[:label], do: " · #{tool.label}"}
             </button>
           </li>
         </ol>
@@ -321,7 +321,13 @@ defmodule HWeb.ConversationComponents do
         args -> Jason.encode!(args, pretty: true)
       end
 
-    assigns = assign(assigns, output: output, images: images, arguments: arguments)
+    assigns =
+      assign(assigns,
+        output: output,
+        images: images,
+        arguments: arguments,
+        execution: CodeMode.execution(inspection.name, result)
+      )
 
     ~H"""
     <div class="tool-inspection">
@@ -336,6 +342,7 @@ defmodule HWeb.ConversationComponents do
         alt="Tool output image"
       />
       <p :if={@output in [nil, ""] and @images == []} class="muted">No output available.</p>
+      <CodeMode.table :if={@execution} execution={@execution} />
       <p :if={@inspection.live? and is_nil(@inspection.result)} class="muted">
         Live snapshot. Reopen this call to see newer output.
       </p>

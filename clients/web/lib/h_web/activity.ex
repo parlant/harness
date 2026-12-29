@@ -14,7 +14,7 @@ defmodule HWeb.Activity do
       "assistant" ->
         after_message(%{"id" => id, "kind" => kind, "data" => data}) || %{activity | other: 1}
 
-      "tool_result" ->
+      kind when kind in ["tool_result", "code_result"] ->
         tool = %{tool_ref(data) | result_entry: id, name: data["tool_name"] || data["name"]}
         %{activity | tools: %{(data["tool_call_id"] || {:result, id}) => tool}}
 
@@ -140,7 +140,7 @@ defmodule HWeb.Activity do
 
     result =
       case fetch_entry.(params["result_entry"]) do
-        %{"kind" => "tool_result", "data" => data} -> data
+        %{"kind" => kind, "data" => data} when kind in ["tool_result", "code_result"] -> data
         _ -> nil
       end
 
@@ -169,7 +169,14 @@ defmodule HWeb.Activity do
   end
 
   defp tool_ref(data) do
-    %{name: data["name"], call_entry: nil, call_index: nil, result_entry: nil, live_id: nil}
+    %{
+      name: data["name"],
+      label: data["label"],
+      call_entry: nil,
+      call_index: nil,
+      result_entry: nil,
+      live_id: nil
+    }
   end
 
   defp merge_tools(first, second) do
