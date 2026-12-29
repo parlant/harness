@@ -1,0 +1,20 @@
+[package]
+name = "hi-code-mode"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+wasmtime = { version = "=52.0.1", default-features = false, features = ["std", "runtime", "cranelift"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+strip = true
