@@ -391,7 +391,11 @@ defmodule H.Session.Server.Generation.CompactionRun do
           Submissions.fail_queued_compaction(cid, state, now, "already_compacted")
 
         {drained_entries, drained_sub_writes, next_sub_ids, inbox_ops, state} =
-          Submissions.drain_inbox(cid, state, now, if(automatic?, do: "steer", else: nil))
+          if automatic? and comp_task.checkpoint["isolated_submission"] == true do
+            {[], [], [], [], state}
+          else
+            Submissions.drain_inbox(cid, state, now, if(automatic?, do: "steer", else: nil))
+          end
 
         next_sub_ids = if automatic?, do: sub_ids ++ next_sub_ids, else: next_sub_ids
 

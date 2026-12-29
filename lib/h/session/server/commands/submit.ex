@@ -100,7 +100,8 @@ defmodule H.Session.Server.Commands.Submit do
     when_idle = Map.get(args, :when_idle, "start")
     content = State.normalize_content(args.content)
 
-    if conversation_busy_or_queued_compaction?(state, cid) do
+    if conversation_busy_or_queued_compaction?(state, cid) or
+         Enum.any?(state.docs[cid]["inbox"], &(&1["when_busy"] == "isolated")) do
       if when_busy == "reject" do
         {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
       else

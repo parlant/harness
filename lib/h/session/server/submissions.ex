@@ -171,12 +171,7 @@ defmodule H.Session.Server.Submissions do
   def drain_inbox(cid, state, now, filter_mode) do
     inbox = state.docs[cid]["inbox"] || []
 
-    {matching, remaining} =
-      if filter_mode in [nil, :all] do
-        {inbox, []}
-      else
-        Enum.split_with(inbox, &(Map.get(&1, "when_busy") == filter_mode))
-      end
+    {matching, remaining} = select_inbox(inbox, filter_mode, isolated_run?(state, cid))
 
     if matching == [] do
       {[], [], [], [], state}
@@ -254,6 +249,7 @@ defmodule H.Session.Server.Submissions do
           "retry_count" => 0,
           "phase" => "stream",
           "submission_ids" => sub_ids,
+          "isolated_submission" => isolated_submission?(state, sub_ids),
           "run_budget_id" => Keyword.get(run_opts, :run_budget_id, gen_task_id),
           "run_started_at" => run_started_at,
           "run_start_cost" => run_start_cost
@@ -420,4 +416,33 @@ defmodule H.Session.Server.Submissions do
       true -> String.slice(line, 0, 69) <> "..."
     end
   end
+
+  # Invocation-owned submissions never merge with other inputs. In particular,
+  # steer requests remain queued while an isolated run owns the conversation.
+  defp select_inbox(inbox, "steer", true), do: {[], inbox}
+
+  defp select_inbox(inbox, mode, _) when mode in [nil, :all] do
+    case inbox do
+      [%{"when_busy" => "isolated"} = first | rest] -> {[first], rest}
+      _ -> Enum.split_while(inbox, &(&1["when_busy"] != "isolated"))
+    end
+  end
+
+  defp select_inbox(inbox, mode, _), do: Enum.split_with(inbox, &(&1["when_busy"] == mode))
+
+  defp isolated_run?(state, cid) do
+    Enum.any?(state.tasks, fn {_id, task} ->
+      task.kind in ["generation", "compaction"] and
+        task.status != "terminal" and
+        task.owner == {:conversation, cid} and task.checkpoint["isolated_submission"] == true
+    end)
+  end
+
+  defp isolated_submission?(state, [id]) do
+    Enum.any?(state.recent_submissions, fn {_rid, sub} ->
+      sub.id == id and sub.when_busy == "isolated"
+    end)
+  end
+
+  defp isolated_submission?(_state, _ids), do: false
 end

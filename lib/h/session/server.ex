@@ -56,6 +56,10 @@ defmodule H.Session.Server do
     GenServer.call(server, {:code_mode_delegate, fence, pid})
   end
 
+  @doc false
+  def code_subagent_target(server, operation),
+    do: GenServer.call(server, {:code_subagent_target, operation}, 30_000)
+
   @doc "Returns session metadata, conversations, and active/completed tasks."
   @spec get_detail(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def get_detail(server) do
@@ -271,6 +275,12 @@ defmodule H.Session.Server do
   def handle_call({:code_mode_authorize, request}, {pid, _tag}, state) do
     {reply, state} = H.Session.CodeMode.Live.authorize(request, pid, state)
     {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:code_subagent_target, operation}, _from, state) do
+    {reply, next} = H.Session.CodeMode.SubagentTarget.handle(operation, state)
+    {:reply, reply, Idle.update_idle_timer(next)}
   end
 
   @impl true

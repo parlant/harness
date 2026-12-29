@@ -1,0 +1,190 @@
+defmodule H.CodeMode.SubagentTargetTest do
+  use ExUnit.Case, async: true
+
+  alias H.{Catalog, Daemon}
+  alias H.Provider.Fake
+  alias H.Session.Server
+
+  setup do
+    n = System.unique_integer([:positive])
+    root = Path.join("/private/tmp", "h-subtarget-#{n}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    registry = :"H.Target.Registry.#{n}"
+    pubsub = :"H.Target.Pubsub.#{n}"
+    catalog = :"H.Target.Catalog.#{n}"
+    table = :"h_target_catalog_#{n}"
+    lease = :"H.Target.Lease.#{n}"
+    runtime = :"H.Target.Runtime.#{n}"
+    start_supervised!({Registry, keys: :unique, name: registry})
+    start_supervised!({Registry, keys: :duplicate, name: pubsub})
+    start_supervised!({Catalog, data_dir: Path.join(root, "data"), name: catalog, table: table})
+    start_supervised!({H.WorkspaceLease, name: lease})
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime})
+    fake = start_supervised!({Fake, script: []})
+
+    opts = [
+      registry: registry,
+      pubsub: pubsub,
+      catalog: catalog,
+      catalog_table: table,
+      workspace_lease: lease,
+      runtime_sup: runtime,
+      data_dir: Path.join(root, "data"),
+      provider: Fake,
+      provider_config: %{server: fake},
+      storage_mod: H.Storage.File,
+      storage_opts: [sync: :sync],
+      default_model: "fake:coder"
+    ]
+
+    sid = "target-#{n}"
+
+    assert {:ok, _} =
+             Daemon.create_session(
+               %{"session_id" => sid, "cwd" => root, "agent" => %{"instructions" => "fixture"}},
+               opts
+             )
+
+    [{server, _}] = Registry.lookup(registry, {:session, sid})
+    %{opts: opts, sid: sid, server: server, fake: fake, registry: registry}
+  end
+
+  test "cancel before admission persists a tombstone across coordinator crash", s do
+    identity = identity(s, "late")
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity})
+    server = crash(s)
+
+    assert {:error, {:conflict, _}} =
+             Server.code_subagent_target(server, {:submit, identity, "never run", true})
+
+    assert {:ok, %{status: "withdrawn"}} = Server.get_submission_outcome(server, "late")
+    assert Fake.requests(s.fake) == []
+  end
+
+  test "queued cancellation withdraws only the exact request", s do
+    gate(s.fake, "first")
+    assert {:ok, _} = submit(s, "first", false)
+    assert_receive {:entered, "first", worker}
+    assert {:ok, %{status: "queued"}} = submit(s, "owned", true)
+    assert {:ok, %{status: "queued"}} = submit(s, "later", false)
+    ref = Process.monitor(worker)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert Process.alive?(worker)
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "later")
+    assert {:ok, %{status: "withdrawn"}} = Server.get_submission_outcome(s.server, "owned")
+    refute_receive {:DOWN, ^ref, :process, ^worker, _}, 0
+  end
+
+  test "active cancellation never consumes unrelated queued followups or steer", s do
+    gate(s.fake, "owned")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:entered, "owned", worker}
+    assert {:ok, _} = submit(s, "later", false)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               s.sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "steer",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "input", "content" => "steer", "when_busy" => "steer"}
+               },
+               s.opts
+             )
+
+    ref = Process.monitor(worker)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+
+    assert {:ok, %{status: "unanswered", reason: "code_scope_closed"}} =
+             Server.get_submission_outcome(s.server, "owned")
+
+    for id <- ["later", "steer"] do
+      assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, id)
+    end
+  end
+
+  test "settled request cancellation does not kill a later active run", s do
+    gate(s.fake, "first")
+    gate(s.fake, "second")
+    assert {:ok, _} = submit(s, "first", true)
+    assert_receive {:entered, "first", first}
+    assert {:ok, _} = submit(s, "second", false)
+    send(first, :release)
+    assert_receive {:entered, "second", second}
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "first")})
+    assert Process.alive?(second)
+    assert {:ok, %{status: "placed"}} = Server.get_submission_outcome(s.server, "second")
+  end
+
+  test "queued isolated requests become separate runs and remain cancellable", s do
+    gate(s.fake, "first")
+    gate(s.fake, "owned")
+    assert {:ok, _} = submit(s, "first", false)
+    assert_receive {:entered, "first", first}
+    assert {:ok, _} = submit(s, "owned", true)
+    assert {:ok, _} = submit(s, "later", false)
+    send(first, :release)
+    assert_receive {:entered, "owned", owned}
+    state = :sys.get_state(s.server)
+
+    run =
+      Enum.find(Map.values(state.tasks), &(&1.kind == "generation" and &1.status == "running"))
+
+    assert run.checkpoint["isolated_submission"]
+    assert length(run.checkpoint["submission_ids"]) == 1
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "later")
+    ref = Process.monitor(owned)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^owned, _}
+  end
+
+  test "target cancellation is idempotent and conversation mismatch fails closed", s do
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "missing")})
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "missing")})
+
+    assert {:error, :target_mismatch} =
+             Server.code_subagent_target(
+               s.server,
+               {:cancel, Map.put(identity(s, "missing"), "conversation_id", 2)}
+             )
+  end
+
+  defp gate(fake, label) do
+    owner = self()
+
+    Fake.push_step(fake, fn _request, _emit ->
+      send(owner, {:entered, label, self()})
+      receive do: (:release -> :ok)
+      {:ok, %{content: [%{type: "text", text: label}], tool_calls: [], finish_reason: "stop"}}
+    end)
+  end
+
+  defp identity(s, rid), do: %{"session_id" => s.sid, "conversation_id" => 1, "request_id" => rid}
+
+  defp submit(s, rid, owned?),
+    do: Server.code_subagent_target(s.server, {:submit, identity(s, rid), rid, owned?})
+
+  defp crash(s) do
+    ref = Process.monitor(s.server)
+    Process.exit(s.server, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    deadline = System.monotonic_time(:millisecond) + 5000
+
+    await = fn await ->
+      case Registry.lookup(s.registry, {:session, s.sid}) do
+        [{pid, _}] when pid != s.server ->
+          pid
+
+        _ ->
+          assert System.monotonic_time(:millisecond) < deadline
+          await.(await)
+      end
+    end
+
+    await.(await)
+  end
+end
