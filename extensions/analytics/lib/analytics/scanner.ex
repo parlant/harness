@@ -222,57 +222,47 @@ defmodule Extensions.Analytics.Scanner do
   # Native session scanning
 
   defp scan_native_session(data_dir, entry) do
-    session_dir = Path.join([data_dir, "sessions", entry.session_id])
+    open_opts = [
+      dir: Path.join([data_dir, "sessions", entry.session_id]),
+      session_id: entry.session_id,
+      cwd: entry.cwd
+    ]
 
-    if not File.dir?(session_dir) do
-      {:error, :session_dir_missing}
-    else
-      case H.Storage.File.open_read_only(
-             dir: session_dir,
-             session_id: entry.session_id,
-             cwd: entry.cwd
-           ) do
-        {:ok, store} ->
-          try do
-            {_mod, state} = store
-            entries = Engine.list_entries(state)
-            restarts = count_task_restarts(state.tasks)
-
-            summary =
-              build_session_summary(entry, entries, &lookup_agent_doc(state, &1, &2), restarts)
-
-            {:ok, summary}
-          after
-            Storage.close(store)
-          end
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
+    with_read_only_store(open_opts, fn state ->
+      entries = Engine.list_entries(state)
+      restarts = count_task_restarts(state.tasks)
+      summary = build_session_summary(entry, entries, &lookup_agent_doc(state, &1, &2), restarts)
+      {:ok, summary}
+    end)
   end
 
   defp inspect_native_session(data_dir, entry) do
-    session_dir = Path.join([data_dir, "sessions", entry.session_id])
+    open_opts = [
+      dir: Path.join([data_dir, "sessions", entry.session_id]),
+      session_id: entry.session_id,
+      cwd: entry.cwd
+    ]
+
+    with_read_only_store(open_opts, fn state ->
+      entries = Engine.list_entries(state)
+      restarts = count_task_restarts(state.tasks)
+      agent_lookup = &lookup_agent_doc(state, &1, &2)
+      waterfall = build_waterfall(entries, agent_lookup)
+      summary = build_session_summary(entry, entries, agent_lookup, restarts)
+      {:ok, %{session: summary, events: waterfall}}
+    end)
+  end
+
+  defp with_read_only_store(open_opts, fun) do
+    session_dir = Keyword.fetch!(open_opts, :dir)
 
     if not File.dir?(session_dir) do
       {:error, :session_dir_missing}
     else
-      case H.Storage.File.open_read_only(
-             dir: session_dir,
-             session_id: entry.session_id,
-             cwd: entry.cwd
-           ) do
-        {:ok, store} ->
+      case H.Storage.File.open_read_only(open_opts) do
+        {:ok, {_mod, state} = store} ->
           try do
-            {_mod, state} = store
-            entries = Engine.list_entries(state)
-            restarts = count_task_restarts(state.tasks)
-
-            agent_lookup = &lookup_agent_doc(state, &1, &2)
-            waterfall = build_waterfall(entries, agent_lookup)
-            summary = build_session_summary(entry, entries, agent_lookup, restarts)
-            {:ok, %{session: summary, events: waterfall}}
+            fun.(state)
           after
             Storage.close(store)
           end

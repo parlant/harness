@@ -1,4 +1,8 @@
 defmodule HWeb.ProviderConfigController do
+  @moduledoc """
+  CSRF-protected POST endpoints for staging and removing custom
+  OpenAI-compatible provider configurations.
+  """
   use HWeb, :controller
 
   alias HWeb.Backend

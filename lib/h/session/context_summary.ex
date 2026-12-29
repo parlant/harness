@@ -11,11 +11,9 @@ defmodule H.Session.ContextSummary do
   @max_paragraph_chars 480
   @max_snippet_chars 180
   @max_recent_tools 6
-  @doc_kind "summary"
-
-  def doc_kind, do: @doc_kind
 
   @doc "Returns `true` if a normalized entry is a visible user or assistant prose message."
+  @spec visible_message?(term()) :: boolean()
   def visible_message?(entry) when is_map(entry) do
     data = Map.get(entry, :data) || %{}
 
@@ -38,6 +36,7 @@ defmodule H.Session.ContextSummary do
   Computes a bounded running context document from entries in ascending order
   (or from an existing summary + newly appended entries).
   """
+  @spec build([map()], map() | nil) :: map()
   def build(entries, previous \\ nil) when is_list(entries) do
     base = normalize_previous(previous)
 
@@ -50,12 +49,8 @@ defmodule H.Session.ContextSummary do
   end
 
   @doc "Derives a compact summary directly from a list of entries when no stored doc exists."
+  @spec from_entries([map()]) :: map()
   def from_entries(entries) when is_list(entries), do: build(entries, nil)
-
-  @doc "Finds the most recent visible user/assistant message from a list of newest-first entries."
-  def find_latest_visible(newest_first) when is_list(newest_first) do
-    Enum.find(newest_first, &visible_message?/1)
-  end
 
   defp normalize_previous(%{} = doc) do
     %{

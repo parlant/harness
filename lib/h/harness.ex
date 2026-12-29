@@ -173,6 +173,54 @@ defmodule H.Harness do
     end
   end
 
+  @doc false
+  def run_prepare_context_worker(caller, ref, harness_mod, projection, opts) do
+    Process.flag(:trap_exit, true)
+    caller_mon = Process.monitor(caller)
+    owner = self()
+
+    child =
+      spawn_link(__MODULE__, :run_prepare_context_callback, [
+        owner,
+        harness_mod,
+        projection,
+        opts
+      ])
+
+    receive do
+      {:callback_done, ^child, res} ->
+        Process.demonitor(caller_mon, [:flush])
+        send(caller, {:prepare_context_done, ref, res})
+
+      {:EXIT, ^child, reason} ->
+        Process.demonitor(caller_mon, [:flush])
+        send(caller, {:prepare_context_done, ref, {:error, {:crashed, reason}}})
+
+      {:DOWN, ^caller_mon, :process, ^caller, _reason} ->
+        Process.exit(child, :kill)
+        :ok
+
+      {:cancel_prepare_context, ^ref} ->
+        Process.demonitor(caller_mon, [:flush])
+        Process.exit(child, :kill)
+        :ok
+    end
+  end
+
+  @doc false
+  def run_prepare_context_callback(owner, harness_mod, projection, opts) do
+    res =
+      try do
+        harness_mod.prepare_context(projection, opts)
+      rescue
+        e -> {:error, {:exception, Exception.message(e)}}
+      catch
+        kind, reason -> {:error, {kind, reason}}
+      end
+
+    send(owner, {:callback_done, self(), res})
+  end
+
   defp build_registry(nil), do: @default_harnesses
 
   defp build_registry(harnesses) when is_map(harnesses) do
@@ -252,54 +300,6 @@ defmodule H.Harness do
 
   defp start_prepare_context_worker(_task_sup, args) do
     :erlang.spawn_opt(__MODULE__, :run_prepare_context_worker, args, [:monitor])
-  end
-
-  @doc false
-  def run_prepare_context_worker(caller, ref, harness_mod, projection, opts) do
-    Process.flag(:trap_exit, true)
-    caller_mon = Process.monitor(caller)
-    owner = self()
-
-    child =
-      spawn_link(__MODULE__, :run_prepare_context_callback, [
-        owner,
-        harness_mod,
-        projection,
-        opts
-      ])
-
-    receive do
-      {:callback_done, ^child, res} ->
-        Process.demonitor(caller_mon, [:flush])
-        send(caller, {:prepare_context_done, ref, res})
-
-      {:EXIT, ^child, reason} ->
-        Process.demonitor(caller_mon, [:flush])
-        send(caller, {:prepare_context_done, ref, {:error, {:crashed, reason}}})
-
-      {:DOWN, ^caller_mon, :process, ^caller, _reason} ->
-        Process.exit(child, :kill)
-        :ok
-
-      {:cancel_prepare_context, ^ref} ->
-        Process.demonitor(caller_mon, [:flush])
-        Process.exit(child, :kill)
-        :ok
-    end
-  end
-
-  @doc false
-  def run_prepare_context_callback(owner, harness_mod, projection, opts) do
-    res =
-      try do
-        harness_mod.prepare_context(projection, opts)
-      rescue
-        e -> {:error, {:exception, Exception.message(e)}}
-      catch
-        kind, reason -> {:error, {kind, reason}}
-      end
-
-    send(owner, {:callback_done, self(), res})
   end
 
   defp validate_context_contribution(contrib) when is_map(contrib) do

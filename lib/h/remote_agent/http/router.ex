@@ -3,6 +3,8 @@ defmodule H.RemoteAgent.HTTP.Router do
   use Plug.Router, copy_opts_to_assign: :remote_opts
 
   alias H.RemoteAgent
+  alias H.RemoteAgent.HTTP.AuthPlug
+  alias H.RemoteAgent.Wire
 
   plug(:auth_plug)
   plug(Plug.Head)
@@ -21,7 +23,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     params = body(conn)
 
     with {:ok, path} <- require_string(params, "path"),
-         {:ok, opts} <- optional_cwd_opts(params),
+         {:ok, opts} <- build_opts(params, [{"cwd", :cwd, :string}]),
          {:ok, resolved} <- RemoteAgent.bind_cwd(agent, path, opts) do
       send_json(conn, 200, %{"cwd" => resolved})
     else
@@ -34,7 +36,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     params = body(conn)
 
     with {:ok, path} <- require_string(params, "path"),
-         {:ok, opts} <- optional_cwd_opts(params),
+         {:ok, opts} <- build_opts(params, [{"cwd", :cwd, :string}]),
          {:ok, resolved} <- RemoteAgent.resolve_path(agent, path, opts) do
       send_json(conn, 200, %{"path" => resolved})
     else
@@ -47,7 +49,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     params = body(conn)
 
     with {:ok, path} <- require_string(params, "path"),
-         {:ok, opts} <- optional_cwd_opts(params),
+         {:ok, opts} <- build_opts(params, [{"cwd", :cwd, :string}]),
          {:ok, resolved} <- RemoteAgent.canonical_path(agent, path, opts) do
       send_json(conn, 200, %{"path" => resolved})
     else
@@ -122,7 +124,7 @@ defmodule H.RemoteAgent.HTTP.Router do
 
     with {:ok, path} <- require_string(params, "path"),
          {:ok, content} <- decode_write_content(params),
-         {:ok, opts} <- optional_cwd_opts(params),
+         {:ok, opts} <- build_opts(params, [{"cwd", :cwd, :string}]),
          :ok <- RemoteAgent.write_file(agent, path, content, opts) do
       send_json(conn, 200, %{"ok" => true})
     else
@@ -180,7 +182,7 @@ defmodule H.RemoteAgent.HTTP.Router do
   get "/v1/exec/fences" do
     case safe_active_fences(agent(conn)) do
       {:ok, fences} ->
-        send_json(conn, 200, %{"fences" => Enum.map(fences, &encode_fence/1)})
+        send_json(conn, 200, %{"fences" => Enum.map(fences, &Wire.encode_fence/1)})
 
       {:error, reason} ->
         send_agent_error(conn, reason)
@@ -191,7 +193,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     agent = agent(conn)
     params = body(conn)
 
-    with {:ok, fence} <- decode_fence(params["fence"]),
+    with {:ok, fence} <- Wire.validate_fence(params["fence"]),
          {:ok, lease_ms} <- require_int(params, "lease_ms"),
          :ok <- RemoteAgent.renew_lease(agent, fence, lease_ms) do
       send_json(conn, 200, %{"ok" => true})
@@ -204,7 +206,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     agent = agent(conn)
     params = body(conn)
 
-    with {:ok, fence} <- decode_fence(params["fence"]),
+    with {:ok, fence} <- Wire.validate_fence(params["fence"]),
          :ok <- RemoteAgent.abort(agent, fence) do
       send_json(conn, 200, %{"ok" => true})
     else
@@ -216,7 +218,7 @@ defmodule H.RemoteAgent.HTTP.Router do
     agent = agent(conn)
     params = body(conn)
 
-    with {:ok, command} <- decode_command(params["command"]),
+    with {:ok, command} <- Wire.decode_command(params["command"]),
          {:ok, exec_opts} <- decode_exec_opts(params) do
       stream_exec(conn, agent, command, exec_opts)
     else
@@ -242,8 +244,18 @@ defmodule H.RemoteAgent.HTTP.Router do
           |> put_resp_header("x-accel-buffering", "no")
           |> send_chunked(200)
 
+        stream_ctx = %{
+          agent: agent,
+          agent_pid: agent_pid,
+          agent_mon: agent_mon,
+          op_ref: op_ref,
+          fence: fence,
+          sock_monitor: sock_monitor,
+          ti_socket: ti_socket
+        }
+
         try do
-          stream_loop(conn, agent, agent_pid, agent_mon, op_ref, fence, sock_monitor, ti_socket)
+          stream_loop(conn, stream_ctx)
         after
           if ti_socket, do: _ = ThousandIsland.Socket.setopts(ti_socket, active: false)
           Process.demonitor(agent_mon, [:flush])
@@ -254,75 +266,72 @@ defmodule H.RemoteAgent.HTTP.Router do
     end
   end
 
-  defp stream_loop(conn, agent, agent_pid, agent_mon, op_ref, fence, sock_monitor, ti_socket) do
+  defp stream_loop(
+         conn,
+         %{
+           agent: agent,
+           agent_pid: agent_pid,
+           agent_mon: agent_mon,
+           op_ref: op_ref,
+           fence: fence,
+           sock_monitor: sock_monitor,
+           ti_socket: ti_socket
+         } = stream_ctx
+       ) do
     receive do
       {:remote_exec_output, ^op_ref, chunk} ->
-        frame = encode_ndjson(%{"type" => "output", "data_b64" => Base.encode64(chunk)})
-
-        case chunk(conn, frame) do
+        case chunk(conn, Wire.encode_output_frame(chunk)) do
           {:ok, next_conn} ->
-            stream_loop(
-              next_conn,
-              agent,
-              agent_pid,
-              agent_mon,
-              op_ref,
-              fence,
-              sock_monitor,
-              ti_socket
-            )
+            stream_loop(next_conn, stream_ctx)
 
           {:error, _reason} ->
-            _ = safe_abort(agent, fence)
+            _ = RemoteAgent.abort(agent, fence)
             conn
         end
 
       {:remote_exec_result, ^op_ref, result} ->
         conn = drain_stream_output(conn, op_ref)
-        frame = encode_terminal_frame(result)
 
-        case chunk(conn, frame) do
+        case chunk(conn, Wire.encode_terminal_frame(result)) do
           {:ok, next_conn} -> next_conn
           {:error, _reason} -> conn
         end
 
       {:tcp, raw_sock, _data} when raw_sock == sock_monitor ->
-        # Re-arm active: :once if pipelined/unexpected bytes arrive, though HTTP/1.1 keeps socket quiet.
         if ti_socket, do: _ = ThousandIsland.Socket.setopts(ti_socket, active: :once)
-        stream_loop(conn, agent, agent_pid, agent_mon, op_ref, fence, sock_monitor, ti_socket)
+        stream_loop(conn, stream_ctx)
 
       {:ssl, raw_sock, _data} when raw_sock == sock_monitor ->
         if ti_socket, do: _ = ThousandIsland.Socket.setopts(ti_socket, active: :once)
-        stream_loop(conn, agent, agent_pid, agent_mon, op_ref, fence, sock_monitor, ti_socket)
+        stream_loop(conn, stream_ctx)
 
       {:tcp_closed, raw_sock} when raw_sock == sock_monitor ->
-        _ = safe_abort(agent, fence)
+        _ = RemoteAgent.abort(agent, fence)
         conn
 
       {:ssl_closed, raw_sock} when raw_sock == sock_monitor ->
-        _ = safe_abort(agent, fence)
+        _ = RemoteAgent.abort(agent, fence)
         conn
 
       {:tcp_error, raw_sock, _reason} when raw_sock == sock_monitor ->
-        _ = safe_abort(agent, fence)
+        _ = RemoteAgent.abort(agent, fence)
         conn
 
       {:ssl_error, raw_sock, _reason} when raw_sock == sock_monitor ->
-        _ = safe_abort(agent, fence)
+        _ = RemoteAgent.abort(agent, fence)
         conn
 
       {:DOWN, ^agent_mon, :process, ^agent_pid, reason} ->
         conn = drain_stream_output(conn, op_ref)
-        frame = encode_terminal_frame({:error, {:agent_down, reason}})
 
-        case chunk(conn, frame) do
+        case chunk(conn, Wire.encode_terminal_frame({:error, {:agent_down, reason}})) do
           {:ok, next_conn} -> next_conn
           {:error, _reason} -> conn
         end
 
       {:EXIT, from, reason}
       when reason == :shutdown or (is_tuple(reason) and elem(reason, 0) == :shutdown) ->
-        _ = safe_abort(agent, fence)
+        _ = RemoteAgent.abort(agent, fence)
         send(self(), {:EXIT, from, reason})
         conn
     end
@@ -331,9 +340,7 @@ defmodule H.RemoteAgent.HTTP.Router do
   defp drain_stream_output(conn, op_ref) do
     receive do
       {:remote_exec_output, ^op_ref, chunk} ->
-        frame = encode_ndjson(%{"type" => "output", "data_b64" => Base.encode64(chunk)})
-
-        case chunk(conn, frame) do
+        case chunk(conn, Wire.encode_output_frame(chunk)) do
           {:ok, next_conn} -> drain_stream_output(next_conn, op_ref)
           {:error, _reason} -> conn
         end
@@ -354,59 +361,14 @@ defmodule H.RemoteAgent.HTTP.Router do
 
   defp arm_socket_disconnect(_conn), do: {nil, nil}
 
-  defp safe_abort(agent, fence) do
-    RemoteAgent.abort(agent, fence)
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp encode_terminal_frame({:ok, res}) do
-    encode_ndjson(%{
-      "type" => "result",
-      "result" => %{
-        "exit_code" => res.exit_code,
-        "output_b64" => Base.encode64(res.output),
-        "truncated" => res.truncated,
-        "skipped_bytes" => res.skipped_bytes,
-        "full_output_path" => res.full_output_path
-      }
-    })
-  end
-
-  defp encode_terminal_frame({:error, %{reason: reason} = err}) do
-    encode_ndjson(%{
-      "type" => "error",
-      "error" => %{
-        "reason" => encode_reason(reason),
-        "output_b64" => Base.encode64(Map.get(err, :output, "")),
-        "truncated" => Map.get(err, :truncated, false),
-        "skipped_bytes" => Map.get(err, :skipped_bytes, 0),
-        "full_output_path" => Map.get(err, :full_output_path)
-      }
-    })
-  end
-
-  defp encode_terminal_frame({:error, reason}) do
-    encode_ndjson(%{
-      "type" => "error",
-      "error" => %{"reason" => encode_reason(reason)}
-    })
-  end
-
-  defp encode_ndjson(map) do
-    [JSON.encode_to_iodata!(map), "\n"]
-  end
-
   # --- Parameter validation & error mapping ---
 
   defp auth_plug(conn, _opts) do
-    H.RemoteAgent.HTTP.AuthPlug.call(conn, remote_opts(conn))
+    AuthPlug.call(conn, conn.assigns[:remote_opts] || [])
   end
 
-  defp remote_opts(conn), do: conn.assigns[:remote_opts] || []
-
   defp agent(conn) do
-    case Keyword.fetch!(remote_opts(conn), :agent) do
+    case Keyword.fetch!(conn.assigns[:remote_opts] || [], :agent) do
       {:ets, table} ->
         case :ets.lookup(table, :agent) do
           [{:agent, pid}] when is_pid(pid) -> pid
@@ -450,10 +412,6 @@ defmodule H.RemoteAgent.HTTP.Router do
       val when is_integer(val) -> {:ok, val}
       _ -> {:error, {:bad_request, "#{key} must be an integer"}}
     end
-  end
-
-  defp optional_cwd_opts(params) do
-    build_opts(params, [{"cwd", :cwd, :string}])
   end
 
   defp decode_write_content(params) do
@@ -505,18 +463,6 @@ defmodule H.RemoteAgent.HTTP.Router do
 
   defp validate_opt_value(_type, _val), do: :error
 
-  defp decode_command(%{"type" => "shell", "command" => cmd}) when is_binary(cmd),
-    do: {:ok, {:shell, cmd}}
-
-  defp decode_command(%{"type" => "argv", "argv" => [exe | _] = argv})
-       when is_binary(exe) and is_list(argv) do
-    if Enum.all?(argv, &is_binary/1),
-      do: {:ok, {:argv, argv}},
-      else: {:error, :invalid_command}
-  end
-
-  defp decode_command(_), do: {:error, :invalid_command}
-
   defp decode_exec_opts(params) do
     with {:ok, fence_opts} <- decode_optional_fence_opts(params["fence"]),
          {:ok, base_opts} <-
@@ -537,24 +483,10 @@ defmodule H.RemoteAgent.HTTP.Router do
   defp decode_optional_fence_opts(nil), do: {:ok, []}
 
   defp decode_optional_fence_opts(fence_map) do
-    with {:ok, {sid, inc, tid, aid}} <- decode_fence(fence_map) do
+    with {:ok, {sid, inc, tid, aid}} <- Wire.validate_fence(fence_map) do
       {:ok, [session_id: sid, incarnation: inc, task_id: tid, attempt_id: aid]}
     end
   end
-
-  defp decode_fence(%{
-         "session_id" => sid,
-         "incarnation" => inc,
-         "task_id" => tid,
-         "attempt_id" => aid
-       })
-       when is_binary(sid) and sid != "" and is_integer(inc) and inc >= 0 and
-              (is_integer(tid) or (is_binary(tid) and tid != "")) and
-              (is_integer(aid) or (is_binary(aid) and aid != "")) do
-    {:ok, {sid, inc, tid, aid}}
-  end
-
-  defp decode_fence(_), do: {:error, {:bad_request, "invalid fence"}}
 
   defp decode_env_opt(nil), do: {:ok, []}
 
@@ -569,15 +501,6 @@ defmodule H.RemoteAgent.HTTP.Router do
   end
 
   defp decode_env_opt(_), do: {:error, {:bad_request, "invalid env"}}
-
-  defp encode_fence({sid, inc, tid, aid}) do
-    %{
-      "session_id" => sid,
-      "incarnation" => inc,
-      "task_id" => tid,
-      "attempt_id" => aid
-    }
-  end
 
   defp send_agent_error(conn, :stale_fence),
     do: send_json(conn, 409, %{"error" => "stale_fence"})
@@ -607,13 +530,8 @@ defmodule H.RemoteAgent.HTTP.Router do
   end
 
   defp send_agent_error(conn, reason) do
-    send_json(conn, 422, %{"error" => encode_reason(reason)})
+    send_json(conn, 422, %{"error" => Wire.encode_reason(reason)})
   end
-
-  defp encode_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp encode_reason({:agent_down, _}), do: "agent_down"
-  defp encode_reason({:worker_crashed, _}), do: "worker_crashed"
-  defp encode_reason(_other), do: "internal_error"
 
   defp send_json(conn, status, payload) do
     conn

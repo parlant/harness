@@ -36,6 +36,98 @@ defmodule HWeb.FilePane do
     heading: []
   }
 
+  @doc "Formats workspace and review file error atoms into user-facing messages."
+  @spec error_message(term()) :: String.t()
+  def error_message(:enoent), do: "File or directory no longer exists."
+  def error_message(:not_in_head), do: "This file does not exist in HEAD."
+  def error_message(:not_in_commit), do: "This file does not exist in the selected revision."
+  def error_message(:invalid_commit), do: "Enter a full or abbreviated commit hash."
+  def error_message(:commit_unavailable), do: "Commit not found or the hash is ambiguous."
+  def error_message(:git_unavailable), do: "Git history is unavailable."
+  def error_message(:tree_too_large), do: "This directory exceeds the review listing limit."
+  def error_message(:file_too_large), do: "File exceeds the full-read limit. Open it in chunks."
+  def error_message(:unsupported_binary), do: "This binary format cannot be previewed."
+  def error_message(:not_text), do: "Not a UTF-8 text file."
+
+  def error_message(:file_changed),
+    do: "The file changed on disk. Reload before saving or commenting."
+
+  def error_message(:workspace_busy),
+    do: "An agent is writing in this workspace. Try again when it is idle."
+
+  def error_message(:read_only), do: "This file pane is read-only."
+  def error_message(:historical_file), do: "Files from a commit are read-only."
+  def error_message(:empty_comment), do: "Enter a comment first."
+  def error_message(:invalid_selection), do: "Select a passage of up to 12 KB in the saved file."
+  def error_message(:invalid_comment), do: "Select a passage and enter a comment of up to 8 KB."
+  def error_message(:symlink_not_followed), do: "Symlinks cannot be opened in the review browser."
+  def error_message(:invalid_path), do: "Invalid workspace-relative file path."
+  def error_message(_), do: "The workspace operation could not be completed."
+
+  @doc false
+  def save(
+        %{readonly?: false, archived?: false, source: "working", session_id: sid, path: path},
+        %{"path" => path, "revision" => revision, "text" => text}
+      ) do
+    Backend.save_review_file(sid, path, revision, text)
+  end
+
+  def save(%{source: source}, _) when source != "working", do: {:error, :historical_file}
+  def save(_, _), do: {:error, :read_only}
+
+  @doc false
+  def comment(
+        %{
+          readonly?: false,
+          archived?: false,
+          session_id: sid,
+          conversation_id: cid,
+          commit: commit,
+          path: path
+        },
+        %{
+          "note" => note,
+          "path" => path,
+          "revision" => revision,
+          "range" => range,
+          "request_id" => request_id,
+          "action" => action,
+          "source" => source
+        }
+      )
+      when not is_nil(cid) and action in ["save", "ask"] and is_binary(note) and
+             byte_size(note) in 1..8000 and is_binary(request_id) and
+             byte_size(request_id) == 36 do
+    with :ok <- ensure_comment_source(commit, source),
+         :ok <- ensure_non_empty_note(note),
+         {:ok, %{kind: :text, revision: ^revision, text: text, archived: false}} <-
+           Backend.read_review_file(sid, path, source),
+         {:ok, location, excerpt} <- extract(text, range) do
+      context =
+        if not is_nil(commit) and source != commit.id, do: " · parent of #{commit.id}", else: ""
+
+      content =
+        "File review · #{path}:#{location} (#{source}, sha256 #{revision})#{context}\n\n#{String.trim(note)}\n\nSelected text:\n#{excerpt}"
+
+      Backend.execute_command(sid, %{
+        "version" => 1,
+        "command" => "submit",
+        "conversation_id" => cid,
+        "request_id" => "review-" <> request_id,
+        "args" => %{
+          "type" => if(action == "ask", do: "input", else: "write"),
+          "content" => content
+        }
+      })
+    else
+      {:ok, %{archived: true}} -> {:error, :read_only}
+      {:ok, _} -> {:error, :file_changed}
+      {:error, _} = error -> error
+    end
+  end
+
+  def comment(_, _), do: {:error, :invalid_comment}
+
   @impl true
   def update(assigns, socket) do
     assigns = Map.merge(@optional, assigns)
@@ -110,47 +202,6 @@ defmodule HWeb.FilePane do
 
   def handle_event("file_pane_comment", params, socket) do
     {:reply, response(comment(socket.assigns, params)), socket}
-  end
-
-  defp read_representation(socket, item) do
-    case Backend.read_review_file(
-           socket.assigns.session_id,
-           socket.assigns.path,
-           socket.assigns.source
-         ) do
-      {:ok, %{kind: :text} = document} ->
-        {:noreply,
-         assign(socket,
-           representation: item,
-           representation_document: Map.take(document, [:kind, :text, :revision]),
-           representation_error: nil
-         )}
-
-      {:ok, _} ->
-        {:noreply,
-         assign(socket,
-           representation: item,
-           representation_document: nil,
-           representation_error: "This representation is available for bounded UTF-8 text only."
-         )}
-
-      {:error, :file_too_large} ->
-        {:noreply,
-         assign(socket,
-           representation: item,
-           representation_document: nil,
-           representation_error:
-             "This file is too large for a rich representation. Use paged Source view."
-         )}
-
-      {:error, reason} ->
-        {:noreply,
-         assign(socket,
-           representation: item,
-           representation_document: nil,
-           representation_error: error_message(reason)
-         )}
-    end
   end
 
   attr :id, :string, required: true
@@ -303,69 +354,46 @@ defmodule HWeb.FilePane do
     """
   end
 
-  @doc false
-  def save(
-        %{readonly?: false, archived?: false, source: "working", session_id: sid, path: path},
-        %{"path" => path, "revision" => revision, "text" => text}
-      ) do
-    Backend.save_review_file(sid, path, revision, text)
-  end
+  defp read_representation(socket, item) do
+    case Backend.read_review_file(
+           socket.assigns.session_id,
+           socket.assigns.path,
+           socket.assigns.source
+         ) do
+      {:ok, %{kind: :text} = document} ->
+        {:noreply,
+         assign(socket,
+           representation: item,
+           representation_document: Map.take(document, [:kind, :text, :revision]),
+           representation_error: nil
+         )}
 
-  def save(%{source: source}, _) when source != "working", do: {:error, :historical_file}
-  def save(_, _), do: {:error, :read_only}
+      {:ok, _} ->
+        {:noreply,
+         assign(socket,
+           representation: item,
+           representation_document: nil,
+           representation_error: "This representation is available for bounded UTF-8 text only."
+         )}
 
-  @doc false
-  def comment(
-        %{
-          readonly?: false,
-          archived?: false,
-          session_id: sid,
-          conversation_id: cid,
-          commit: commit,
-          path: path
-        },
-        %{
-          "note" => note,
-          "path" => path,
-          "revision" => revision,
-          "range" => range,
-          "request_id" => request_id,
-          "action" => action,
-          "source" => source
-        }
-      )
-      when not is_nil(cid) and action in ["save", "ask"] and is_binary(note) and
-             byte_size(note) in 1..8000 and is_binary(request_id) and
-             byte_size(request_id) == 36 do
-    with :ok <- ensure_comment_source(commit, source),
-         :ok <- ensure_non_empty_note(note),
-         {:ok, %{kind: :text, revision: ^revision, text: text, archived: false}} <-
-           Backend.read_review_file(sid, path, source),
-         {:ok, location, excerpt} <- extract(text, range) do
-      context =
-        if not is_nil(commit) and source != commit.id, do: " · parent of #{commit.id}", else: ""
+      {:error, :file_too_large} ->
+        {:noreply,
+         assign(socket,
+           representation: item,
+           representation_document: nil,
+           representation_error:
+             "This file is too large for a rich representation. Use paged Source view."
+         )}
 
-      content =
-        "File review · #{path}:#{location} (#{source}, sha256 #{revision})#{context}\n\n#{String.trim(note)}\n\nSelected text:\n#{excerpt}"
-
-      Backend.execute_command(sid, %{
-        "version" => 1,
-        "command" => "submit",
-        "conversation_id" => cid,
-        "request_id" => "review-" <> request_id,
-        "args" => %{
-          "type" => if(action == "ask", do: "input", else: "write"),
-          "content" => content
-        }
-      })
-    else
-      {:ok, %{archived: true}} -> {:error, :read_only}
-      {:ok, _} -> {:error, :file_changed}
-      {:error, _} = error -> error
+      {:error, reason} ->
+        {:noreply,
+         assign(socket,
+           representation: item,
+           representation_document: nil,
+           representation_error: error_message(reason)
+         )}
     end
   end
-
-  def comment(_, _), do: {:error, :invalid_comment}
 
   defp ensure_comment_source(commit, source) do
     if comment_source?(commit, source), do: :ok, else: {:error, :invalid_comment}
@@ -426,30 +454,4 @@ defmodule HWeb.FilePane do
     do: %{ok: false, code: "file_changed", error: error_message(:file_changed)}
 
   defp response({:error, reason}), do: %{ok: false, error: error_message(reason)}
-
-  def error_message(:enoent), do: "File or directory no longer exists."
-  def error_message(:not_in_head), do: "This file does not exist in HEAD."
-  def error_message(:not_in_commit), do: "This file does not exist in the selected revision."
-  def error_message(:invalid_commit), do: "Enter a full or abbreviated commit hash."
-  def error_message(:commit_unavailable), do: "Commit not found or the hash is ambiguous."
-  def error_message(:git_unavailable), do: "Git history is unavailable."
-  def error_message(:tree_too_large), do: "This directory exceeds the review listing limit."
-  def error_message(:file_too_large), do: "File exceeds the full-read limit. Open it in chunks."
-  def error_message(:unsupported_binary), do: "This binary format cannot be previewed."
-  def error_message(:not_text), do: "Not a UTF-8 text file."
-
-  def error_message(:file_changed),
-    do: "The file changed on disk. Reload before saving or commenting."
-
-  def error_message(:workspace_busy),
-    do: "An agent is writing in this workspace. Try again when it is idle."
-
-  def error_message(:read_only), do: "This file pane is read-only."
-  def error_message(:historical_file), do: "Files from a commit are read-only."
-  def error_message(:empty_comment), do: "Enter a comment first."
-  def error_message(:invalid_selection), do: "Select a passage of up to 12 KB in the saved file."
-  def error_message(:invalid_comment), do: "Select a passage and enter a comment of up to 8 KB."
-  def error_message(:symlink_not_followed), do: "Symlinks cannot be opened in the review browser."
-  def error_message(:invalid_path), do: "Invalid workspace-relative file path."
-  def error_message(_), do: "The workspace operation could not be completed."
 end

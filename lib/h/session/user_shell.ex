@@ -13,6 +13,7 @@ defmodule H.Session.UserShell do
 
   alias H.{Document, ExecutionEnv, Schema, Storage, Submission, Task}
   alias H.Session.LiveOutput
+  alias H.Session.Server.Commands.Context
 
   alias H.Session.Server.{
     ConversationEvents,
@@ -37,12 +38,6 @@ defmodule H.Session.UserShell do
     ])
   end
 
-  @doc "Returns `true` if a `generation`, `user_shell`, or `compaction` run is active in `cid`."
-  @spec busy?(map(), pos_integer()) :: boolean()
-  def busy?(state, cid) when is_map(state) and is_integer(cid) do
-    State.conversation_busy?(state, cid)
-  end
-
   @doc "Returns `true` for unsafe `user_shell` tasks that must never replay on recovery."
   @spec unsafe_task?(map()) :: boolean()
   def unsafe_task?(%{kind: "user_shell"}), do: true
@@ -53,25 +48,19 @@ defmodule H.Session.UserShell do
   conversation idle state. Persists task intent (`status: "pending"`,
   `replay: "unsafe"`) before spawning.
   """
-  @spec stage(
-          term(),
-          pos_integer(),
-          String.t(),
-          String.t(),
-          map(),
-          map(),
-          integer()
-        ) ::
+  @spec stage(struct(), map()) ::
           {:immediate, term(), {:error, term()}, [term()], map()}
-          | {:batch, map(), map()}
+          | {:batch, StagedBatch.t(), map()}
   def stage(
-        from,
-        cid,
-        req_id,
-        fp,
-        args,
-        state,
-        now \\ System.system_time(:millisecond)
+        %Context{
+          from: from,
+          cid: cid,
+          request_id: req_id,
+          fingerprint: fp,
+          args: args,
+          now: now
+        } = ctx,
+        state
       ) do
     expected_seq = Map.get(args, :expected_seq)
     conv_seq = Map.get(state.conv_last_seq, cid, state.seq)
@@ -84,7 +73,7 @@ defmodule H.Session.UserShell do
       expected_seq not in [conv_seq, state.seq, Map.get(state, :idle_resume_seq)] ->
         {:immediate, from, {:error, {:conflict, "expected_seq mismatch"}}, [], state}
 
-      busy?(state, cid) ->
+      State.conversation_busy?(state, cid) ->
         {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
 
       true ->
@@ -146,9 +135,7 @@ defmodule H.Session.UserShell do
         ]
 
         staged = %StagedBatch{
-          raw_item:
-            {:command, from,
-             %{command: "user_shell", conversation_id: cid, request_id: req_id, args: args}},
+          raw_item: Context.raw_item(ctx),
           writes: writes,
           conv_events: %{
             cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
@@ -177,10 +164,12 @@ defmodule H.Session.UserShell do
         case bind_shell_env(state.execution_env, task.checkpoint["exec_cwd"]) do
           {:error, reason} ->
             commit_immediate_failure(
-              cid,
-              task,
-              reason,
-              "Bound execution environment is unavailable (#{reason}).",
+              %{
+                cid: cid,
+                task: task,
+                reason: reason,
+                message: "Bound execution environment is unavailable (#{reason})."
+              },
               state,
               now
             )
@@ -641,7 +630,11 @@ defmodule H.Session.UserShell do
     {writes, state}
   end
 
-  defp commit_immediate_failure(cid, task, reason, message, state, now) do
+  defp commit_immediate_failure(
+         %{cid: cid, task: task, reason: reason, message: message},
+         state,
+         now
+       ) do
     done_task = Task.complete(task, %{"status" => "failed", "reason" => reason}, now)
     sub_ids = task.checkpoint["submission_ids"] || []
     {sub_writes, state} = Submissions.settle(sub_ids, :unanswered, reason, state, now)

@@ -4,6 +4,8 @@ defmodule H.Document do
   JSON delta operations, and fork policy resolution.
   """
 
+  alias H.Schema
+
   @definitions %{
     "agent" => %{
       kind: "agent",
@@ -171,7 +173,7 @@ defmodule H.Document do
     Enum.reduce(allowed, {agent, []}, fn atom_key, {acc_doc, acc_ops} ->
       key = Atom.to_string(atom_key)
 
-      case fetch_agent_update(updates, key, atom_key) do
+      case Schema.fetch_field(updates, atom_key) do
         {:ok, val} ->
           val = normalize_agent_field(atom_key, val)
           {next_doc, ops} = set(acc_doc, [key], val)
@@ -182,38 +184,6 @@ defmodule H.Document do
       end
     end)
   end
-
-  defp fetch_agent_update(updates, key, _atom_key) when is_map_key(updates, key),
-    do: {:ok, Map.fetch!(updates, key)}
-
-  defp fetch_agent_update(updates, _key, atom_key) when is_map_key(updates, atom_key),
-    do: {:ok, Map.fetch!(updates, atom_key)}
-
-  defp fetch_agent_update(_updates, _key, _atom_key), do: :error
-
-  defp normalize_agent_field(:budget, nil), do: nil
-
-  defp normalize_agent_field(:budget, val) when is_map(val) do
-    normalized =
-      Enum.reduce(val, %{}, fn
-        {k, v}, acc when k in [:max_turns, "max_turns"] and not is_nil(v) ->
-          Map.put(acc, "max_turns", v)
-
-        {k, v}, acc when k in [:max_cost_usd, "max_cost_usd"] and not is_nil(v) ->
-          Map.put(acc, "max_cost_usd", v * 1.0)
-
-        {k, v}, acc when k in [:max_elapsed_ms, "max_elapsed_ms"] and not is_nil(v) ->
-          Map.put(acc, "max_elapsed_ms", v)
-
-        _, acc ->
-          acc
-      end)
-
-    if map_size(normalized) == 0, do: nil, else: normalized
-  end
-
-  defp normalize_agent_field(:budget, other), do: other
-  defp normalize_agent_field(_key, val), do: val
 
   @doc """
   Accumulates turn usage metrics into the `"usage"` document and returns
@@ -273,6 +243,30 @@ defmodule H.Document do
         {:error, reason}
     end
   end
+
+  defp normalize_agent_field(:budget, nil), do: nil
+
+  defp normalize_agent_field(:budget, val) when is_map(val) do
+    normalized =
+      Enum.reduce(val, %{}, fn
+        {k, v}, acc when k in [:max_turns, "max_turns"] and not is_nil(v) ->
+          Map.put(acc, "max_turns", v)
+
+        {k, v}, acc when k in [:max_cost_usd, "max_cost_usd"] and not is_nil(v) ->
+          Map.put(acc, "max_cost_usd", v * 1.0)
+
+        {k, v}, acc when k in [:max_elapsed_ms, "max_elapsed_ms"] and not is_nil(v) ->
+          Map.put(acc, "max_elapsed_ms", v)
+
+        _, acc ->
+          acc
+      end)
+
+    if map_size(normalized) == 0, do: nil, else: normalized
+  end
+
+  defp normalize_agent_field(:budget, other), do: other
+  defp normalize_agent_field(_key, val), do: val
 
   defp get_at_path(root, []), do: root
   defp get_at_path(nil, _path), do: nil

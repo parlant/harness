@@ -4,7 +4,7 @@ defmodule H.Daemon.Workspace do
   reading, and lexical + canonical symlink containment checks for `H.Daemon`.
   """
 
-  alias H.{Catalog, Daemon.Validation, EnvRegistry, ExecutionEnv}
+  alias H.{Catalog, Daemon.Coordinator, Daemon.Validation, EnvRegistry, ExecutionEnv, Schema}
 
   @default_catalog_table :h_catalog
   @max_discovery_bytes 262_144
@@ -14,19 +14,16 @@ defmodule H.Daemon.Workspace do
   def browse(query_params, opts, wire_session_fn)
       when is_map(query_params) and is_list(opts) and is_function(wire_session_fn, 1) do
     table = Keyword.get(opts, :catalog_table, @default_catalog_table)
-    raw_env_id = Validation.param_get(query_params, "env_id", :env_id)
+    raw_env_id = Schema.get_field(query_params, :env_id)
     env_id = if raw_env_id in [nil, ""], do: "host", else: raw_env_id
-    raw_path = Validation.param_get(query_params, "path", :path)
+    raw_path = Schema.get_field(query_params, :path)
 
     include_hidden =
-      Validation.parse_bool_param(
-        Validation.param_get(query_params, "include_hidden", :include_hidden),
-        false
-      )
+      Validation.parse_bool_param(Schema.get_field(query_params, :include_hidden), false)
 
     include_subsessions =
       Validation.parse_bool_param(
-        Validation.param_get(query_params, "include_subsessions", :include_subsessions),
+        Schema.get_field(query_params, :include_subsessions),
         Keyword.get(opts, :include_subsessions, false)
       )
 
@@ -96,11 +93,7 @@ defmodule H.Daemon.Workspace do
     end
   end
 
-  defp maybe_pagination(view, page, opts) do
-    if opts[:browse_include_cursor],
-      do: Map.put(view, :next_cursor, page[:next_cursor]),
-      else: view
-  end
+  def list_files(query_params \\ %{}, opts \\ [])
 
   def list_files(query_params, opts) when is_map(query_params) and is_list(opts) do
     with {:ok, params} <- Validation.parse_list_files_params(query_params),
@@ -135,6 +128,10 @@ defmodule H.Daemon.Workspace do
       {:error, _} = err -> err
     end
   end
+
+  def list_files(_query_params, _opts), do: {:error, {:bad_request, "expected a map"}}
+
+  def read_file(query_params \\ %{}, opts \\ [])
 
   def read_file(query_params, opts) when is_map(query_params) and is_list(opts) do
     with {:ok, params} <- Validation.parse_read_file_params(query_params),
@@ -179,7 +176,57 @@ defmodule H.Daemon.Workspace do
     end
   end
 
+  def read_file(_query_params, _opts), do: {:error, {:bad_request, "expected a map"}}
+
+  def list_session_files(session_id, query_params \\ %{}, opts \\ [])
+
+  def list_session_files(session_id, query_params, opts)
+      when is_binary(session_id) and is_map(query_params) and is_list(opts) do
+    with {:ok, entry} <- Coordinator.lookup_active_session_entry(session_id, opts) do
+      scoped_params =
+        query_params
+        |> Map.drop(["env_id", :env_id, "cwd", :cwd])
+        |> Map.put("env_id", Map.get(entry, :env_id) || "host")
+        |> Map.put("cwd", entry.cwd)
+
+      case list_files(scoped_params, opts) do
+        {:error, :unknown_environment} -> {:error, :workspace_unavailable}
+        other -> other
+      end
+    end
+  end
+
+  def list_session_files(_session_id, _query_params, _opts),
+    do: {:error, {:bad_request, "expected a map"}}
+
+  def read_session_file(session_id, query_params \\ %{}, opts \\ [])
+
+  def read_session_file(session_id, query_params, opts)
+      when is_binary(session_id) and is_map(query_params) and is_list(opts) do
+    with {:ok, entry} <- Coordinator.lookup_active_session_entry(session_id, opts) do
+      scoped_params =
+        query_params
+        |> Map.drop(["env_id", :env_id, "cwd", :cwd])
+        |> Map.put("env_id", Map.get(entry, :env_id) || "host")
+        |> Map.put("cwd", entry.cwd)
+
+      case read_file(scoped_params, opts) do
+        {:error, :unknown_environment} -> {:error, :workspace_unavailable}
+        other -> other
+      end
+    end
+  end
+
+  def read_session_file(_session_id, _query_params, _opts),
+    do: {:error, {:bad_request, "expected a map"}}
+
   # Internal path binding & containment helpers
+
+  defp maybe_pagination(view, page, opts) do
+    if opts[:browse_include_cursor],
+      do: Map.put(view, :next_cursor, page[:next_cursor]),
+      else: view
+  end
 
   defp bind_browse_cwd(base_env, target_path) do
     case ExecutionEnv.bind_cwd(base_env, target_path) do

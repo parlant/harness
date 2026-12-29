@@ -1,4 +1,8 @@
 defmodule HWeb.Router do
+  @moduledoc """
+  HTTP and LiveView router for `HWeb`, enforcing owner authentication across
+  browser views, file previews, and account/provider configuration endpoints.
+  """
   use HWeb, :router
 
   import HWeb.Auth, only: [require_authenticated_owner: 2]

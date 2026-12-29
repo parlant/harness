@@ -1,5 +1,4 @@
 defmodule Mix.Tasks.H.Setup do
-  @shortdoc "Downloads, verifies, and installs a signed H release bundle"
   @moduledoc """
   Downloads, verifies (OpenSSH Ed25519 signature + SHA-256), and installs a
   signed H (`hi`, `h-daemon`, `hi-import`) release bundle.
@@ -24,6 +23,8 @@ defmodule Mix.Tasks.H.Setup do
   use Mix.Task
 
   alias HSetup.{Installer, SshSig}
+
+  @shortdoc "Downloads, verifies, and installs a signed H release bundle"
 
   @switches [
     version: :string,

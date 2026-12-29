@@ -351,7 +351,10 @@ defmodule H.CredentialsTest do
     end
 
     test "handles worker raise, exit, kill, fetch_timeout, and malformed payloads with secret redaction" do
-      cache = start_supervised!({Credentials, name: nil, fetch_timeout_ms: 40})
+      cache = start_supervised!({Credentials, name: nil})
+
+      short_cache =
+        start_supervised!({Credentials, name: nil, fetch_timeout_ms: 40}, id: :short_cache)
 
       base = [cache: cache, project_id: "proj-err", region: "global"]
 
@@ -397,15 +400,15 @@ defmodule H.CredentialsTest do
       assert {:error, :credential_fetch_timeout} =
                Credentials.resolve(
                  :google_vertex,
-                 base ++
-                   [
-                     cache_key: :k3,
-                     fetcher: fn ->
-                       receive do
-                         :never -> :ok
-                       end
-                     end
-                   ]
+                 cache: short_cache,
+                 project_id: "proj-err",
+                 region: "global",
+                 cache_key: :k3,
+                 fetcher: fn ->
+                   receive do
+                     :never -> :ok
+                   end
+                 end
                )
 
       # Malformed fetcher outputs and invalid Vertex / API key inputs

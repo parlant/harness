@@ -7,8 +7,6 @@ defmodule HWeb.InboxFilter do
 
   @modes ~w(inbox attention running archived all)
 
-  defstruct mode: "inbox", query: "", workspace: nil, tag: nil, subsessions: false
-
   @type t :: %__MODULE__{
           mode: String.t(),
           query: String.t(),
@@ -17,6 +15,10 @@ defmodule HWeb.InboxFilter do
           subsessions: boolean()
         }
 
+  defstruct mode: "inbox", query: "", workspace: nil, tag: nil, subsessions: false
+
+  @doc "Parses URL query parameters into an `%HWeb.InboxFilter{}`."
+  @spec from_params(map()) :: t()
   def from_params(params) do
     %__MODULE__{
       mode: if(params["filter"] in @modes, do: params["filter"], else: "inbox"),
@@ -27,6 +29,8 @@ defmodule HWeb.InboxFilter do
     }
   end
 
+  @doc "Updates `filter` from Inbox search/scope form parameters."
+  @spec from_form(t(), map()) :: t()
   def from_form(filter, params) do
     {env_id, cwd} = decode_workspace_param(params["workspace"])
 
@@ -40,15 +44,8 @@ defmodule HWeb.InboxFilter do
     })
   end
 
-  defp decode_workspace_param(raw) when is_binary(raw) do
-    case JSON.decode(raw) do
-      {:ok, [env_id, cwd]} -> {env_id, cwd}
-      _ -> {nil, nil}
-    end
-  end
-
-  defp decode_workspace_param(_), do: {nil, nil}
-
+  @doc "Encodes non-default filter fields into a URL query parameter map."
+  @spec params(t()) :: map()
   def params(filter) do
     %{}
     |> put_nondefault(:filter, filter.mode, "inbox")
@@ -58,14 +55,12 @@ defmodule HWeb.InboxFilter do
     |> maybe_put_workspace_params(filter.workspace)
   end
 
-  defp maybe_put_workspace_params(params, nil), do: params
-
-  defp maybe_put_workspace_params(params, {env_id, cwd}) do
-    params |> Map.put(:cwd, cwd) |> put_nondefault(:env_id, env_id, "host")
-  end
-
+  @doc "Builds the `/inbox` path preserving `filter` query parameters."
+  @spec inbox_path(t()) :: String.t()
   def inbox_path(filter), do: ~p"/inbox?#{params(filter)}"
 
+  @doc "Builds a `/sessions/:sid` or `/sessions/:sid/conversations/:cid` path preserving `filter`."
+  @spec session_path(String.t(), t(), boolean(), String.t() | nil, String.t() | nil) :: String.t()
   def session_path(sid, filter, from_inbox? \\ true, cid \\ nil, file \\ nil) do
     params =
       filter |> params() |> then(&if(from_inbox?, do: Map.put(&1, :from, "inbox"), else: &1))
@@ -79,6 +74,8 @@ defmodule HWeb.InboxFilter do
     end
   end
 
+  @doc "Builds a `/sessions/:sid/review` path preserving `filter` and optional conversation/file."
+  @spec review_path(String.t(), t(), boolean(), String.t() | nil, String.t() | nil) :: String.t()
   def review_path(sid, filter, from_inbox?, cid \\ nil, file \\ nil) do
     query = params(filter)
     query = if from_inbox?, do: Map.put(query, :from, "inbox"), else: query
@@ -87,6 +84,8 @@ defmodule HWeb.InboxFilter do
     ~p"/sessions/#{sid}/review?#{query}"
   end
 
+  @doc "Filters `sessions` by workspace, tag, and search query."
+  @spec scope(t(), [CatalogState.session()]) :: [CatalogState.session()]
   def scope(filter, sessions) do
     by_id = Map.new(sessions, &{&1.session_id, &1})
 
@@ -105,6 +104,8 @@ defmodule HWeb.InboxFilter do
     |> CatalogState.filter_sessions("all", filter.query, include_subsessions: true)
   end
 
+  @doc "Builds workspace and tag `<select>` option lists for Inbox scope controls."
+  @spec options(t(), [CatalogState.session()]) :: map()
   def options(filter, sessions) do
     root_sessions = Enum.filter(sessions, &CatalogState.root_session?/1)
 
@@ -124,6 +125,26 @@ defmodule HWeb.InboxFilter do
       |> Enum.sort()
 
     %{workspaces: workspaces, selected_workspace: selected_workspace, tags: tags}
+  end
+
+  @doc "Encodes `{env_id, cwd}` as a JSON form `<option>` value (or `\"\"` when `nil`)."
+  @spec workspace_value({String.t(), String.t()} | nil) :: String.t()
+  def workspace_value(nil), do: ""
+  def workspace_value({env_id, cwd}), do: JSON.encode!([env_id, cwd])
+
+  defp decode_workspace_param(raw) when is_binary(raw) do
+    case JSON.decode(raw) do
+      {:ok, [env_id, cwd]} -> {env_id, cwd}
+      _ -> {nil, nil}
+    end
+  end
+
+  defp decode_workspace_param(_), do: {nil, nil}
+
+  defp maybe_put_workspace_params(params, nil), do: params
+
+  defp maybe_put_workspace_params(params, {env_id, cwd}) do
+    params |> Map.put(:cwd, cwd) |> put_nondefault(:env_id, env_id, "host")
   end
 
   defp workspace_option({env_id, cwd} = workspace) do
@@ -146,9 +167,6 @@ defmodule HWeb.InboxFilter do
   end
 
   defp ancestor_root(_, _by_id, _seen), do: nil
-
-  def workspace_value(nil), do: ""
-  def workspace_value({env_id, cwd}), do: JSON.encode!([env_id, cwd])
 
   defp workspace(env_id, "/" <> _ = cwd) do
     if text(env_id) && text(cwd), do: {env_id, cwd}

@@ -74,14 +74,6 @@ defmodule HWeb.Auth do
 
   def return_to(_), do: "/"
 
-  defp normalized_return_path(target) do
-    case URI.parse(target).path do
-      nil -> ""
-      "/" -> "/"
-      path -> String.trim_trailing(path, "/")
-    end
-  end
-
   @doc "Verifies a browser session token against `H.Auth`'s ETS table or the HTTP backend."
   @spec verify_session_token(term()) :: boolean()
   def verify_session_token(token) when is_binary(token) and byte_size(token) > 0 do
@@ -125,6 +117,14 @@ defmodule HWeb.Auth do
   end
 
   def redeem_sign_in_code(_), do: {:error, :unauthorized}
+
+  defp normalized_return_path(target) do
+    case URI.parse(target).path do
+      nil -> ""
+      "/" -> "/"
+      path -> String.trim_trailing(path, "/")
+    end
+  end
 
   defp auth_server do
     daemon_opts = HWeb.Backend.InVM.daemon_opts()

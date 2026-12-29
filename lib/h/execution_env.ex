@@ -18,6 +18,8 @@ defmodule H.ExecutionEnv do
     "AGENTS.md"
   ]
 
+  @tightenable_exec_keys [:timeout_ms, :window_bytes, :window_lines, :spill_output]
+
   @type command :: {:shell, String.t()} | {:argv, [String.t()]}
 
   @type exec_result :: %{
@@ -253,8 +255,6 @@ defmodule H.ExecutionEnv do
     emit_telemetry(env, :exec, t0, res)
     res
   end
-
-  @tightenable_exec_keys [:timeout_ms, :window_bytes, :window_lines, :spill_output]
 
   defp check_admit_exec({mod, state} = env, command, opts) do
     if Code.ensure_loaded?(mod) and function_exported?(mod, :admit_exec, 2) do

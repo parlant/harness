@@ -6,6 +6,8 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
   alias H.Provider.ReqLLM.Catalog
 
+  @doc "Pins `:accounts_mode` (`:managed` or `:manual`) on `config` before starting an attempt."
+  @spec attempt_config(map()) :: map()
   def attempt_config(%{accounts: accounts} = config) do
     mode =
       if config[:codex_account_policy] || H.Accounts.configured?(accounts),
@@ -17,6 +19,8 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
   def attempt_config(config), do: Map.put(config, :accounts_mode, :manual)
 
+  @doc "Returns the maximum number of managed Codex dispatches permitted for `model` (`1`, `2`, or `nil`)."
+  @spec dispatch_limit(map(), term()) :: pos_integer() | nil
   def dispatch_limit(config, model) do
     config = if Map.has_key?(config, :accounts_mode), do: config, else: attempt_config(config)
 
@@ -27,30 +31,40 @@ defmodule H.Provider.ReqLLM.CodexPool do
     end
   end
 
+  @doc "Streams a managed Codex turn using either the active stock account or the configured `H.Provider.AccountPolicy`."
+  @spec stream_turn(map(), map(), LLMDB.Model.t(), (H.Provider.stream_event() -> any()), map()) ::
+          {:ok, H.Provider.assistant_response()}
+          | {:cancelled, map()}
+          | {:error, H.Provider.error_reason()}
   def stream_turn(config, request, model, emit, ops) do
     {context, tools} = ops.build_inputs.(request)
     context = portable_codex_context(context)
     policy = config[:codex_account_policy]
 
-    dispatch = fn credential ->
-      managed_dispatch(
-        config,
-        request,
-        model,
-        context,
-        tools,
-        credential,
-        emit,
-        policy != nil,
-        ops
-      )
-    end
+    attempt = %{
+      config: config,
+      request: request,
+      model: model,
+      context: context,
+      tools: tools,
+      emit: emit,
+      pooled?: policy != nil,
+      ops: ops
+    }
+
+    dispatch = fn credential -> managed_dispatch(attempt, credential) end
 
     result =
       if policy do
-        deadline = System.monotonic_time(:millisecond) + 15_000
+        pool = %{
+          config: config,
+          policy: policy,
+          model: model.id,
+          dispatch: dispatch,
+          deadline: System.monotonic_time(:millisecond) + 15_000
+        }
 
-        case pooled_dispatch(config, policy, model.id, dispatch, deadline, nil) do
+        case pooled_dispatch(pool, nil) do
           {:error, reason} when reason in [:pool_empty, :credential_unavailable] ->
             resolve_pool_unavailability(config, policy, model.id, reason)
 
@@ -67,6 +81,9 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
   # A typed transport HTTP 401 with the explicit invalid_token code is an
   # authentication rejection, not a generic 401 or a stream error string.
+  @doc "Classifies a pre-output managed Codex error into `:invalid_token`, `:rate_limited`, a retryable timeout/transport error, or `:codex_request_failed`."
+  @spec rejection(term()) ::
+          :invalid_token | :rate_limited | :codex_request_failed | H.Provider.error_reason()
   def rejection(%ReqLLM.Error.API.Stream{cause: cause}) when not is_nil(cause),
     do: rejection(cause)
 
@@ -113,7 +130,11 @@ defmodule H.Provider.ReqLLM.CodexPool do
 
   defp managed_codex?(_, _), do: false
 
-  defp pooled_dispatch(config, policy, model, dispatch, deadline, rejected) do
+  defp pooled_dispatch(
+         %{config: config, policy: policy, model: model, dispatch: dispatch, deadline: deadline} =
+           pool,
+         rejected
+       ) do
     case policy_credential(config, policy, model, rejected, deadline) do
       {:ok, source, credential} ->
         # Dispatch owns stream cleanup. Only a typed pre-output auth rejection
@@ -123,14 +144,7 @@ defmodule H.Provider.ReqLLM.CodexPool do
             notified = policy_callback(policy.module, :rejected, [model, source, :invalid_token])
 
             if is_nil(rejected) and notified == :ok do
-              pooled_dispatch(
-                config,
-                policy,
-                model,
-                dispatch,
-                deadline,
-                {source, credential.account_id}
-              )
+              pooled_dispatch(pool, {source, credential.account_id})
             else
               error
             end
@@ -280,15 +294,17 @@ defmodule H.Provider.ReqLLM.CodexPool do
   end
 
   defp managed_dispatch(
-         config,
-         request,
-         model,
-         context,
-         tools,
-         credential,
-         emit,
-         pooled?,
-         ops
+         %{
+           config: config,
+           request: request,
+           model: model,
+           context: context,
+           tools: tools,
+           emit: emit,
+           pooled?: pooled?,
+           ops: ops
+         },
+         credential
        ) do
     dispatch =
       config

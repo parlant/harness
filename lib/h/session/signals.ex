@@ -50,17 +50,19 @@ defmodule H.Session.Signals do
     case pop_unconsumed(signals_doc, topic) do
       {:ok, signal, next_signals_doc} ->
         consume_and_complete(
-          cid,
-          tool_task,
-          signal,
-          next_signals_doc,
+          %{cid: cid, task: tool_task, signal: signal, signals_doc: next_signals_doc},
           state,
           now,
           apply_effects_fn
         )
 
       :empty ->
-        park_waiting(cid, tool_task, topic, timeout_ms, state, now, apply_effects_fn)
+        park_waiting(
+          %{cid: cid, task: tool_task, topic: topic, timeout_ms: timeout_ms},
+          state,
+          now,
+          apply_effects_fn
+        )
     end
   end
 
@@ -124,13 +126,15 @@ defmodule H.Session.Signals do
 
           {:batch, tool_staged, state} =
             Tools.stage_after_tool_settled(
-              cid,
-              done_task,
-              entry,
-              live,
+              %{
+                cid: cid,
+                task: done_task,
+                entry: entry,
+                live: live,
+                effects: [{:cancel_wake_timer, waiting_task.id}]
+              },
               state,
-              now,
-              [{:cancel_wake_timer, waiting_task.id}]
+              now
             )
 
           staged = %{
@@ -208,13 +212,15 @@ defmodule H.Session.Signals do
 
       {:batch, tool_staged, state} =
         Tools.stage_after_tool_settled(
-          cid,
-          done_task,
-          entry,
-          live,
+          %{
+            cid: cid,
+            task: done_task,
+            entry: entry,
+            live: live,
+            effects: [{:cancel_wake_timer, tool_task.id}]
+          },
           state,
-          now,
-          [{:cancel_wake_timer, tool_task.id}]
+          now
         )
 
       {:batch, %{tool_staged | raw_item: {:wake_task, tool_task.id}}, state}
@@ -243,7 +249,12 @@ defmodule H.Session.Signals do
 
   # Internal helpers
 
-  defp park_waiting(cid, tool_task, topic, timeout_ms, state, now, apply_effects_fn) do
+  defp park_waiting(
+         %{cid: cid, task: tool_task, topic: topic, timeout_ms: timeout_ms},
+         state,
+         now,
+         apply_effects_fn
+       ) do
     call_id = tool_task.checkpoint["call_id"]
     until_ms = if is_integer(timeout_ms), do: now + timeout_ms, else: nil
 
@@ -289,10 +300,7 @@ defmodule H.Session.Signals do
   end
 
   defp consume_and_complete(
-         cid,
-         tool_task,
-         signal,
-         next_signals_doc,
+         %{cid: cid, task: tool_task, signal: signal, signals_doc: next_signals_doc},
          state,
          now,
          apply_effects_fn
@@ -309,7 +317,11 @@ defmodule H.Session.Signals do
       build_signal_completion(cid, tool_task, updated_signal, state, now)
 
     {:batch, staged, state} =
-      Tools.stage_after_tool_settled(cid, done_task, entry, live, state, now, [])
+      Tools.stage_after_tool_settled(
+        %{cid: cid, task: done_task, entry: entry, live: live, effects: []},
+        state,
+        now
+      )
 
     writes = [
       {:put_doc, {:session, "signals"}, Document.wrap("signals", next_signals_doc)}

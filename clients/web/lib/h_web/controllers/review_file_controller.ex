@@ -1,7 +1,11 @@
 defmodule HWeb.ReviewFileController do
+  @moduledoc """
+  Authenticated owner endpoint serving workspace file chunks, ETag-guarded JSON
+  payloads, and sandboxed media/HTML previews for file review.
+  """
   use HWeb, :controller
 
-  alias HWeb.{Backend, ReviewLive, WorkspaceMedia}
+  alias HWeb.{Backend, FilePane, WorkspaceMedia}
 
   def show(conn, %{"session_id" => sid, "path" => path, "preview" => "media"}) do
     conn = put_resp_header(conn, "cache-control", "no-store")
@@ -42,7 +46,7 @@ defmodule HWeb.ReviewFileController do
 
         conn
         |> put_status(:not_found)
-        |> json(%{code: code, error: ReviewLive.error_message(reason)})
+        |> json(%{code: code, error: FilePane.error_message(reason)})
     end
   end
 

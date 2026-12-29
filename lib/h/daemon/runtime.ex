@@ -13,6 +13,27 @@ defmodule H.Daemon.Runtime do
     end
   end
 
+  @doc false
+  def publish_manifest(opts, socket) do
+    urls = Enum.map(http_endpoints(opts), &elem(&1, 1))
+    H.write_daemon_manifest!(opts[:data_dir], urls, socket)
+    :ignore
+  end
+
+  def http_endpoints(opts) do
+    if opts[:http_port] do
+      opts[:bind_addresses]
+      |> Kernel.||([{127, 0, 0, 1}])
+      |> Enum.with_index()
+      |> Enum.map(fn {_, index} ->
+        {:ok, {ip, port}} = ThousandIsland.listener_info(http_listener(index))
+        {port, "http://#{:inet.ntoa(ip)}:#{port}"}
+      end)
+    else
+      []
+    end
+  end
+
   @impl true
   def init({opts, ext_state, account_children}) do
     table = :ets.new(:h_daemon_admission, [:set, :public, read_concurrency: true])
@@ -147,27 +168,6 @@ defmodule H.Daemon.Runtime do
         ] ++ model_services,
       strategy: :rest_for_one
     )
-  end
-
-  @doc false
-  def publish_manifest(opts, socket) do
-    urls = Enum.map(http_endpoints(opts), &elem(&1, 1))
-    H.write_daemon_manifest!(opts[:data_dir], urls, socket)
-    :ignore
-  end
-
-  def http_endpoints(opts) do
-    if opts[:http_port] do
-      opts[:bind_addresses]
-      |> Kernel.||([{127, 0, 0, 1}])
-      |> Enum.with_index()
-      |> Enum.map(fn {_, index} ->
-        {:ok, {ip, port}} = ThousandIsland.listener_info(http_listener(index))
-        {port, "http://#{:inet.ntoa(ip)}:#{port}"}
-      end)
-    else
-      []
-    end
   end
 
   defp http_listener(0), do: H.Daemon.HTTP

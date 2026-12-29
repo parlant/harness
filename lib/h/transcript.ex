@@ -4,7 +4,7 @@ defmodule H.Transcript do
   Applies document deltas with `H.Document.apply_ops/2`.
   """
 
-  alias H.Document
+  alias H.{Document, Schema}
 
   @unsafe_doc_keys MapSet.new(["__proto__", "constructor", "prototype"])
 
@@ -56,9 +56,8 @@ defmodule H.Transcript do
 
   def new(opts) when is_map(opts) do
     %__MODULE__{
-      session_id: normalize_opt_string(frame_field(opts, "session_id", :session_id)),
-      conversation_id:
-        normalize_opt_string(frame_field(opts, "conversation_id", :conversation_id))
+      session_id: normalize_opt_string(Schema.get_field(opts, :session_id)),
+      conversation_id: normalize_opt_string(Schema.get_field(opts, :conversation_id))
     }
   end
 
@@ -71,27 +70,27 @@ defmodule H.Transcript do
   @spec apply_snapshot(t(), map() | binary()) :: {:ok, t()} | {:error, term()}
   def apply_snapshot(%__MODULE__{} = transcript, payload) do
     with {:ok, frame} <- decode_frame(payload, :invalid_snapshot),
-         {:ok, seq} <- fetch_seq(frame, "seq", :seq, :invalid_snapshot),
-         {:ok, raw_entries} <- fetch_entries_list(frame, "entries", :entries, :invalid_snapshot) do
+         {:ok, seq} <- fetch_seq(frame, :seq, :invalid_snapshot),
+         {:ok, raw_entries} <- fetch_entries_list(frame, :entries, :invalid_snapshot) do
       entries = normalize_entries(raw_entries)
       entry_ids = MapSet.new(entries, &entry_id_key/1)
-      before_entry_id = normalize_cursor(frame_field(frame, "before_entry_id", :before_entry_id))
+      before_entry_id = normalize_cursor(Schema.get_field(frame, :before_entry_id))
 
       has_more =
-        case frame_field(frame, "has_more", :has_more) do
+        case Schema.get_field(frame, :has_more) do
           val when is_boolean(val) -> val
           _ -> before_entry_id != nil
         end
 
-      docs = normalize_docs(frame_field(frame, "docs", :docs))
+      docs = normalize_docs(Schema.get_field(frame, :docs))
 
       updated = %{
         transcript
         | session_id:
-            normalize_opt_string(frame_field(frame, "session_id", :session_id)) ||
+            normalize_opt_string(Schema.get_field(frame, :session_id)) ||
               transcript.session_id,
           conversation_id:
-            normalize_opt_string(frame_field(frame, "conversation_id", :conversation_id)) ||
+            normalize_opt_string(Schema.get_field(frame, :conversation_id)) ||
               transcript.conversation_id,
           seq: seq,
           entries: entries,
@@ -121,8 +120,8 @@ defmodule H.Transcript do
           | {:error, term()}
   def apply_commit(%__MODULE__{} = transcript, payload) do
     with {:ok, frame} <- decode_frame(payload, :invalid_commit),
-         {:ok, frame_seq} <- fetch_seq(frame, "seq", :seq, :invalid_commit) do
-      prev_seq = frame_field(frame, "prev_seq", :prev_seq)
+         {:ok, frame_seq} <- fetch_seq(frame, :seq, :invalid_commit) do
+      prev_seq = Schema.get_field(frame, :prev_seq)
 
       cond do
         is_nil(transcript.seq) ->
@@ -152,7 +151,7 @@ defmodule H.Transcript do
   @spec apply_ephemeral(t(), map() | binary()) :: {:ok, t()} | :ignored | {:error, term()}
   def apply_ephemeral(%__MODULE__{} = transcript, payload) do
     with {:ok, frame} <- decode_frame(payload, :invalid_ephemeral),
-         {:ok, base_seq} <- fetch_seq(frame, "base_seq", :base_seq, :invalid_ephemeral) do
+         {:ok, base_seq} <- fetch_seq(frame, :base_seq, :invalid_ephemeral) do
       if is_nil(transcript.seq) or base_seq != transcript.seq do
         :ignored
       else
@@ -197,7 +196,7 @@ defmodule H.Transcript do
 
   defp apply_next_commit(transcript, frame, frame_seq) do
     with {:ok, raw_entries} <-
-           fetch_entries_list(frame, "appended_entries", :appended_entries, :invalid_commit),
+           fetch_entries_list(frame, :appended_entries, :invalid_commit),
          {:ok, doc_ops} <- fetch_doc_ops(frame) do
       new_entries =
         raw_entries
@@ -232,8 +231,8 @@ defmodule H.Transcript do
   end
 
   defp apply_ephemeral_ops(transcript, frame) do
-    doc_ops = frame_field(frame, "doc_ops", :doc_ops)
-    ops = frame_field(frame, "ops", :ops)
+    doc_ops = Schema.get_field(frame, :doc_ops)
+    ops = Schema.get_field(frame, :ops)
 
     cond do
       is_map(doc_ops) ->
@@ -262,15 +261,15 @@ defmodule H.Transcript do
 
   defp decode_frame(_payload, err), do: {:error, err}
 
-  defp fetch_seq(frame, str_key, atom_key, err) do
-    case frame_field(frame, str_key, atom_key) do
+  defp fetch_seq(frame, atom_key, err) do
+    case Schema.get_field(frame, atom_key) do
       seq when is_integer(seq) and seq >= 0 -> {:ok, seq}
       _ -> {:error, err}
     end
   end
 
-  defp fetch_entries_list(frame, str_key, atom_key, err) do
-    case frame_field(frame, str_key, atom_key) do
+  defp fetch_entries_list(frame, atom_key, err) do
+    case Schema.get_field(frame, atom_key) do
       nil -> {:ok, []}
       list when is_list(list) -> {:ok, list}
       _ -> {:error, err}
@@ -278,7 +277,7 @@ defmodule H.Transcript do
   end
 
   defp fetch_doc_ops(frame) do
-    case frame_field(frame, "doc_ops", :doc_ops) do
+    case Schema.get_field(frame, :doc_ops) do
       nil -> {:ok, %{}}
       map when is_map(map) -> {:ok, map}
       _ -> {:error, :invalid_commit}
@@ -352,13 +351,6 @@ defmodule H.Transcript do
         acc
       end
     end)
-  end
-
-  defp frame_field(map, str_key, atom_key) do
-    case Map.fetch(map, str_key) do
-      {:ok, val} -> val
-      :error -> Map.get(map, atom_key)
-    end
   end
 
   defp normalize_cursor(nil), do: nil

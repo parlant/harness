@@ -165,30 +165,6 @@ defmodule H.Session.Server.Stream do
     end
   end
 
-  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: []} = eph) do
-    %{state | ephemeral: Map.put(state.ephemeral, cid, %{eph | emit_timer: nil})}
-  end
-
-  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: ops_rev} = eph) do
-    base_seq = Map.get(state.conv_last_seq, cid, state.seq)
-
-    frame = %{
-      "version" => 1,
-      "session_id" => state.session_id,
-      "conversation_id" => to_string(cid),
-      "base_seq" => base_seq,
-      "doc_ops" => %{"live" => Enum.reverse(ops_rev)}
-    }
-
-    bin = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
-    dispatch_pubsub(Map.get(state, :pubsub), state.session_id, cid, {:ephemeral_frame, bin})
-
-    %{
-      state
-      | ephemeral: Map.put(state.ephemeral, cid, %{eph | pending_ops: [], emit_timer: nil})
-    }
-  end
-
   # Runtime-only view. Updates do not commit or advance the conversation cursor.
   def broadcast_subagent_waits(state, cid, subscriber \\ nil) do
     waits = subagent_waits(state, cid)
@@ -211,25 +187,6 @@ defmodule H.Session.Server.Stream do
     end
   end
 
-  defp subagent_waits(state, cid) do
-    for {{sid, _}, watch} <- Map.get(state, :subagent_watches, %{}),
-        tid <- watch.tasks,
-        %{status: "waiting", checkpoint: %{"conversation_id" => ^cid, "call_id" => call_id}} <-
-          [state.tasks[tid]],
-        into: %{} do
-      child = watch.runtime
-
-      {call_id,
-       %{
-         "session_id" => sid,
-         "conversation_id" => to_string(watch.conversation_id),
-         "attention" => child && child.attention,
-         "detail" => child && child.blocker,
-         "next_wake_at" => child && child.next_wake_at
-       }}
-    end
-  end
-
   def clear_ephemeral_for_conv(state, cid) do
     case Map.pop(state.ephemeral, cid) do
       {nil, _} ->
@@ -241,21 +198,6 @@ defmodule H.Session.Server.Stream do
         %{state | ephemeral: rest}
     end
   end
-
-  defp ephemeral_timer_matches?(_timer, :untagged), do: true
-  defp ephemeral_timer_matches?({_ref, token}, token), do: true
-  defp ephemeral_timer_matches?(_timer, _token), do: false
-
-  defp cancel_ephemeral_timer_if_untagged(timer, :untagged), do: cancel_ephemeral_timer(timer)
-  defp cancel_ephemeral_timer_if_untagged(_timer, _token), do: :ok
-
-  defp cancel_ephemeral_timer({ref, _token}) when is_reference(ref),
-    do: Process.cancel_timer(ref)
-
-  defp cancel_ephemeral_timer(ref) when is_reference(ref),
-    do: Process.cancel_timer(ref)
-
-  defp cancel_ephemeral_timer(_), do: :ok
 
   def merge_user_shell_ephemeral(live, nil), do: live
 
@@ -290,16 +232,6 @@ defmodule H.Session.Server.Stream do
     live
     |> merge_tool_outputs(eph.tool_outputs)
     |> merge_user_shell_ephemeral(eph)
-  end
-
-  defp merge_tool_outputs(live, tool_outputs) do
-    Enum.reduce(tool_outputs, live, fn {call_id, output}, acc ->
-      if get_in(acc, ["tools", call_id]) do
-        put_in(acc, ["tools", call_id, "output"], output)
-      else
-        acc
-      end
-    end)
   end
 
   def stage_flush_live(cid, state, token \\ :untagged) do
@@ -552,6 +484,76 @@ defmodule H.Session.Server.Stream do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # Private helpers
+
+  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: []} = eph) do
+    %{state | ephemeral: Map.put(state.ephemeral, cid, %{eph | emit_timer: nil})}
+  end
+
+  defp do_flush_ephemeral_broadcast(state, cid, %{pending_ops: ops_rev} = eph) do
+    base_seq = Map.get(state.conv_last_seq, cid, state.seq)
+
+    frame = %{
+      "version" => 1,
+      "session_id" => state.session_id,
+      "conversation_id" => to_string(cid),
+      "base_seq" => base_seq,
+      "doc_ops" => %{"live" => Enum.reverse(ops_rev)}
+    }
+
+    bin = IO.iodata_to_binary(JSON.encode_to_iodata!(frame))
+    dispatch_pubsub(Map.get(state, :pubsub), state.session_id, cid, {:ephemeral_frame, bin})
+
+    %{
+      state
+      | ephemeral: Map.put(state.ephemeral, cid, %{eph | pending_ops: [], emit_timer: nil})
+    }
+  end
+
+  defp subagent_waits(state, cid) do
+    for {{sid, _}, watch} <- Map.get(state, :subagent_watches, %{}),
+        tid <- watch.tasks,
+        %{status: "waiting", checkpoint: %{"conversation_id" => ^cid, "call_id" => call_id}} <-
+          [state.tasks[tid]],
+        into: %{} do
+      child = watch.runtime
+
+      {call_id,
+       %{
+         "session_id" => sid,
+         "conversation_id" => to_string(watch.conversation_id),
+         "attention" => child && child.attention,
+         "detail" => child && child.blocker,
+         "next_wake_at" => child && child.next_wake_at
+       }}
+    end
+  end
+
+  defp ephemeral_timer_matches?(_timer, :untagged), do: true
+  defp ephemeral_timer_matches?({_ref, token}, token), do: true
+  defp ephemeral_timer_matches?(_timer, _token), do: false
+
+  defp cancel_ephemeral_timer_if_untagged(timer, :untagged), do: cancel_ephemeral_timer(timer)
+  defp cancel_ephemeral_timer_if_untagged(_timer, _token), do: :ok
+
+  defp cancel_ephemeral_timer({ref, _token}) when is_reference(ref),
+    do: Process.cancel_timer(ref)
+
+  defp cancel_ephemeral_timer(ref) when is_reference(ref),
+    do: Process.cancel_timer(ref)
+
+  defp cancel_ephemeral_timer(_), do: :ok
+
+  defp merge_tool_outputs(live, tool_outputs) do
+    Enum.reduce(tool_outputs, live, fn {call_id, output}, acc ->
+      if get_in(acc, ["tools", call_id]) do
+        put_in(acc, ["tools", call_id, "output"], output)
+      else
+        acc
+      end
+    end)
   end
 
   defp resolve_summary_doc(stored, store, _cid, _newest_first, _next_cursor)

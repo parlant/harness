@@ -1,9 +1,23 @@
 defmodule HWeb.ReviewNavigation do
   @moduledoc "URL-owned file review cursor; never daemon or shared session state."
+
   alias HWeb.ReviewPath
+
+  @type file_cursor :: %{path: String.t(), deleted?: boolean(), changed?: boolean()}
+
+  @type t :: %__MODULE__{
+          tab: String.t(),
+          commit: String.t() | :invalid | nil,
+          file: file_cursor() | nil,
+          dirs: %{optional(String.t()) => non_neg_integer()} | nil,
+          working_dirs: %{optional(String.t()) => non_neg_integer()} | nil,
+          history_page: non_neg_integer()
+        }
 
   defstruct tab: "files", commit: nil, file: nil, dirs: nil, working_dirs: nil, history_page: 0
 
+  @doc "Parses and bounds URL query parameters into an `%HWeb.ReviewNavigation{}` cursor."
+  @spec parse(map()) :: t()
   def parse(params) do
     %__MODULE__{
       tab: if(params["tab"] in ["files", "changes", "history"], do: params["tab"], else: "files"),
@@ -15,6 +29,8 @@ defmodule HWeb.ReviewNavigation do
     }
   end
 
+  @doc "Extracts the current `%HWeb.ReviewNavigation{}` cursor from `ReviewLive` assigns."
+  @spec from_assigns(map()) :: t()
   def from_assigns(a) do
     %__MODULE__{
       tab: a.tab,
@@ -33,6 +49,8 @@ defmodule HWeb.ReviewNavigation do
     }
   end
 
+  @doc "Serializes a `%HWeb.ReviewNavigation{}` cursor into non-nil URL query parameters."
+  @spec params(t()) :: map()
   def params(cursor) do
     %{
       "tab" => cursor.tab,
@@ -47,9 +65,11 @@ defmodule HWeb.ReviewNavigation do
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  # Keep the two folder cursors comfortably below the HTTP request-line limit.
-  # The interactive browser refuses further expansion rather than emitting a
-  # destination which cannot be restored.
+  @doc """
+  Returns `true` when both `dirs` and `working_dirs` fit within the URL query
+  byte budget so the destination can be safely restored on refresh.
+  """
+  @spec fits?(t()) :: boolean()
   def fits?(cursor) do
     Enum.all?([cursor.dirs, cursor.working_dirs], fn dirs ->
       is_nil(dirs) or byte_size(URI.encode_www_form(JSON.encode!(dirs))) <= 1_800

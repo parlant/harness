@@ -1,6 +1,8 @@
 defmodule H.Extensions do
   @moduledoc false
 
+  alias H.Schema
+
   @api_version 1
   @max_json_bytes 65_536
   @max_extensions 32
@@ -270,7 +272,7 @@ defmodule H.Extensions do
   defp normalize_base_environments(nil), do: %{}
 
   defp normalize_base_environments(list) when is_list(list),
-    do: Map.new(list, &{env_value(&1, :id), &1})
+    do: Map.new(list, &{Schema.get_field(&1, :id, nil, prefer: :atom), &1})
 
   defp normalize_base_environments(map) when is_map(map),
     do: Map.new(map, fn {id, spec} -> {to_string(id), spec} end)
@@ -466,13 +468,14 @@ defmodule H.Extensions do
   end
 
   defp environment(spec) when is_map(spec) do
-    id = env_value(spec, :id)
-    cwd = env_value(spec, :default_cwd)
-    build = env_value(spec, :build)
-    env = env_value(spec, :env)
+    id = Schema.get_field(spec, :id, nil, prefer: :atom)
+    cwd = Schema.get_field(spec, :default_cwd, nil, prefer: :atom)
+    build = Schema.get_field(spec, :build, nil, prefer: :atom)
+    env = Schema.get_field(spec, :env, nil, prefer: :atom)
 
     if id?(id) and path?(cwd) and Path.type(cwd) == :absolute and
-         is_binary(env_value(spec, :label)) and is_binary(env_value(spec, :kind)) and
+         is_binary(Schema.get_field(spec, :label, nil, prefer: :atom)) and
+         is_binary(Schema.get_field(spec, :kind, nil, prefer: :atom)) and
          (is_function(build, 0) or is_function(build, 1) or
             match?({mod, _} when is_atom(mod), env)) do
       {:ok, {id, spec}}
@@ -482,8 +485,6 @@ defmodule H.Extensions do
   end
 
   defp environment(_), do: {:error, :invalid_environment}
-
-  defp env_value(spec, key), do: Map.get(spec, key, Map.get(spec, Atom.to_string(key)))
 
   defp child(spec, package_id) do
     case Supervisor.child_spec(spec, []) do

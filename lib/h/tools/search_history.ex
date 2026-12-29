@@ -72,17 +72,34 @@ defmodule H.Tools.SearchHistory do
         )
 
       true ->
-        down_query = String.downcase(query)
-        collect_matches(scan_entries, down_query, query, before_id, before_id, limit, [])
+        search = %{
+          scan_fn: scan_entries,
+          down_query: String.downcase(query),
+          query: query,
+          before_id: before_id,
+          limit: limit
+        }
+
+        collect_matches(search, before_id, [])
     end
   end
 
-  defp collect_matches(_scan_fn, _down_query, query, _before_id, _cursor, limit, acc)
+  defp collect_matches(%{query: query, limit: limit}, _cursor, acc)
        when length(acc) >= limit do
     finish_search(query, Enum.take(Enum.reverse(acc), limit))
   end
 
-  defp collect_matches(scan_fn, down_query, query, before_id, cursor, limit, acc) do
+  defp collect_matches(
+         %{
+           scan_fn: scan_fn,
+           down_query: down_query,
+           query: query,
+           before_id: before_id,
+           limit: limit
+         } = search,
+         cursor,
+         acc
+       ) do
     case scan_fn.(%{order: :desc, cursor: cursor, limit: @page_size}) do
       {:ok, page} when is_map(page) ->
         items = Map.get(page, :items) || Map.get(page, :entries) || []
@@ -109,7 +126,7 @@ defmodule H.Tools.SearchHistory do
         if length(new_acc) >= limit or is_nil(next_cursor) or items == [] or next_cursor == cursor do
           finish_search(query, Enum.take(Enum.reverse(new_acc), limit))
         else
-          collect_matches(scan_fn, down_query, query, before_id, next_cursor, limit, new_acc)
+          collect_matches(search, next_cursor, new_acc)
         end
 
       {:error, reason} ->

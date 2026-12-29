@@ -10,7 +10,7 @@ defmodule HWeb.WorkspaceLive do
     CatalogState,
     InboxComponents,
     Layouts,
-    SlashCommands
+    PathCompletion
   }
 
   # Short initial budget during HTTP mount so fast local folders render on
@@ -18,6 +18,17 @@ defmodule HWeb.WorkspaceLive do
   @initial_browse_budget_ms 150
   # Coalesce rapid scan frames in the async task to avoid multi-render thrash.
   @frame_coalesce_ms 16
+
+  @doc false
+  def run_initial_browse(query, parent, ref) do
+    result =
+      Backend.stream_workspace(query, fn frame ->
+        send(parent, {ref, :frame, frame})
+        :ok
+      end)
+
+    send(parent, {ref, :done, result})
+  end
 
   @impl true
   def mount(params, _session, socket) do
@@ -179,7 +190,7 @@ defmodule HWeb.WorkspaceLive do
         else: "/"
 
     items =
-      case SlashCommands.complete_directories(env_id, fallback_cwd, prefix) do
+      case PathCompletion.complete_directories(env_id, fallback_cwd, prefix) do
         {:ok, list} -> list
         _ -> []
       end
@@ -324,14 +335,14 @@ defmodule HWeb.WorkspaceLive do
     end
   end
 
+  def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
+
   def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
     case Backend.triage_branch(sid, cid, HWeb.BranchTriage.params(params)) do
       {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
       {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
     end
   end
-
-  def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
 
   def handle_event("stop_session", %{"sid" => sid}, socket) when is_binary(sid) do
     case Backend.stop_session(sid, %{}) do
@@ -522,17 +533,6 @@ defmodule HWeb.WorkspaceLive do
     catch
       :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
     end
-  end
-
-  @doc false
-  def run_initial_browse(query, parent, ref) do
-    result =
-      Backend.stream_workspace(query, fn frame ->
-        send(parent, {ref, :frame, frame})
-        :ok
-      end)
-
-    send(parent, {ref, :done, result})
   end
 
   defp collect_initial_frames(ref, mon, acc, deadline) do

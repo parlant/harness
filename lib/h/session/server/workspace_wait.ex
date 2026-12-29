@@ -7,7 +7,13 @@ defmodule H.Session.Server.WorkspaceWait do
   def acquire(cid, task, key, state) do
     token = make_ref()
 
-    case request_lease(state.workspace_lease, key, {state.session_id, cid}, token) do
+    case WorkspaceLease.acquire_or_wait_or_unmanaged(
+           state.workspace_lease,
+           key,
+           {state.session_id, cid},
+           self(),
+           token
+         ) do
       {:waiting, holder, lease_id} ->
         wait = %{token: token, task_id: task.id, key: key}
         state = put_in(state.workspace_waits[cid], wait)
@@ -18,10 +24,6 @@ defmodule H.Session.Server.WorkspaceWait do
         live = Map.delete(state.docs[cid]["live"], "workspace_wait")
         {:ok, State.put_doc(state, cid, "live", live)}
     end
-  end
-
-  defp request_lease(lease, key, holder, token) do
-    WorkspaceLease.acquire_or_wait_or_unmanaged(lease, key, holder, self(), token)
   end
 
   def blocked(_token, _holder, _lease_id, %{storage_failed: true} = state), do: state

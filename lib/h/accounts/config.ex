@@ -2,7 +2,6 @@ defmodule H.Accounts.Config do
   @moduledoc false
 
   @alias ~r/\A[a-z][a-z0-9_-]{0,31}\z/
-
   @limit 4096
 
   def read(dir) do
@@ -49,14 +48,6 @@ defmodule H.Accounts.Config do
     end
   end
 
-  defp resolve_allow_credits(val) when is_nil(val) or is_boolean(val), do: {:ok, val}
-  defp resolve_allow_credits(_), do: {:error, :invalid_allow_credits}
-
-  defp maybe_put_allow_credits(map, val) when is_boolean(val),
-    do: Map.put(map, :allow_credits, val)
-
-  defp maybe_put_allow_credits(map, _), do: map
-
   def delete(dir) do
     path = Path.join(dir, "accounts.json")
 
@@ -80,9 +71,10 @@ defmodule H.Accounts.Config do
   def parse_all(%{"sources" => sources} = settings)
       when is_list(sources) and length(sources) in 0..8 do
     active =
-      cond do
-        sources == [] -> Map.get(settings, "active")
-        true -> Map.get(settings, "active", hd(sources))
+      if sources == [] do
+        Map.get(settings, "active")
+      else
+        Map.get(settings, "active", hd(sources))
       end
 
     allow_credits = Map.get(settings, "allow_credits")
@@ -103,4 +95,12 @@ defmodule H.Accounts.Config do
   def parse_all(_), do: {:error, :invalid_codex_sources}
 
   def valid_source?(source), do: is_binary(source) and Regex.match?(@alias, source)
+
+  defp resolve_allow_credits(val) when is_nil(val) or is_boolean(val), do: {:ok, val}
+  defp resolve_allow_credits(_), do: {:error, :invalid_allow_credits}
+
+  defp maybe_put_allow_credits(map, val) when is_boolean(val),
+    do: Map.put(map, :allow_credits, val)
+
+  defp maybe_put_allow_credits(map, _), do: map
 end

@@ -15,6 +15,26 @@ defmodule H.Extensions.Observers do
   @max_queue_len 256
   @max_string_bytes 512
 
+  @receipt_fields [
+    :version,
+    :request_id,
+    :conversation_id,
+    :submission_id,
+    :status,
+    :reason,
+    :seq
+  ]
+
+  @outcome_fields [
+    :status,
+    :reason,
+    :entry_id,
+    :answer_entry_id,
+    :is_error,
+    :diagnostic,
+    :kept_from_id
+  ]
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
     observers = Keyword.get(opts, :observers, [])
@@ -153,26 +173,6 @@ defmodule H.Extensions.Observers do
       outcome: sanitize_outcome(Map.get(payload, :outcome))
     }
   end
-
-  @receipt_fields [
-    :version,
-    :request_id,
-    :conversation_id,
-    :submission_id,
-    :status,
-    :reason,
-    :seq
-  ]
-
-  @outcome_fields [
-    :status,
-    :reason,
-    :entry_id,
-    :answer_entry_id,
-    :is_error,
-    :diagnostic,
-    :kept_from_id
-  ]
 
   defp sanitize_receipt(receipt) when is_map(receipt) do
     receipt

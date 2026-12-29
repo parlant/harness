@@ -22,6 +22,19 @@ defmodule H.HTTP.SecurityPlug do
                  length: 4_000_000
                )
 
+  @doc """
+  Returns `true` when the request arrived over a local Unix domain socket
+  (or `:unix_socket` is explicitly set in `opts`).
+  """
+  @spec unix_socket_conn?(Plug.Conn.t(), keyword()) :: boolean()
+  def unix_socket_conn?(conn, opts \\ []) when is_list(opts) do
+    Keyword.get(opts, :unix_socket, false) == true or
+      match?({:local, _}, conn.remote_ip) or
+      conn.remote_ip == :unspec or
+      match?({:unspec, _}, conn.remote_ip) or
+      match?({:undefined, _}, conn.remote_ip)
+  end
+
   @impl true
   def init(opts) when is_list(opts), do: opts
 
@@ -37,19 +50,6 @@ defmodule H.HTTP.SecurityPlug do
     else
       {:error, status, msg} -> send_json_halt(conn, status, %{"error" => msg})
     end
-  end
-
-  @doc """
-  Returns `true` when the request arrived over a local Unix domain socket
-  (or `:unix_socket` is explicitly set in `opts`).
-  """
-  @spec unix_socket_conn?(Plug.Conn.t(), keyword()) :: boolean()
-  def unix_socket_conn?(conn, opts \\ []) when is_list(opts) do
-    Keyword.get(opts, :unix_socket, false) == true or
-      match?({:local, _}, conn.remote_ip) or
-      conn.remote_ip == :unspec or
-      match?({:unspec, _}, conn.remote_ip) or
-      match?({:undefined, _}, conn.remote_ip)
   end
 
   defp effective_port(conn, opts) do

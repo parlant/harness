@@ -842,6 +842,11 @@ defmodule H.SessionServerTest do
           )
         end)
 
+      wait_until(fn ->
+        {:message_queue_len, len} = Process.info(server_pid, :message_queue_len)
+        len >= 1
+      end)
+
       t2 =
         Task.async(fn ->
           Daemon.execute_command(
@@ -850,6 +855,11 @@ defmodule H.SessionServerTest do
             opts
           )
         end)
+
+      wait_until(fn ->
+        {:message_queue_len, len} = Process.info(server_pid, :message_queue_len)
+        len >= 2
+      end)
 
       t3 =
         Task.async(fn ->
@@ -860,7 +870,6 @@ defmodule H.SessionServerTest do
           )
         end)
 
-      # Give the 3 tasks a moment to enqueue their GenServer calls in server_pid's mailbox
       wait_until(fn ->
         {:message_queue_len, len} = Process.info(server_pid, :message_queue_len)
         len >= 3

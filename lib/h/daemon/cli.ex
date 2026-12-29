@@ -88,6 +88,66 @@ defmodule H.Daemon.CLI do
     end
   end
 
+  def parse(args) when args in [["-h"], ["--help"]], do: :help
+
+  def parse(["remote-agent" | rest]) do
+    case parse_remote_agent(rest) do
+      {:ok, opts} -> {:ok, [{:subcommand, :remote_agent} | opts]}
+      other -> other
+    end
+  end
+
+  def parse(args) do
+    {disable, args} = Enum.split_with(args, &(&1 in ["-ne", "--no-extensions"]))
+
+    case OptionParser.parse(args,
+           strict: [data_dir: :string, port: :integer, check_config: :boolean]
+         ) do
+      {opts, [], []} ->
+        if Keyword.get(opts, :port, 4100) in 0..65_535 and Keyword.get(opts, :data_dir, ".") != "" do
+          {check, opts} = Keyword.pop(opts, :check_config, false)
+          opts = Keyword.put(opts, :no_extensions, disable != [])
+          {:ok, if(check, do: [{:check_config, true} | opts], else: opts)}
+        else
+          {:error, :usage}
+        end
+
+      _ ->
+        {:error, :usage}
+    end
+  end
+
+  def parse_remote_agent(args) when args in [["-h"], ["--help"]], do: :help
+
+  def parse_remote_agent(args) do
+    case OptionParser.parse(args,
+           strict: [
+             cwd: :string,
+             id: :string,
+             bind: :string,
+             port: :integer,
+             socket: :string,
+             token_file: :string
+           ]
+         ) do
+      {opts, [], []} ->
+        with {:ok, ip} <- parse_bind_ip(Keyword.get(opts, :bind, "127.0.0.1")),
+             true <- Keyword.get(opts, :port, 0) in 0..65_535,
+             true <- Keyword.get(opts, :cwd, ".") != "",
+             true <- Keyword.get(opts, :id, "remote") != "" do
+          {:ok,
+           opts
+           |> Keyword.put(:ip, ip)
+           |> Keyword.delete(:bind)}
+        else
+          _ -> {:error, :usage}
+        end
+
+      _ ->
+        {:error, :usage}
+    end
+  end
+
   defp await_shutdown(ref, sigterm_received?) do
     receive do
       msg when msg in [:shutdown_when_idle, :shutdown_drained] ->
@@ -146,66 +206,6 @@ defmodule H.Daemon.CLI do
 
       _ ->
         opts
-    end
-  end
-
-  def parse(args) when args in [["-h"], ["--help"]], do: :help
-
-  def parse(["remote-agent" | rest]) do
-    case parse_remote_agent(rest) do
-      {:ok, opts} -> {:ok, [{:subcommand, :remote_agent} | opts]}
-      other -> other
-    end
-  end
-
-  def parse(args) do
-    {disable, args} = Enum.split_with(args, &(&1 in ["-ne", "--no-extensions"]))
-
-    case OptionParser.parse(args,
-           strict: [data_dir: :string, port: :integer, check_config: :boolean]
-         ) do
-      {opts, [], []} ->
-        if Keyword.get(opts, :port, 4100) in 0..65_535 and Keyword.get(opts, :data_dir, ".") != "" do
-          {check, opts} = Keyword.pop(opts, :check_config, false)
-          opts = Keyword.put(opts, :no_extensions, disable != [])
-          {:ok, if(check, do: [{:check_config, true} | opts], else: opts)}
-        else
-          {:error, :usage}
-        end
-
-      _ ->
-        {:error, :usage}
-    end
-  end
-
-  def parse_remote_agent(args) when args in [["-h"], ["--help"]], do: :help
-
-  def parse_remote_agent(args) do
-    case OptionParser.parse(args,
-           strict: [
-             cwd: :string,
-             id: :string,
-             bind: :string,
-             port: :integer,
-             socket: :string,
-             token_file: :string
-           ]
-         ) do
-      {opts, [], []} ->
-        with {:ok, ip} <- parse_bind_ip(Keyword.get(opts, :bind, "127.0.0.1")),
-             true <- Keyword.get(opts, :port, 0) in 0..65_535,
-             true <- Keyword.get(opts, :cwd, ".") != "",
-             true <- Keyword.get(opts, :id, "remote") != "" do
-          {:ok,
-           opts
-           |> Keyword.put(:ip, ip)
-           |> Keyword.delete(:bind)}
-        else
-          _ -> {:error, :usage}
-        end
-
-      _ ->
-        {:error, :usage}
     end
   end
 

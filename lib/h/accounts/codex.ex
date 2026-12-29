@@ -1,15 +1,150 @@
 defmodule H.Accounts.Codex do
   @moduledoc false
 
+  alias H.Accounts.{Config, Vault}
+
   # Codex first-party device protocol. This is not a public third-party OAuth
   # contract. No endpoint settings, auth-store discovery, redirect or retry.
   @issuer "https://auth.openai.com"
   @client_id "app_EMoamEEZ73f0CkXaXp7hrann"
   @verification_url @issuer <> "/codex/device"
-
-  alias H.Accounts.Vault
+  @refresh_margin 30_000
 
   def verification_url, do: @verification_url
+
+  def user_code?(code), do: is_binary(code) and Regex.match?(~r/\A[A-Z0-9-]{4,24}\z/, code)
+
+  def usable?(%{"expires_at_ms" => expiry}),
+    do: expiry > System.system_time(:millisecond) + @refresh_margin
+
+  def usable?(_), do: false
+
+  def reauth(record),
+    do: record |> Map.take(["account_id", "subject"]) |> Map.put("state", "reauth")
+
+  def dispatch_credential(record),
+    do: %{access_token: record["access_token"], account_id: record["account_id"]}
+
+  def status(state, pool) do
+    sources = if pool, do: Enum.filter(pool, &(&1 in state.sources)), else: [state.active]
+
+    cond do
+      sources == [] and state.sources != [] -> :alias_mismatch
+      Enum.any?(sources, &match?(%{"refresh_token" => _}, state.credentials[&1])) -> :signed_in
+      true -> :sign_in_required
+    end
+  end
+
+  def install_record(state, source, record) do
+    existing = state.credentials[source]
+
+    cond do
+      existing && reauth(existing) != reauth(record) ->
+        {:error, :identity_mismatch}
+
+      Enum.any?(state.credentials, fn {id, other} ->
+        id != source and reauth(other) == reauth(record)
+      end) ->
+        {:error, :identity_already_configured}
+
+      Vault.write(state.vault, source, record) == :ok ->
+        {:ok, put_in(state.credentials[source], record)}
+
+      true ->
+        {:error, :credential_store_unavailable}
+    end
+  end
+
+  def add_source(source, state) do
+    cond do
+      source in state.sources ->
+        {:ok, state}
+
+      length(state.sources) >= 8 ->
+        {:error, :too_many_account_sources}
+
+      true ->
+        sources = state.sources ++ [source]
+        active = state.active || source
+
+        with {:ok, vault, records} <- Vault.open(state.dir, [source]),
+             :ok <- Config.write(state.dir, sources, active, allow_credits: state.allow_credits) do
+          if state.table, do: :ets.insert(state.table, {:configured, true})
+
+          {:ok,
+           %{
+             state
+             | sources: sources,
+               active: active,
+               vault: vault,
+               credentials: Map.merge(state.credentials, records)
+           }}
+        end
+    end
+  end
+
+  def activate_source(source, state) do
+    cond do
+      source not in state.sources ->
+        {:error, :unknown_account_source}
+
+      not match?(%{"refresh_token" => _}, state.credentials[source]) ->
+        {:error, :credential_unavailable}
+
+      true ->
+        case Config.write(state.dir, state.sources, source, allow_credits: state.allow_credits) do
+          :ok -> {:ok, %{active: source}, %{state | active: source}}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  def remove_source(source, state) do
+    cond do
+      source not in state.sources ->
+        {:error, :unknown_account_source}
+
+      match?(%{source: ^source}, state.login) or Map.has_key?(state.refreshes, source) ->
+        {:error, :login_busy}
+
+      true ->
+        remaining_sources = List.delete(state.sources, source)
+
+        next_active =
+          cond do
+            remaining_sources == [] -> nil
+            state.active == source -> hd(remaining_sources)
+            true -> state.active
+          end
+
+        with :ok <- Vault.delete(state.vault, source),
+             :ok <-
+               write_or_delete_config(
+                 state.dir,
+                 remaining_sources,
+                 next_active,
+                 state.allow_credits
+               ) do
+          if state.table, do: :ets.insert(state.table, {:configured, remaining_sources != []})
+
+          next_state = %{
+            state
+            | sources: remaining_sources,
+              active: next_active,
+              credentials: Map.delete(state.credentials, source)
+          }
+
+          {:ok, %{removed: source, active: next_active}, next_state}
+        end
+    end
+  end
+
+  def set_allow_credits(allow_credits, state) do
+    case Config.write(state.dir, state.sources, state.active, allow_credits: allow_credits) do
+      :ok -> {:ok, %{allow_credits: allow_credits}, %{state | allow_credits: allow_credits}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   def request_code(http) do
     case post(http, "/api/accounts/deviceauth/usercode", json: %{client_id: @client_id}) do
@@ -154,5 +289,8 @@ defmodule H.Accounts.Codex do
   defp parse_interval(n) when is_integer(n) and n in 1..120, do: {:ok, max(n, 5)}
   defp parse_interval(_), do: :error
 
-  def user_code?(code), do: is_binary(code) and Regex.match?(~r/\A[A-Z0-9-]{4,24}\z/, code)
+  defp write_or_delete_config(dir, [], nil, nil), do: Config.delete(dir)
+
+  defp write_or_delete_config(dir, sources, active, allow_credits),
+    do: Config.write(dir, sources, active, allow_credits: allow_credits)
 end

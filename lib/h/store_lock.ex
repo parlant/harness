@@ -44,6 +44,35 @@ defmodule H.StoreLock do
     "/tmp/h-#{current_uid()}-#{hash}.lock.sock"
   end
 
+  # Drain incoming lock probes so macOS/BSD accept queues never fill and
+  # return false :econnrefused to future contenders while the owner is alive.
+  @doc false
+  def accept_loop(listen_socket) do
+    case :gen_tcp.accept(listen_socket) do
+      {:ok, conn} ->
+        :gen_tcp.close(conn)
+        accept_loop(listen_socket)
+
+      {:error, :closed} ->
+        :ok
+
+      {:error, reason} when reason in [:emfile, :enfile, :econnaborted, :eintr] ->
+        case :inet.sockname(listen_socket) do
+          {:ok, _} ->
+            receive do
+            after
+              50 -> accept_loop(listen_socket)
+            end
+
+          {:error, _} ->
+            :ok
+        end
+
+      {:error, _other} ->
+        :ok
+    end
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -72,18 +101,18 @@ defmodule H.StoreLock do
   end
 
   @impl true
+  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
+    do: {:stop, {:lock_acceptor_stopped, reason}, state}
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  @impl true
   def terminate(_reason, state) do
     :gen_tcp.close(state.listen_socket)
     File.rm(state.sock_path)
     File.rm(state.lock_path)
     :ok
   end
-
-  @impl true
-  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
-    do: {:stop, {:lock_acceptor_stopped, reason}, state}
-
-  def handle_info(_, state), do: {:noreply, state}
 
   defp probe_and_bind(sock_path, lock_path, data_dir, parent) do
     case :gen_tcp.connect({:local, sock_path}, 0, [:binary, active: false], @connect_timeout_ms) do
@@ -99,7 +128,7 @@ defmodule H.StoreLock do
           {:ok, listen_socket} ->
             _ = File.chmod(sock_path, 0o600)
             write_lock_json!(lock_path, sock_path)
-            acceptor = spawn_acceptor(listen_socket)
+            acceptor = :proc_lib.spawn_link(__MODULE__, :accept_loop, [listen_socket])
 
             {:ok,
              %{
@@ -118,39 +147,6 @@ defmodule H.StoreLock do
       {:error, err} ->
         if parent, do: Process.unlink(parent)
         {:stop, {:probe_failed, err}}
-    end
-  end
-
-  # Drain incoming lock probes so macOS/BSD accept queues never fill and
-  # return false :econnrefused to future contenders while the owner is alive.
-  defp spawn_acceptor(listen_socket) do
-    :proc_lib.spawn_link(__MODULE__, :accept_loop, [listen_socket])
-  end
-
-  @doc false
-  def accept_loop(listen_socket) do
-    case :gen_tcp.accept(listen_socket) do
-      {:ok, conn} ->
-        :gen_tcp.close(conn)
-        accept_loop(listen_socket)
-
-      {:error, :closed} ->
-        :ok
-
-      {:error, reason} when reason in [:emfile, :enfile, :econnaborted, :eintr] ->
-        case :inet.sockname(listen_socket) do
-          {:ok, _} ->
-            receive do
-            after
-              50 -> accept_loop(listen_socket)
-            end
-
-          {:error, _} ->
-            :ok
-        end
-
-      {:error, _other} ->
-        :ok
     end
   end
 

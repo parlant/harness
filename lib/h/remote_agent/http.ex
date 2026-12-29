@@ -27,17 +27,6 @@ defmodule H.RemoteAgent.HTTP do
 
   @doc """
   Starts an `H.RemoteAgent.HTTP` supervision tree.
-
-  ## Options
-    * `:token` (required) - non-empty bearer token string
-    * `:cwd` - working directory for the owned `H.ExecutionEnv.Host` (defaults to `File.cwd!/0`)
-    * `:env` - optional prebuilt `H.ExecutionEnv.t()` instead of `:cwd`
-    * `:id` - environment identifier (defaults to `H.ExecutionEnv.env_id(env)` or `"remote"`)
-    * `:ip` - IPv4/IPv6 tuple to bind TCP listener on (default `{127, 0, 0, 1}`; pass `nil` with `:socket_path` for UDS-only)
-    * `:port` - TCP port (default `0`; set `nil` to disable TCP when `:socket_path` is provided)
-    * `:socket_path` - optional Unix domain socket path
-    * `:startup_log` - Bandit startup log level or `false` (default `false`)
-    * `:name` - optional supervisor registration name
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
@@ -78,26 +67,30 @@ defmodule H.RemoteAgent.HTTP do
     end)
   end
 
-  defp listener_info(supervisor) do
-    supervisor
-    |> Supervisor.which_children()
-    |> Enum.find_value(fn
-      {:http_listener, pid, _type, _mods} when is_pid(pid) ->
-        ThousandIsland.listener_info(pid)
+  @doc false
+  def start_unix_listener(socket_path, router_opts, startup_log) do
+    File.mkdir_p!(Path.dirname(socket_path))
 
-      _ ->
-        nil
-    end)
-    |> case do
-      {:ok, {_ip, _port}} = ok -> ok
-      _ -> :error
+    with :ok <- remove_stale_unix_socket(socket_path),
+         {:ok, pid} <-
+           Bandit.start_link(
+             plug: {H.RemoteAgent.HTTP.Router, router_opts},
+             ip: {:local, socket_path},
+             port: 0,
+             startup_log: startup_log,
+             thousand_island_options: [shutdown_timeout: 500]
+           ) do
+      case File.chmod(socket_path, 0o600) do
+        :ok ->
+          {:ok, pid}
+
+        {:error, reason} ->
+          Process.unlink(pid)
+          Supervisor.stop(pid)
+          {:error, reason}
+      end
     end
   end
-
-  defp format_ip({0, 0, 0, 0}), do: "127.0.0.1"
-  defp format_ip({0, 0, 0, 0, 0, 0, 0, 0}), do: "[::1]"
-  defp format_ip({_, _, _, _} = ip), do: to_string(:inet.ntoa(ip))
-  defp format_ip({_, _, _, _, _, _, _, _} = ip), do: "[#{:inet.ntoa(ip)}]"
 
   @impl true
   def init(opts) do
@@ -200,30 +193,26 @@ defmodule H.RemoteAgent.HTTP do
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
   end
 
-  @doc false
-  def start_unix_listener(socket_path, router_opts, startup_log) do
-    File.mkdir_p!(Path.dirname(socket_path))
+  defp listener_info(supervisor) do
+    supervisor
+    |> Supervisor.which_children()
+    |> Enum.find_value(fn
+      {:http_listener, pid, _type, _mods} when is_pid(pid) ->
+        ThousandIsland.listener_info(pid)
 
-    with :ok <- remove_stale_unix_socket(socket_path),
-         {:ok, pid} <-
-           Bandit.start_link(
-             plug: {H.RemoteAgent.HTTP.Router, router_opts},
-             ip: {:local, socket_path},
-             port: 0,
-             startup_log: startup_log,
-             thousand_island_options: [shutdown_timeout: 500]
-           ) do
-      case File.chmod(socket_path, 0o600) do
-        :ok ->
-          {:ok, pid}
-
-        {:error, reason} ->
-          Process.unlink(pid)
-          Supervisor.stop(pid)
-          {:error, reason}
-      end
+      _ ->
+        nil
+    end)
+    |> case do
+      {:ok, {_ip, _port}} = ok -> ok
+      _ -> :error
     end
   end
+
+  defp format_ip({0, 0, 0, 0}), do: "127.0.0.1"
+  defp format_ip({0, 0, 0, 0, 0, 0, 0, 0}), do: "[::1]"
+  defp format_ip({_, _, _, _} = ip), do: to_string(:inet.ntoa(ip))
+  defp format_ip({_, _, _, _, _, _, _, _} = ip), do: "[#{:inet.ntoa(ip)}]"
 
   defp remove_stale_unix_socket(path) do
     case File.lstat(path) do

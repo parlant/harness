@@ -7,6 +7,7 @@ defmodule H.Provider.ModelListings do
 
   alias H.{Accounts, Credentials}
   alias H.Accounts.Vault
+  alias H.Provider.ReqLLM.Catalog
   alias H.Provider.Settings
 
   @providers [:openai, :anthropic, :google, :openrouter, :openai_codex]
@@ -29,22 +30,63 @@ defmodule H.Provider.ModelListings do
   @gemini_ids ~r/\Agemini-(?:2\.5|[34](?:\.\d{1,2})?)-(?:pro|flash(?:-lite)?|neon|hydrogen|carbon|argon)(?:-preview)?(?:-\d{2}-\d{2}|-\d{3})?\z/
   @router_ids ~r/\A[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::free)?\z/
 
+  @doc "Returns the stock provider atoms supported for live model-listing fetches."
   @spec providers() :: [atom()]
   def providers, do: @providers
 
+  @doc "Fetches and normalizes bounded model listing pages for `provider`."
   @spec fetch(atom(), map()) :: {:ok, [map()]} | {:error, atom()}
   def fetch(provider, config) when provider in @providers and is_map(config) do
     if config[:skip_credentials] == true or is_function(config[:stream_fn]) do
       {:error, :not_configured}
     else
       with {:ok, key} <- listing_key(provider, config) do
-        request = request(provider, key, config[:model_listings_plug])
-        fetch_pages(request, provider, key, nil, MapSet.new(), %{}, [], @max_bytes)
+        req = request(provider, key, config[:model_listings_plug])
+        client = %{request: req, provider: provider, key: key}
+        init_state = %{cursor: nil, seen: MapSet.new(), by_id: %{}, order: [], bytes: @max_bytes}
+        fetch_pages(client, init_state)
       end
     end
   end
 
   def fetch(_provider, _config), do: {:error, :unsupported_provider}
+
+  @doc false
+  @spec request(atom(), String.t() | nil, term()) :: Req.Request.t()
+  def request(provider, key, plug \\ nil) do
+    options = [
+      url: Map.fetch!(@urls, provider),
+      redirect: false,
+      retry: false,
+      raw: true,
+      connect_options: [
+        timeout: 3_000,
+        protocols: [:http1],
+        transport_opts: [partial_chain: fn _ -> :unknown_ca end]
+      ],
+      receive_timeout: 4_000,
+      request_timeout: 8_000
+    ]
+
+    auth =
+      case provider do
+        :openai -> [{"authorization", "Bearer " <> key}]
+        :anthropic -> [{"x-api-key", key}, {"anthropic-version", "2023-06-01"}]
+        :google -> [{"x-goog-api-key", key}]
+        _ -> []
+      end
+
+    # Do not inherit Req defaults (plugins, proxy, auth, params, etc.) from
+    # unrelated consumers. Only the local, in-memory test hook replaces I/O.
+    Req.Request.new()
+    |> Req.Steps.attach()
+    |> Req.merge(
+      Keyword.merge(options,
+        headers: [{"accept", "application/json"}, {"accept-encoding", "identity"} | auth],
+        plug: plug
+      )
+    )
+  end
 
   defp listing_key(provider, %{public_model_listings: true})
        when provider in [:openrouter, :openai_codex],
@@ -102,43 +144,10 @@ defmodule H.Provider.ModelListings do
     end
   end
 
-  @doc false
-  def request(provider, key, plug \\ nil) do
-    options = [
-      url: Map.fetch!(@urls, provider),
-      redirect: false,
-      retry: false,
-      raw: true,
-      connect_options: [
-        timeout: 3_000,
-        protocols: [:http1],
-        transport_opts: [partial_chain: fn _ -> :unknown_ca end]
-      ],
-      receive_timeout: 4_000,
-      request_timeout: 8_000
-    ]
-
-    auth =
-      case provider do
-        :openai -> [{"authorization", "Bearer " <> key}]
-        :anthropic -> [{"x-api-key", key}, {"anthropic-version", "2023-06-01"}]
-        :google -> [{"x-goog-api-key", key}]
-        _ -> []
-      end
-
-    # Do not inherit Req defaults (plugins, proxy, auth, params, etc.) from
-    # unrelated consumers. Only the local, in-memory test hook replaces I/O.
-    Req.Request.new()
-    |> Req.Steps.attach()
-    |> Req.merge(
-      Keyword.merge(options,
-        headers: [{"accept", "application/json"}, {"accept-encoding", "identity"} | auth],
-        plug: plug
-      )
-    )
-  end
-
-  defp fetch_pages(request, provider, key, cursor, seen, by_id, order, bytes) do
+  defp fetch_pages(
+         %{request: request, provider: provider, key: key} = client,
+         %{cursor: cursor, seen: seen, by_id: by_id, order: order, bytes: bytes} = state
+       ) do
     with {:ok, page, bytes} <- get_page(request, params(provider, cursor), bytes),
          {:ok, entries, next} <- page_entries(provider, page) do
       {by_id, order} =
@@ -163,7 +172,16 @@ defmodule H.Provider.ModelListings do
           {:error, :too_many_pages}
 
         true ->
-          fetch_pages(request, provider, key, next, MapSet.put(seen, next), by_id, order, bytes)
+          next_state = %{
+            state
+            | cursor: next,
+              seen: MapSet.put(seen, next),
+              by_id: by_id,
+              order: order,
+              bytes: bytes
+          }
+
+          fetch_pages(client, next_state)
       end
     end
   end
@@ -277,7 +295,7 @@ defmodule H.Provider.ModelListings do
 
       thinking_types =
         for type <- ~w(adaptive enabled disabled between_tools),
-            get_in_map(caps, ["thinking", "types", type, "supported"]) == true,
+            Catalog.get_nested(caps, ["thinking", "types", type, "supported"]) == true,
             do: type
 
       row(id, key, %{
@@ -390,10 +408,6 @@ defmodule H.Provider.ModelListings do
   end
 
   defp supported(_, _), do: nil
-
-  defp get_in_map(value, []), do: value
-  defp get_in_map(map, [key | rest]) when is_map(map), do: get_in_map(map[key], rest)
-  defp get_in_map(_, _), do: nil
 
   defp router_prices(%{} = prices) do
     # A scalar cannot represent a context-sensitive rate or a cache TTL tier.

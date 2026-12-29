@@ -7,6 +7,7 @@ defmodule H.Test.UserShellHarness do
   use GenServer
 
   alias H.{Document, Storage, Submission, Task}
+  alias H.Session.Server.Commands.Context
   alias H.Session.UserShell
 
   def start_link(opts) when is_list(opts) do
@@ -162,7 +163,17 @@ defmodule H.Test.UserShellHarness do
             end
 
           :error ->
-            case UserShell.stage(from, cid, req_id, fp, args, state) do
+            ctx = %Context{
+              from: from,
+              command: "user_shell",
+              cid: cid,
+              request_id: req_id,
+              fingerprint: fp,
+              args: args,
+              now: System.system_time(:millisecond)
+            }
+
+            case UserShell.stage(ctx, state) do
               {:immediate, _from, reply, _effects, next_state} ->
                 {:reply, reply, next_state}
 
@@ -173,10 +184,12 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  @impl true
   def handle_call({:cancel_user_shell, task_id}, _from, state) do
     {:reply, UserShell.cancel_worker(task_id, state), state}
   end
 
+  @impl true
   def handle_call({:abort_user_shell, cid, reason}, _from, state) do
     now = System.system_time(:millisecond)
 
@@ -205,6 +218,7 @@ defmodule H.Test.UserShellHarness do
     {:reply, :ok, state}
   end
 
+  @impl true
   def handle_call({:state_snapshot, cid}, _from, state) do
     snap = %{
       seq: state.seq,
@@ -219,6 +233,7 @@ defmodule H.Test.UserShellHarness do
     {:reply, {:ok, snap}, state}
   end
 
+  @impl true
   def handle_call({:scan_entries, cid, query}, _from, state) do
     {:ok, page, next_store} =
       Storage.scan_entries(state.store, Map.put(query, :conversation_id, cid))
@@ -235,14 +250,17 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  @impl true
   def handle_info({:emit_ephemeral, cid, token}, state) do
     {:noreply, H.Session.Server.Stream.flush_ephemeral_broadcast(state, cid, token)}
   end
 
+  @impl true
   def handle_info({:emit_ephemeral, cid}, state) do
     {:noreply, H.Session.Server.Stream.flush_ephemeral_broadcast(state, cid, :untagged)}
   end
 
+  @impl true
   def handle_info({:flush_live, cid, token}, state) do
     case Map.get(state.ephemeral, cid) do
       %{flush_timer: {_, ^token}} -> handle_info({:flush_live, cid}, state)
@@ -250,6 +268,7 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  @impl true
   def handle_info({:flush_live, cid}, state) do
     case Map.get(state.ephemeral, cid) do
       %{dirty: true} = eph ->
@@ -280,6 +299,7 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  @impl true
   def handle_info({:worker_done, inc, tid, attempt_id, result}, state) do
     if inc == state.incarnation and Map.has_key?(state.workers, attempt_id) do
       case UserShell.stage_done(tid, attempt_id, result, state) do
@@ -291,15 +311,18 @@ defmodule H.Test.UserShellHarness do
     end
   end
 
+  @impl true
   def handle_info({:workspace_lease_granted, token}, state) do
     {effects, state} = H.Session.Server.WorkspaceWait.granted(token, state)
     {:noreply, apply_effects(effects, state)}
   end
 
+  @impl true
   def handle_info({:workspace_lease_blocked, token, holder, lease_id}, state) do
     {:noreply, H.Session.Server.WorkspaceWait.blocked(token, holder, lease_id, state)}
   end
 
+  @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     case Enum.find(state.workers, fn {_aid, w} -> w.monitor_ref == ref end) do
       nil ->

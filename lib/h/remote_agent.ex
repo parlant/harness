@@ -5,19 +5,13 @@ defmodule H.RemoteAgent do
   Owns a host-backed `H.ExecutionEnv.t()` (`H.ExecutionEnv.Host`) and an explicit
   plain environment descriptor (`%{id: id, kind: "remote", cwd: cwd}`). Process state
   lives in memory for the duration of the run and excludes credentials or auth secrets.
-
-  ## Future network transport
-
-  This module implements the local in-VM RPC endpoint proving fencing, lease-TTL heartbeats,
-  bounded execution output, and process-group reaping semantics. A future network
-  adapter (authenticated mTLS WebSocket/HTTPS or SSH subsystem) will replace the `GenServer`
-  call/message framing while preserving this protocol contract.
   """
 
   use GenServer
 
+  alias H.Credentials.Redacted
   alias H.ExecutionEnv
-  alias H.RemoteAgent.Client
+  alias H.RemoteAgent.{Client, FenceLedger, Workers}
 
   @type server :: GenServer.server() | Client.t()
   @type fence :: {term(), term(), term(), term()}
@@ -56,142 +50,123 @@ defmodule H.RemoteAgent do
   @spec bind_cwd(server(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def bind_cwd(agent, path, opts \\ [])
 
-  def bind_cwd(%Client{} = client, path, opts) when is_binary(path) and is_list(opts) do
-    Client.bind_cwd(client, path, opts)
-  end
+  def bind_cwd(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.bind_cwd(client, path, opts)
 
-  def bind_cwd(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:bind_cwd, path, opts})
-  end
+  def bind_cwd(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:bind_cwd, path, opts})
 
   @doc "Remotely resolves `path` using target OS POSIX path semantics."
   @spec resolve_path(server(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def resolve_path(agent, path, opts \\ [])
 
-  def resolve_path(%Client{} = client, path, opts) when is_binary(path) and is_list(opts) do
-    Client.resolve_path(client, path, opts)
-  end
+  def resolve_path(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.resolve_path(client, path, opts)
 
-  def resolve_path(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:resolve_path, path, opts})
-  end
+  def resolve_path(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:resolve_path, path, opts})
 
   @doc "Remotely canonicalizes `path` by resolving symlinks on the target agent."
   @spec canonical_path(server(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def canonical_path(agent, path, opts \\ [])
 
-  def canonical_path(%Client{} = client, path, opts)
-      when is_binary(path) and is_list(opts) do
-    Client.canonical_path(client, path, opts)
-  end
+  def canonical_path(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.canonical_path(client, path, opts)
 
-  def canonical_path(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:canonical_path, path, opts})
-  end
+  def canonical_path(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:canonical_path, path, opts})
 
   @doc "Reads bounded UTF-8 lines from a remote file."
   @spec read_file_lines(server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def read_file_lines(agent, path, opts \\ [])
 
-  def read_file_lines(%Client{} = client, path, opts)
-      when is_binary(path) and is_list(opts) do
-    Client.read_file_lines(client, path, opts)
-  end
+  def read_file_lines(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.read_file_lines(client, path, opts)
 
-  def read_file_lines(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:read_file_lines, path, opts})
-  end
+  def read_file_lines(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:read_file_lines, path, opts})
 
   @doc "Reads bounded raw bytes from a remote file."
   @spec read_file_bytes(server(), String.t(), keyword()) :: {:ok, binary()} | {:error, term()}
   def read_file_bytes(agent, path, opts \\ [])
 
-  def read_file_bytes(%Client{} = client, path, opts)
-      when is_binary(path) and is_list(opts) do
-    Client.read_file_bytes(client, path, opts)
-  end
+  def read_file_bytes(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.read_file_bytes(client, path, opts)
 
-  def read_file_bytes(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:read_file_bytes, path, opts})
-  end
+  def read_file_bytes(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:read_file_bytes, path, opts})
 
   @doc "Reads one bounded byte range from a remote file."
   @spec read_file_range(server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def read_file_range(agent, path, opts \\ [])
 
-  def read_file_range(%Client{} = client, path, opts)
-      when is_binary(path) and is_list(opts) do
-    Client.read_file_range(client, path, opts)
-  end
+  def read_file_range(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.read_file_range(client, path, opts)
 
-  def read_file_range(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:read_file_range, path, opts})
-  end
+  def read_file_range(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:read_file_range, path, opts})
 
   @doc "Atomically writes `content` to a remote file, creating missing parent directories."
   @spec write_file(server(), String.t(), iodata(), keyword()) :: :ok | {:error, term()}
   def write_file(agent, path, content, opts \\ [])
 
   def write_file(%Client{} = client, path, content, opts)
-      when is_binary(path) and is_list(opts) do
-    Client.write_file(client, path, content, opts)
-  end
+      when is_binary(path) and is_list(opts),
+      do: Client.write_file(client, path, content, opts)
 
-  def write_file(agent, path, content, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:write_file, path, content, opts})
-  end
+  def write_file(agent, path, content, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:write_file, path, content, opts})
 
   @doc "Lists a remote directory with sorting, pagination, hidden/dir filters, and markers."
   @spec list_dir(server(), String.t(), keyword()) ::
           {:ok, %{entries: [map()], next_cursor: nil | non_neg_integer()}} | {:error, term()}
   def list_dir(agent, path, opts \\ [])
 
-  def list_dir(%Client{} = client, path, opts) when is_binary(path) and is_list(opts) do
-    Client.list_dir(client, path, opts)
-  end
+  def list_dir(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.list_dir(client, path, opts)
 
-  def list_dir(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:list_dir, path, opts})
-  end
+  def list_dir(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:list_dir, path, opts})
 
   @doc "Recursively discovers bounded files and directories on the remote agent."
   @spec list_files(server(), String.t(), keyword()) ::
           {:ok, %{entries: [map()], truncated: boolean()}} | {:error, term()}
   def list_files(agent, path, opts \\ [])
 
-  def list_files(%Client{} = client, path, opts) when is_binary(path) and is_list(opts) do
-    Client.list_files(client, path, opts)
-  end
+  def list_files(%Client{} = client, path, opts) when is_binary(path) and is_list(opts),
+    do: Client.list_files(client, path, opts)
 
-  def list_files(agent, path, opts) when is_binary(path) and is_list(opts) do
-    call_agent(agent, {:list_files, path, opts})
-  end
+  def list_files(agent, path, opts) when is_binary(path) and is_list(opts),
+    do: call_agent(agent, {:list_files, path, opts})
 
   @doc """
   Executes `command` on the remote agent under fence and optional lease semantics.
-
-  Supports `:session_id`, `:incarnation`, `:task_id`, `:attempt_id`, `:lease_ms`, `:cwd`,
-  `:timeout_ms`, `:window_bytes`, `:window_lines`, `:abort_ref`, `:on_output`, and `:env`.
   Rejects duplicate or older fences with `{:error, :stale_fence}`.
   """
   @spec exec(server(), ExecutionEnv.command(), keyword()) ::
           {:ok, ExecutionEnv.exec_result()} | {:error, term()}
   def exec(agent, command, opts \\ [])
 
-  def exec(%Client{} = client, command, opts) when is_list(opts) do
-    Client.exec(client, command, opts)
-  end
+  def exec(%Client{} = client, command, opts) when is_list(opts),
+    do: Client.exec(client, command, opts)
 
   def exec(agent, command, opts) when is_list(opts) do
-    abort_ref = Keyword.get(opts, :abort_ref)
-    on_output = Keyword.get(opts, :on_output)
-
     case start_exec(agent, self(), command, opts) do
       {:ok, agent_pid, op_ref, fence} ->
         agent_mon = Process.monitor(agent_pid)
 
+        wait_ctx = %{
+          agent: agent,
+          agent_pid: agent_pid,
+          agent_mon: agent_mon,
+          op_ref: op_ref,
+          fence: fence,
+          abort_ref: Keyword.get(opts, :abort_ref),
+          on_output: Keyword.get(opts, :on_output)
+        }
+
         try do
-          exec_wait_loop(agent, agent_pid, agent_mon, op_ref, fence, abort_ref, on_output)
+          exec_wait_loop(wait_ctx)
         after
           Process.demonitor(agent_mon, [:flush])
         end
@@ -244,8 +219,6 @@ defmodule H.RemoteAgent do
   def active_fences(nil), do: exit({:noproc, {__MODULE__, :active_fences, [nil]}})
   def active_fences(agent), do: GenServer.call(agent, :active_fences)
 
-  # --- GenServer callbacks ---
-
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -273,7 +246,7 @@ defmodule H.RemoteAgent do
       :ets.insert(pid_table, {:agent, self()})
     end
 
-    {task_sup, owned_task_sup?} = resolve_task_supervisor(opts[:task_sup])
+    {task_sup, owned_task_sup?} = Workers.resolve_task_supervisor(opts[:task_sup])
     base_cwd = ExecutionEnv.cwd(env)
 
     state = %{
@@ -324,11 +297,11 @@ defmodule H.RemoteAgent do
     agent_pid = self()
 
     {:ok, worker_pid} =
-      Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_fs_worker, [
+      Task.Supervisor.start_child(state.task_sup, Workers, :run_fs_worker, [
         agent_pid,
         op_ref,
         state.env,
-        %H.Credentials.Redacted{value: fs_op}
+        %Redacted{value: fs_op}
       ])
 
     mon = Process.monitor(worker_pid)
@@ -337,9 +310,9 @@ defmodule H.RemoteAgent do
   end
 
   def handle_call({:start_exec, caller_pid, command, opts}, _from, state) do
-    with {:ok, lease_ms} <- validate_lease_ms(Keyword.get(opts, :lease_ms)),
-         {:ok, target_env, stripped_opts} <- scoped_env(state.env, opts),
-         {:ok, fence, state} <- allocate_and_validate_fence(opts, state) do
+    with {:ok, lease_ms} <- FenceLedger.validate_lease_ms(Keyword.get(opts, :lease_ms)),
+         {:ok, target_env, stripped_opts} <- Workers.scoped_env(state.env, opts),
+         {:ok, fence, state} <- FenceLedger.allocate_and_validate_fence(opts, state) do
       op_ref = make_ref()
       host_abort_ref = make_ref()
       agent_pid = self()
@@ -368,8 +341,8 @@ defmodule H.RemoteAgent do
       }
 
       {:ok, worker_pid} =
-        Task.Supervisor.start_child(state.task_sup, __MODULE__, :run_exec_worker, [
-          %H.Credentials.Redacted{value: exec_spec}
+        Task.Supervisor.start_child(state.task_sup, Workers, :run_exec_worker, [
+          %Redacted{value: exec_spec}
         ])
 
       worker_mon = Process.monitor(worker_pid)
@@ -533,7 +506,7 @@ defmodule H.RemoteAgent do
     deadline = System.monotonic_time(:millisecond) + @term_wait_ms
 
     Enum.each(state.active_ops, fn {_fence, op} ->
-      wait_worker_down(op.worker_pid, op.worker_mon, deadline)
+      Workers.wait_worker_down(op.worker_pid, op.worker_mon, deadline)
     end)
 
     if state.owned_task_sup? and is_pid(state.task_sup) and Process.alive?(state.task_sup) do
@@ -551,125 +524,29 @@ defmodule H.RemoteAgent do
     :exit, _ -> :ok
   end
 
-  @doc false
-  def run_exec_worker(%H.Credentials.Redacted{value: spec}), do: run_exec_worker(spec)
-
-  def run_exec_worker(%{
-        agent_pid: agent_pid,
-        caller_pid: caller_pid,
-        op_ref: op_ref,
-        fence: fence,
-        target_env: target_env,
-        command: command,
-        host_opts: host_opts
-      }) do
-    Process.flag(:sensitive, true)
-
-    opts =
-      Keyword.put(host_opts, :on_output, fn chunk ->
-        send(caller_pid, {:remote_exec_output, op_ref, chunk})
-      end)
-
-    result = ExecutionEnv.exec(target_env, command, opts)
-    send(agent_pid, {:remote_worker_done, op_ref, fence, result})
-  end
-
-  @doc false
-  def run_fs_worker(agent_pid, op_ref, base_env, %H.Credentials.Redacted{value: fs_op}),
-    do: run_fs_worker(agent_pid, op_ref, base_env, fs_op)
-
-  def run_fs_worker(agent_pid, op_ref, base_env, fs_op) do
-    Process.flag(:sensitive, true)
-    reply = execute_fs_op(base_env, fs_op)
-    send(agent_pid, {:remote_fs_done, op_ref, reply})
-  end
-
-  defp execute_fs_op(base_env, {:resolve_path, path, opts}) do
-    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.resolve_path(target_env, path)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:canonical_path, path, opts}) do
-    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.canonical_path(target_env, path)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:bind_cwd, path, opts}) do
-    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts),
-         {:ok, bound_env} <- ExecutionEnv.bind_cwd(target_env, path) do
-      {:ok, ExecutionEnv.cwd(bound_env)}
-    end
-  end
-
-  defp execute_fs_op(base_env, {:read_file_lines, path, opts}) do
-    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.read_file_lines(target_env, path, op_opts)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:read_file_bytes, path, opts}) do
-    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.read_file_bytes(target_env, path, op_opts)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:read_file_range, path, opts}) do
-    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.read_file_range(target_env, path, op_opts)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:write_file, path, content, opts}) do
-    with {:ok, target_env, _op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.write_file(target_env, path, content)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:list_dir, path, opts}) do
-    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.list_dir(target_env, path, op_opts)
-    end
-  end
-
-  defp execute_fs_op(base_env, {:list_files, path, opts}) do
-    with {:ok, target_env, op_opts} <- scoped_env(base_env, opts) do
-      ExecutionEnv.list_files(target_env, path, op_opts)
-    end
-  end
-
-  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
-
-  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
-    if Process.whereis(task_sup) != nil do
-      {task_sup, false}
-    else
-      {:ok, pid} = Task.Supervisor.start_link()
-      {pid, true}
-    end
-  end
-
-  defp resolve_task_supervisor(_other) do
-    {:ok, pid} = Task.Supervisor.start_link()
-    {pid, true}
-  end
-
-  # --- Client wait loop ---
-
-  defp exec_wait_loop(agent, agent_pid, agent_mon, op_ref, fence, abort_ref, on_output) do
+  defp exec_wait_loop(
+         %{
+           agent: agent,
+           agent_pid: agent_pid,
+           agent_mon: agent_mon,
+           op_ref: op_ref,
+           fence: fence,
+           abort_ref: abort_ref,
+           on_output: on_output
+         } = wait_ctx
+       ) do
     receive do
       {:remote_exec_output, ^op_ref, chunk} ->
         if is_function(on_output, 1), do: on_output.(chunk)
-        exec_wait_loop(agent, agent_pid, agent_mon, op_ref, fence, abort_ref, on_output)
+        exec_wait_loop(wait_ctx)
 
       {:remote_exec_result, ^op_ref, result} ->
         drain_exec_output(op_ref, on_output)
         result
 
       {:abort_exec, ^abort_ref} when not is_nil(abort_ref) ->
-        _ = safe_abort(agent, fence)
-        exec_wait_loop(agent, agent_pid, agent_mon, op_ref, fence, nil, on_output)
+        _ = call_agent(agent, {:abort, fence}, :infinity)
+        exec_wait_loop(%{wait_ctx | abort_ref: nil})
 
       {:DOWN, ^agent_mon, :process, ^agent_pid, reason} ->
         drain_exec_output(op_ref, on_output)
@@ -687,10 +564,6 @@ defmodule H.RemoteAgent do
     end
   end
 
-  defp safe_abort(agent, fence) do
-    call_agent(agent, {:abort, fence}, :infinity)
-  end
-
   defp call_agent(agent, request, timeout \\ 5_000)
   defp call_agent(nil, _request, _timeout), do: {:error, {:agent_down, :noproc}}
 
@@ -699,190 +572,6 @@ defmodule H.RemoteAgent do
   catch
     :exit, reason -> {:error, {:agent_down, reason}}
   end
-
-  # --- Fencing and scoped env helpers ---
-
-  defp scoped_env(base_env, opts) do
-    case Keyword.pop(opts, :cwd) do
-      {nil, op_opts} ->
-        {:ok, base_env, op_opts}
-
-      {custom_cwd, op_opts} when is_binary(custom_cwd) ->
-        if String.contains?(custom_cwd, <<0>>) or not String.starts_with?(custom_cwd, "/") do
-          {:error, :einval}
-        else
-          with {:ok, canonical_cwd} <- canonicalize_remote_cwd(base_env, custom_cwd),
-               {:ok, target_env} <- replace_env_cwd(base_env, canonical_cwd) do
-            {:ok, target_env, op_opts}
-          end
-        end
-
-      {_other, _op_opts} ->
-        {:error, :einval}
-    end
-  end
-
-  defp canonicalize_remote_cwd({mod, env_state} = base_env, custom_cwd) do
-    if is_map(env_state) and Map.has_key?(env_state, :cwd) do
-      ExecutionEnv.resolve_path({mod, %{env_state | cwd: "/"}}, custom_cwd)
-    else
-      ExecutionEnv.resolve_path(base_env, custom_cwd)
-    end
-  end
-
-  defp replace_env_cwd({mod, env_state} = base_env, canonical_cwd) do
-    if is_map(env_state) and Map.has_key?(env_state, :cwd) do
-      {:ok, {mod, %{env_state | cwd: canonical_cwd}}}
-    else
-      ExecutionEnv.bind_cwd(base_env, canonical_cwd)
-    end
-  end
-
-  defp validate_lease_ms(nil), do: {:ok, nil}
-  defp validate_lease_ms(ms) when is_integer(ms) and ms > 0, do: {:ok, ms}
-  defp validate_lease_ms(_), do: {:error, :invalid_lease_ms}
-
-  defp allocate_and_validate_fence(opts, state) do
-    raw_session = Keyword.get(opts, :session_id)
-    raw_inc = Keyword.get(opts, :incarnation)
-    raw_task = Keyword.get(opts, :task_id)
-    raw_attempt = Keyword.get(opts, :attempt_id)
-
-    auto_attempt? = is_nil(raw_attempt)
-    seq = state.next_auto_seq
-    session_id = raw_session || "anon"
-    incarnation = raw_inc || 0
-    task_id = raw_task || 0
-    attempt_id = if auto_attempt?, do: "auto-#{seq}", else: raw_attempt
-    fence = {session_id, incarnation, task_id, attempt_id}
-
-    cond do
-      Map.has_key?(state.active_ops, fence) ->
-        {:error, :stale_fence}
-
-      not auto_attempt? and MapSet.member?(state.seen_fences, fence) ->
-        {:error, :stale_fence}
-
-      is_integer(incarnation) and
-          incarnation < Map.get(state.session_incarnations, session_id, incarnation) ->
-        {:error, :stale_fence}
-
-      not auto_attempt? and is_integer(attempt_id) and
-          attempt_id <= Map.get(state.task_attempts, {session_id, incarnation, task_id}, -1) ->
-        {:error, :stale_fence}
-
-      true ->
-        {seen_fences, task_attempts} =
-          maybe_prune_prior_incarnations(state, session_id, incarnation)
-
-        session_incarnations =
-          if not is_nil(raw_session) and is_integer(incarnation) do
-            Map.update(state.session_incarnations, session_id, incarnation, &max(&1, incarnation))
-          else
-            state.session_incarnations
-          end
-
-        {seen_fences, task_attempts} =
-          record_attempt_fence(
-            seen_fences,
-            task_attempts,
-            fence,
-            session_id,
-            incarnation,
-            task_id,
-            attempt_id,
-            auto_attempt?
-          )
-
-        next_state = %{
-          state
-          | seen_fences: seen_fences,
-            session_incarnations: session_incarnations,
-            task_attempts: task_attempts,
-            next_auto_seq: if(auto_attempt?, do: seq + 1, else: seq)
-        }
-
-        {:ok, fence, next_state}
-    end
-  end
-
-  defp maybe_prune_prior_incarnations(state, session_id, incarnation)
-       when is_integer(incarnation) do
-    case Map.get(state.session_incarnations, session_id) do
-      prev_inc when is_integer(prev_inc) and incarnation > prev_inc ->
-        pruned_seen =
-          state.seen_fences
-          |> Enum.reject(fn
-            {^session_id, inc, _tid, _aid} when is_integer(inc) and inc < incarnation -> true
-            _ -> false
-          end)
-          |> MapSet.new()
-
-        pruned_attempts =
-          Map.reject(state.task_attempts, fn
-            {{^session_id, inc, _tid}, _aid} when is_integer(inc) and inc < incarnation -> true
-            _ -> false
-          end)
-
-        {pruned_seen, pruned_attempts}
-
-      _ ->
-        {state.seen_fences, state.task_attempts}
-    end
-  end
-
-  defp maybe_prune_prior_incarnations(state, _session_id, _incarnation),
-    do: {state.seen_fences, state.task_attempts}
-
-  defp record_attempt_fence(
-         seen_fences,
-         task_attempts,
-         _fence,
-         _session_id,
-         _incarnation,
-         _task_id,
-         _attempt_id,
-         true
-       ) do
-    {seen_fences, task_attempts}
-  end
-
-  defp record_attempt_fence(
-         seen_fences,
-         task_attempts,
-         _fence,
-         session_id,
-         incarnation,
-         task_id,
-         attempt_id,
-         false
-       )
-       when is_integer(incarnation) and is_integer(attempt_id) do
-    updated_attempts =
-      Map.update(
-        task_attempts,
-        {session_id, incarnation, task_id},
-        attempt_id,
-        &max(&1, attempt_id)
-      )
-
-    {seen_fences, updated_attempts}
-  end
-
-  defp record_attempt_fence(
-         seen_fences,
-         task_attempts,
-         fence,
-         _session_id,
-         _incarnation,
-         _task_id,
-         _attempt_id,
-         false
-       ) do
-    {MapSet.put(seen_fences, fence), task_attempts}
-  end
-
-  # --- Operation lifecycle helpers ---
 
   defp schedule_lease_timer(_fence, nil), do: {nil, nil}
 
@@ -928,19 +617,5 @@ defmodule H.RemoteAgent do
         worker_to_fence: Map.delete(state.worker_to_fence, op.worker_mon),
         caller_monitors: Map.delete(state.caller_monitors, op.caller_mon)
     }
-  end
-
-  defp wait_worker_down(worker_pid, worker_mon, deadline) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
-
-    receive do
-      {:DOWN, ^worker_mon, :process, ^worker_pid, _reason} ->
-        :ok
-    after
-      remaining ->
-        Process.exit(worker_pid, :kill)
-        Process.demonitor(worker_mon, [:flush])
-        :ok
-    end
   end
 end

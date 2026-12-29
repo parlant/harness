@@ -20,7 +20,7 @@ defmodule Extensions.EditorHost.Broker do
 
   use GenServer
 
-  alias Extensions.EditorHost.Broker.Endpoint
+  alias Extensions.EditorHost.Broker.{Endpoint, Response}
 
   @default_grant_ttl_ms 60_000
   @default_invocation_timeout_ms 5_000
@@ -31,6 +31,7 @@ defmodule Extensions.EditorHost.Broker do
 
   @type host_dispatch_fn :: (map() -> any())
 
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
     {name, init_opts} = Keyword.pop(opts, :name, __MODULE__)
     gen_opts = if name, do: [name: name], else: []
@@ -112,13 +113,14 @@ defmodule Extensions.EditorHost.Broker do
 
     case call_broker(server, {:begin_invocation, cwd_result, args, call_timeout_ms}, 2_000) do
       {:error, :broker_unavailable} ->
-        {:error, error_payload("tool_unavailable", "Live editor host broker is not running.")}
+        {:error,
+         Response.error_payload("tool_unavailable", "Live editor host broker is not running.")}
 
       {:ok, invocation_id, wait_timeout_ms} ->
         wait_for_invocation(server, invocation_id, wait_timeout_ms)
 
       {:error, reason, message} ->
-        {:error, error_payload(reason, message)}
+        {:error, Response.error_payload(reason, message)}
     end
   end
 
@@ -187,13 +189,13 @@ defmodule Extensions.EditorHost.Broker do
 
   @impl true
   def handle_call({:issue_grant, cwd_result, custom_ttl}, _from, state) do
-    now = monotonic_ms()
+    now = System.monotonic_time(:millisecond)
     state = prune_expired_grants(state, now)
 
     with {:ok, cwd} <- cwd_result,
          {:ok, ttl_ms} <- resolve_grant_ttl(custom_ttl, state.grant_ttl_ms) do
       token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-      digest = sha256(token)
+      digest = :crypto.hash(:sha256, token)
       grant_id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
       expires_at_mono = now + ttl_ms
       expires_at_ms = System.system_time(:millisecond) + ttl_ms
@@ -225,12 +227,12 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   def handle_call({:claim_grant, grant_token, host_ref, metadata}, _from, state) do
-    now = monotonic_ms()
+    now = System.monotonic_time(:millisecond)
 
     with {:ok, grant_id, grant} <- verify_grant_token(state.grants, grant_token, now),
-         {:ok, host_cwd} <- canonicalize_existing_dir(metadata_cwd(metadata)),
+         {:ok, host_cwd} <- canonicalize_existing_dir(H.Schema.get_field(metadata, :cwd)),
          :ok <- ensure_matching_cwd(grant.cwd, host_cwd),
-         :ok <- ensure_valid_capabilities(metadata_capabilities(metadata)),
+         :ok <- ensure_valid_capabilities(H.Schema.get_field(metadata, :capabilities)),
          {:ok, host_pid, dispatch_fn} <- normalize_host_ref(host_ref) do
       # Mark grant single-claim immediately and prune any older expired grants
       grants = Map.put(state.grants, grant_id, %{grant | claimed: true})
@@ -284,7 +286,7 @@ defmodule Extensions.EditorHost.Broker do
          :ok <- ensure_capacity(host, state.max_concurrency) do
       timeout_ms = resolve_invocation_timeout(custom_timeout_ms, state.invocation_timeout_ms)
       invocation_id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-      deadline_mono = monotonic_ms() + timeout_ms
+      deadline_mono = System.monotonic_time(:millisecond) + timeout_ms
       deadline_ms = System.system_time(:millisecond) + timeout_ms
 
       payload = %{
@@ -351,7 +353,8 @@ defmodule Extensions.EditorHost.Broker do
   def handle_call({:await_invocation, invocation_id}, from, state) do
     case Map.get(state.invocations, invocation_id) do
       nil ->
-        {:reply, {:error, error_payload("tool_unavailable", "Invocation is no longer active.")},
+        {:reply,
+         {:error, Response.error_payload("tool_unavailable", "Invocation is no longer active.")},
          state}
 
       %{settled: {:ok, result}} ->
@@ -366,7 +369,8 @@ defmodule Extensions.EditorHost.Broker do
         {:noreply, put_in(state.invocations[invocation_id], %{inv | waiter: from})}
 
       %{settled: nil} ->
-        {:reply, {:error, error_payload("tool_busy", "Invocation already has a waiter.")}, state}
+        {:reply,
+         {:error, Response.error_payload("tool_busy", "Invocation already has a waiter.")}, state}
     end
   end
 
@@ -381,7 +385,7 @@ defmodule Extensions.EditorHost.Broker do
       %{cwd: cwd} = inv ->
         case Map.get(state.hosts, cwd) do
           %{generation: ^generation} ->
-            outcome = validate_host_response(response, inv, state.max_summary_bytes)
+            outcome = Response.validate(response, inv, state.max_summary_bytes)
             state = settle_invocation(state, invocation_id, outcome)
             {:reply, :ok, state}
 
@@ -445,7 +449,9 @@ defmodule Extensions.EditorHost.Broker do
         {:noreply, state}
 
       %{settled: nil} ->
-        err = error_payload("tool_timeout", "Live editor host timed out before responding.")
+        err =
+          Response.error_payload("tool_timeout", "Live editor host timed out before responding.")
+
         {:noreply, settle_invocation(state, invocation_id, {:error, err})}
 
       _already_settled ->
@@ -473,7 +479,7 @@ defmodule Extensions.EditorHost.Broker do
               |> fail_invocations_for_host(
                 cwd,
                 generation,
-                error_payload(
+                Response.error_payload(
                   "host_disconnected",
                   "Live editor host disconnected mid-invocation."
                 )
@@ -516,10 +522,11 @@ defmodule Extensions.EditorHost.Broker do
       GenServer.call(server, {:await_invocation, invocation_id}, wait_timeout_ms)
     catch
       :exit, {:timeout, _} ->
-        {:error, error_payload("tool_timeout", "Live editor host timed out before responding.")}
+        {:error,
+         Response.error_payload("tool_timeout", "Live editor host timed out before responding.")}
 
       :exit, _ ->
-        {:error, error_payload("host_disconnected", "Live editor host broker stopped.")}
+        {:error, Response.error_payload("host_disconnected", "Live editor host broker stopped.")}
     end
   end
 
@@ -597,7 +604,10 @@ defmodule Extensions.EditorHost.Broker do
           state,
           cwd,
           old_host.generation,
-          error_payload("host_disconnected", "Live editor host was disconnected or superseded.")
+          Response.error_payload(
+            "host_disconnected",
+            "Live editor host was disconnected or superseded."
+          )
         )
     end
   end
@@ -611,185 +621,8 @@ defmodule Extensions.EditorHost.Broker do
     end)
   end
 
-  defp validate_host_response(response, inv, max_summary_bytes) do
-    with :ok <- check_response_generation(response, inv.generation),
-         :ok <- check_response_invocation(response, inv.id) do
-      status = H.Schema.get_field(response, :status) || "ok"
-
-      case status do
-        "revision_mismatch" ->
-          actual_rev = sanitize_text(H.Schema.get_field(response, :actual_revision))
-
-          {:error,
-           %{
-             content: [
-               %{
-                 "type" => "text",
-                 "text" =>
-                   "Buffer revision mismatch for #{inv.args["path"]}: expected #{inv.args["expected_revision"]}" <>
-                     if(actual_rev != "", do: ", actual #{actual_rev}", else: "")
-               }
-             ],
-             details: %{
-               "reason" => "revision_mismatch",
-               "path" => inv.args["path"],
-               "expected_revision" => inv.args["expected_revision"],
-               "actual_revision" => if(actual_rev == "", do: nil, else: actual_rev),
-               "host_generation" => inv.generation
-             },
-             is_error: true,
-             diagnostic: "revision_mismatch"
-           }}
-
-        "error" ->
-          diag = sanitize_diagnostic(H.Schema.get_field(response, :diagnostic))
-
-          msg =
-            sanitize_text(H.Schema.get_field(response, :message) || "Editor host error.")
-
-          {:error, error_payload(diag, msg)}
-
-        "ok" ->
-          build_ok_response(response, inv, max_summary_bytes)
-
-        _ ->
-          {:error, error_payload("malformed_host_response", "Host returned unsupported status.")}
-      end
-    else
-      {:error, reason, message} ->
-        {:error, error_payload(reason, message)}
-    end
-  end
-
-  defp build_ok_response(response, inv, max_summary_bytes) do
-    summary = H.Schema.get_field(response, :summary)
-    revision = H.Schema.get_field(response, :revision) || inv.args["expected_revision"]
-    line_count = H.Schema.get_field(response, :line_count)
-    dirty = H.Schema.get_field(response, :dirty)
-
-    cond do
-      not is_binary(summary) or not String.valid?(summary) ->
-        {:error,
-         error_payload("malformed_host_response", "Host summary must be valid UTF-8 text.")}
-
-      byte_size(summary) > max_summary_bytes ->
-        {:error,
-         error_payload(
-           "response_too_large",
-           "Host summary exceeds max_summary_bytes (#{max_summary_bytes})."
-         )}
-
-      revision != inv.args["expected_revision"] ->
-        {:error,
-         %{
-           content: [
-             %{
-               "type" => "text",
-               "text" =>
-                 "Buffer revision mismatch for #{inv.args["path"]}: expected #{inv.args["expected_revision"]}, actual #{sanitize_text(to_string(revision))}"
-             }
-           ],
-           details: %{
-             "reason" => "revision_mismatch",
-             "path" => inv.args["path"],
-             "expected_revision" => inv.args["expected_revision"],
-             "actual_revision" => sanitize_text(to_string(revision)),
-             "host_generation" => inv.generation
-           },
-           is_error: true,
-           diagnostic: "revision_mismatch"
-         }}
-
-      true ->
-        clean_summary = sanitize_text(summary)
-
-        if byte_size(clean_summary) > max_summary_bytes do
-          {:error,
-           error_payload(
-             "response_too_large",
-             "Host summary exceeds max_summary_bytes (#{max_summary_bytes})."
-           )}
-        else
-          details = %{
-            "path" => inv.args["path"],
-            "revision" => inv.args["expected_revision"],
-            "host_generation" => inv.generation,
-            "bytes" => byte_size(clean_summary)
-          }
-
-          details =
-            if is_integer(line_count) and line_count >= 0,
-              do: Map.put(details, "line_count", line_count),
-              else: details
-
-          details =
-            if is_boolean(dirty),
-              do: Map.put(details, "dirty", dirty),
-              else: details
-
-          {:ok,
-           %{
-             content: [%{"type" => "text", "text" => clean_summary}],
-             details: details,
-             is_error: false,
-             diagnostic: nil
-           }}
-        end
-    end
-  end
-
-  defp check_response_generation(response, expected_gen) do
-    case H.Schema.get_field(response, :host_generation) do
-      nil -> :ok
-      ^expected_gen -> :ok
-      _ -> {:error, "stale_host_generation", "Host response generation did not match."}
-    end
-  end
-
-  defp check_response_invocation(response, expected_id) do
-    case H.Schema.get_field(response, :invocation_id) do
-      nil -> :ok
-      ^expected_id -> :ok
-      _ -> {:error, "malformed_host_response", "Host response invocation_id did not match."}
-    end
-  end
-
-  defp sanitize_text(text) when is_binary(text) do
-    text
-    |> String.replace_invalid()
-    |> H.Credentials.sanitize()
-    |> strip_active_html()
-    |> strip_controls()
-  end
-
-  defp sanitize_text(_), do: ""
-
-  defp strip_active_html(text) do
-    text
-    |> String.replace(~r/<script\b[^>]*>.*?<\/script>/is, "")
-    |> String.replace(~r/<iframe\b[^>]*>.*?<\/iframe>/is, "")
-    |> String.replace(~r/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, "")
-  end
-
-  defp strip_controls(text) do
-    # Preserve \n (10) and \t (9); strip ANSI CSI/OSC sequences and other C0/C1/DEL control chars
-    text
-    |> String.replace(~r/\x1B\[[0-9;?]*[ -\/]*[@-~]/, "")
-    |> String.replace(~r/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/, "")
-    |> String.replace(~r/[\x00-\x08\x0B-\x1F\x7F]/, "")
-  end
-
-  defp sanitize_diagnostic(diag) when is_binary(diag) do
-    case Regex.run(~r/\A[a-z][a-z0-9_]{0,47}\z/, diag) do
-      [valid] -> valid
-      _ -> "host_error"
-    end
-  end
-
-  defp sanitize_diagnostic(_), do: "host_error"
-
   defp verify_grant_token(grants, candidate, now) when is_binary(candidate) do
-    candidate_digest = sha256(candidate)
+    candidate_digest = :crypto.hash(:sha256, candidate)
 
     # Constant-time scan over active grants to avoid timing leaks on token lookup
     grants
@@ -840,10 +673,6 @@ defmodule Extensions.EditorHost.Broker do
   end
 
   defp ensure_valid_capabilities(_), do: {:error, :unsupported_capabilities}
-
-  defp metadata_cwd(metadata), do: H.Schema.get_field(metadata, :cwd)
-
-  defp metadata_capabilities(metadata), do: H.Schema.get_field(metadata, :capabilities)
 
   defp normalize_host_ref(pid) when is_pid(pid) do
     if Process.alive?(pid) do
@@ -922,24 +751,11 @@ defmodule Extensions.EditorHost.Broker do
 
   defp canonicalize_existing_dir(_), do: {:error, :invalid_cwd}
 
-  defp sha256(bin), do: :crypto.hash(:sha256, bin)
-
-  defp monotonic_ms, do: System.monotonic_time(:millisecond)
-
   defp call_broker(nil, _msg, _timeout), do: {:error, :broker_unavailable}
 
   defp call_broker(server, msg, timeout) do
     GenServer.call(server, msg, timeout)
   catch
     :exit, _ -> {:error, :broker_unavailable}
-  end
-
-  defp error_payload(diagnostic, message) do
-    %{
-      content: [%{"type" => "text", "text" => message}],
-      details: %{"reason" => diagnostic},
-      is_error: true,
-      diagnostic: diagnostic
-    }
   end
 end

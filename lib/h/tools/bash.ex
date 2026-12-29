@@ -26,6 +26,19 @@ defmodule H.Tools.Bash do
   @spec default_timeout_ms() :: pos_integer()
   def default_timeout_ms, do: @default_timeout_ms
 
+  @doc """
+  Strips ANSI/VT escape sequences, noisy control characters, carriage-return
+  progress overwrites, trailing horizontal whitespace, and excessive blank lines.
+  """
+  @spec sanitize_output(binary()) :: binary()
+  def sanitize_output(output) when is_binary(output) do
+    output
+    |> strip_escape_and_control()
+    |> resolve_carriage_returns()
+    |> then(&Regex.replace(@trailing_ws_regex, &1, ""))
+    |> then(&Regex.replace(@excess_blank_lines_regex, &1, "\n\n"))
+  end
+
   @impl true
   def name, do: "bash"
 
@@ -73,7 +86,7 @@ defmodule H.Tools.Bash do
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
     command = Schema.get_field(args, :command)
-    sanitize? = sanitize_arg(args)
+    sanitize? = Schema.get_field(args, :sanitize, true) != false
 
     timeout_ms =
       Schema.get_field(args, :timeout_ms) || Map.get(context, :timeout_ms) ||
@@ -155,19 +168,6 @@ defmodule H.Tools.Bash do
     end
   end
 
-  @doc """
-  Strips ANSI/VT escape sequences, noisy control characters, carriage-return
-  progress overwrites, trailing horizontal whitespace, and excessive blank lines.
-  """
-  @spec sanitize_output(binary()) :: binary()
-  def sanitize_output(output) when is_binary(output) do
-    output
-    |> strip_escape_and_control()
-    |> resolve_carriage_returns()
-    |> then(&Regex.replace(@trailing_ws_regex, &1, ""))
-    |> then(&Regex.replace(@excess_blank_lines_regex, &1, "\n\n"))
-  end
-
   defp strip_escape_and_control(text) do
     text
     |> String.replace_invalid("?")
@@ -189,10 +189,6 @@ defmodule H.Tools.Bash do
         line
       end
     end)
-  end
-
-  defp sanitize_arg(args) do
-    Schema.get_field(args, :sanitize, true) != false
   end
 
   defp maybe_put_opt(opts, _key, nil), do: opts

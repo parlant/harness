@@ -2704,7 +2704,7 @@
     white-space: nowrap;
   }
 
-  .inbox-row.is-processing .inbox-row-name {
+  .inbox-row:is(.is-processing, .is-cleared, .is-archived) .inbox-row-name {
     font-weight: 500;
   }
 
@@ -2904,7 +2904,6 @@
     gap: 8px;
     padding: 6px 0;
     text-decoration: none;
-    color: inherit;
   }
 
   .inbox-row.is-branch .inbox-row-tail {

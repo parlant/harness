@@ -70,16 +70,16 @@ defmodule H.Schema do
   """
   @spec validate_map(term(), [field_spec()]) :: {:ok, map()} | {:error, String.t()}
   def validate_map(input, field_specs) when is_map(input) and is_list(field_specs) do
-    Enum.reduce_while(field_specs, {:ok, %{}}, fn spec, {:ok, acc} ->
-      {key, type, opts} = normalize_spec(spec)
-      key_str = Atom.to_string(key)
+    Enum.reduce_while(field_specs, {:ok, %{}}, fn raw_spec, {:ok, acc} ->
+      {key, type, opts} = normalize_spec(raw_spec)
+      spec = %{key: key, key_str: Atom.to_string(key), type: type, opts: opts}
 
-      case fetch_spec_input(input, key, key_str, opts) do
+      case fetch_spec_input(input, spec) do
         :error ->
-          handle_missing(acc, key, key_str, opts)
+          handle_missing(acc, spec)
 
         {:ok, raw_val} ->
-          handle_present(acc, key, key_str, type, raw_val, opts)
+          handle_present(acc, spec, raw_val)
       end
     end)
   end
@@ -375,7 +375,7 @@ defmodule H.Schema do
   defp apply_extract_cast(_val, :list_or_nil), do: nil
   defp apply_extract_cast(val, fun) when is_function(fun, 1), do: fun.(val)
 
-  defp fetch_spec_input(input, key, key_str, opts) do
+  defp fetch_spec_input(input, %{key: key, key_str: key_str, opts: opts}) do
     case Keyword.fetch(opts, :from) do
       {:ok, keys} ->
         fetch_first_key(input, List.wrap(keys))
@@ -409,24 +409,25 @@ defmodule H.Schema do
     end
   end
 
-  defp handle_present(acc, key, key_str, type, raw_val, opts) do
+  defp handle_present(acc, %{opts: opts} = spec, raw_val) do
     cond do
       Keyword.get(opts, :blank_as_missing, false) and raw_val in [nil, ""] ->
-        handle_missing(acc, key, key_str, opts)
+        handle_missing(acc, spec)
 
       Keyword.get(opts, :blank_as_nil, false) and is_binary(raw_val) and
           String.trim(raw_val) == "" ->
-        handle_present(acc, key, key_str, type, nil, Keyword.put(opts, :blank_as_nil, false))
+        next_spec = %{spec | opts: Keyword.put(opts, :blank_as_nil, false)}
+        handle_present(acc, next_spec, nil)
 
       is_nil(raw_val) and Keyword.get(opts, :nullable, false) ->
-        apply_post_cast(acc, key, key_str, nil, opts)
+        apply_post_cast(acc, spec, nil)
 
       true ->
-        validate_and_put(acc, key, key_str, type, raw_val, opts)
+        validate_and_put(acc, spec, raw_val)
     end
   end
 
-  defp handle_missing(acc, key, key_str, opts) do
+  defp handle_missing(acc, %{key: key, key_str: key_str, opts: opts}) do
     cond do
       Keyword.has_key?(opts, :default) ->
         {:cont, {:ok, Map.put(acc, key, Keyword.fetch!(opts, :default))}}
@@ -439,14 +440,14 @@ defmodule H.Schema do
     end
   end
 
-  defp validate_and_put(acc, key, key_str, type, value, opts) do
+  defp validate_and_put(acc, %{key_str: key_str, type: type} = spec, value) do
     case validate_value(type, value) do
-      {:ok, validated} -> apply_post_cast(acc, key, key_str, validated, opts)
+      {:ok, validated} -> apply_post_cast(acc, spec, validated)
       {:error, reason} -> {:halt, {:error, "#{key_str}: #{reason}"}}
     end
   end
 
-  defp apply_post_cast(acc, key, key_str, value, opts) do
+  defp apply_post_cast(acc, %{key: key, key_str: key_str, opts: opts}, value) do
     case Keyword.get(opts, :cast) do
       nil ->
         {:cont, {:ok, Map.put(acc, key, value)}}

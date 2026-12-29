@@ -404,20 +404,19 @@ defmodule HWeb.SessionTree do
       visible_roots
       |> Enum.with_index()
       |> Enum.map(fn {root_id, idx} ->
-        is_last? = idx == root_count - 1
-
-        {
-          root_id,
-          if(multiple_roots?, do: 1, else: 0),
-          multiple_roots?,
-          multiple_roots?,
-          is_last?,
-          [],
-          multiple_roots?
+        %{
+          id: root_id,
+          indent: if(multiple_roots?, do: 1, else: 0),
+          just_branched?: multiple_roots?,
+          show_connector?: multiple_roots?,
+          is_last?: idx == root_count - 1,
+          gutters: [],
+          virtual_root_child?: multiple_roots?
         }
       end)
 
-    layout_dfs(initial_stack, visible_children, multiple_roots?, [])
+    initial_stack
+    |> layout_dfs(visible_children, multiple_roots?, [])
     |> Enum.reverse()
   end
 
@@ -425,7 +424,15 @@ defmodule HWeb.SessionTree do
 
   defp layout_dfs(
          [
-           {id, indent, just_branched?, show_connector?, is_last?, gutters, virtual_root_child?}
+           %{
+             id: id,
+             indent: indent,
+             just_branched?: just_branched?,
+             show_connector?: show_connector?,
+             is_last?: is_last?,
+             gutters: gutters,
+             virtual_root_child?: virtual_root_child?
+           }
            | rest
          ],
          visible_children,
@@ -469,14 +476,14 @@ defmodule HWeb.SessionTree do
       children
       |> Enum.with_index()
       |> Enum.map(fn {child_id, idx} ->
-        {
-          child_id,
-          child_indent,
-          multiple_children?,
-          multiple_children?,
-          idx == child_count - 1,
-          child_gutters,
-          false
+        %{
+          id: child_id,
+          indent: child_indent,
+          just_branched?: multiple_children?,
+          show_connector?: multiple_children?,
+          is_last?: idx == child_count - 1,
+          gutters: child_gutters,
+          virtual_root_child?: false
         }
       end)
 

@@ -99,10 +99,6 @@ defmodule H.Session do
     end
   end
 
-  defp ensure_entry_visible(visible, at) do
-    if Enum.any?(visible, &(&1.id == at)), do: :ok, else: {:error, :entry_not_visible}
-  end
-
   @doc "Returns visible entries oldest first, respecting every ancestor's fork cutoff."
   @spec entries(t(), pos_integer()) :: {:ok, [Entry.t()]} | {:error, error()}
   def entries(%__MODULE__{} = session, conversation_id) do
@@ -110,6 +106,10 @@ defmodule H.Session do
       :error -> {:error, :conversation_not_found}
       {:ok, conversation} -> {:ok, collect_entries(session, conversation, nil, [])}
     end
+  end
+
+  defp ensure_entry_visible(visible, at) do
+    if Enum.any?(visible, &(&1.id == at)), do: :ok, else: {:error, :entry_not_visible}
   end
 
   defp collect_entries(session, conversation, cutoff, tail) do

@@ -14,6 +14,28 @@ defmodule Extensions.MultiCodex do
   @auth_cooldown_ms 120_000
   @probe_timeout_ms 22_000
 
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) do
+    gen_opts =
+      case Keyword.get(opts, :name, __MODULE__) do
+        nil -> []
+        name -> [name: name]
+      end
+
+    GenServer.start_link(__MODULE__, opts, gen_opts)
+  end
+
+  @doc false
+  def run_probe(parent, ref, accounts, source, fetch) do
+    Process.flag(:sensitive, true)
+
+    result =
+      with {:ok, credential} <- H.Accounts.resolve_codex(accounts, source),
+           do: fetch.(credential)
+
+    send(parent, {:observed, ref, result})
+  end
+
   @impl H.Extension
   def configure(%{"sources" => sources} = settings, context) do
     poll = Map.get(settings, "poll_ms", @default_poll_ms)
@@ -74,16 +96,6 @@ defmodule Extensions.MultiCodex do
   end
 
   def project(_), do: :omit
-
-  def start_link(opts) do
-    gen_opts =
-      case Keyword.get(opts, :name, __MODULE__) do
-        nil -> []
-        name -> [name: name]
-      end
-
-    GenServer.start_link(__MODULE__, opts, gen_opts)
-  end
 
   @impl GenServer
   def init(opts) do
@@ -377,17 +389,6 @@ defmodule Extensions.MultiCodex do
       | job: %{monitor: monitor, pid: pid, timer: timer, source: source, ref: ref},
         next: rest
     }
-  end
-
-  @doc false
-  def run_probe(parent, ref, accounts, source, fetch) do
-    Process.flag(:sensitive, true)
-
-    result =
-      with {:ok, credential} <- H.Accounts.resolve_codex(accounts, source),
-           do: fetch.(credential)
-
-    send(parent, {:observed, ref, result})
   end
 
   defp rank({:quota, used}, _credits), do: {0, used}

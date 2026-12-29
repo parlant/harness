@@ -21,46 +21,6 @@ defmodule HWeb.DevServer do
     end
   end
 
-  defp build(opts) do
-    dir = Keyword.get(opts, :data_dir, System.get_env("H_DATA_DIR") || "~/.local/share/h")
-    port = Keyword.get(opts, :port, 4001)
-
-    with :ok <- require_attach(opts),
-         :ok <- validate_directory(dir),
-         :ok <- validate_port(port),
-         {:ok, ip} <- parse_ip(Keyword.get(opts, :bind, "127.0.0.1")) do
-      {:ok,
-       %__MODULE__{
-         data_dir: Path.expand(dir),
-         ip: ip,
-         host: ip |> :inet.ntoa() |> to_string(),
-         port: port,
-         no_extensions:
-           not Keyword.get(opts, :extensions, System.get_env("H_NO_EXTENSIONS") != "1")
-       }}
-    end
-  end
-
-  defp require_attach(opts) do
-    if opts[:attach] == true,
-      do: :ok,
-      else: {:error, "--attach is required; this command never starts a daemon."}
-  end
-
-  defp validate_directory(dir) do
-    if String.trim(dir) != "", do: :ok, else: {:error, "--data-dir must not be empty."}
-  end
-
-  defp validate_port(port) when port in 1..65_535, do: :ok
-  defp validate_port(_), do: {:error, "--port must be between 1 and 65535."}
-
-  defp parse_ip(value) do
-    case :inet.parse_address(String.to_charlist(value)) do
-      {:ok, ip} when ip not in [{0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}] -> {:ok, ip}
-      _ -> {:error, "--bind must be a concrete IP address, not a wildcard or hostname."}
-    end
-  end
-
   def url(%__MODULE__{host: host, port: port}) do
     host = if String.contains?(host, ":"), do: "[#{host}]", else: host
     "http://#{host}:#{port}"
@@ -160,6 +120,46 @@ defmodule HWeb.DevServer do
     else
       {:error, _} ->
         {:error, "Cannot read an owner token from the selected data directory's auth.token."}
+    end
+  end
+
+  defp build(opts) do
+    dir = Keyword.get(opts, :data_dir, System.get_env("H_DATA_DIR") || "~/.local/share/h")
+    port = Keyword.get(opts, :port, 4001)
+
+    with :ok <- require_attach(opts),
+         :ok <- validate_directory(dir),
+         :ok <- validate_port(port),
+         {:ok, ip} <- parse_ip(Keyword.get(opts, :bind, "127.0.0.1")) do
+      {:ok,
+       %__MODULE__{
+         data_dir: Path.expand(dir),
+         ip: ip,
+         host: ip |> :inet.ntoa() |> to_string(),
+         port: port,
+         no_extensions:
+           not Keyword.get(opts, :extensions, System.get_env("H_NO_EXTENSIONS") != "1")
+       }}
+    end
+  end
+
+  defp require_attach(opts) do
+    if opts[:attach] == true,
+      do: :ok,
+      else: {:error, "--attach is required; this command never starts a daemon."}
+  end
+
+  defp validate_directory(dir) do
+    if String.trim(dir) != "", do: :ok, else: {:error, "--data-dir must not be empty."}
+  end
+
+  defp validate_port(port) when port in 1..65_535, do: :ok
+  defp validate_port(_), do: {:error, "--port must be between 1 and 65535."}
+
+  defp parse_ip(value) do
+    case :inet.parse_address(String.to_charlist(value)) do
+      {:ok, ip} when ip not in [{0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}] -> {:ok, ip}
+      _ -> {:error, "--bind must be a concrete IP address, not a wildcard or hostname."}
     end
   end
 end

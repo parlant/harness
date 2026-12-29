@@ -7,6 +7,8 @@ defmodule H.Archive do
   @page_bytes 12 * 1024 * 1024
   @max_entries 500_000
 
+  @doc "Validates an archive header and initializes incremental staging state over `fd`."
+  @spec stage(map(), :file.io_device()) :: {:ok, map()} | {:error, term()}
   def stage(header, fd) do
     with {:ok, attrs} <-
            Schema.validate_map(normalize_timestamp(header), [
@@ -46,6 +48,8 @@ defmodule H.Archive do
     end
   end
 
+  @doc "Validates and appends an imported entry row to the staged archive file."
+  @spec append(map(), map()) :: {:ok, map()} | {:error, term()}
   def append(state, row) do
     with true <- state.next_id <= @max_entries * 2,
          {:ok, entry} <-
@@ -101,6 +105,8 @@ defmodule H.Archive do
     end
   end
 
+  @doc "Writes the binary entry/conversation index trailer and syncs the staged archive file."
+  @spec finish(map(), non_neg_integer()) :: {:ok, map()} | {:error, term()}
   def finish(state, count) do
     if count == map_size(state.entries) do
       index = :erlang.term_to_binary({state.entries, state.conversations})
@@ -114,8 +120,12 @@ defmodule H.Archive do
     end
   end
 
+  @doc "Returns the on-disk archive file path for `{sid, generation}` inside `dir`."
+  @spec path(Path.t(), String.t(), non_neg_integer()) :: Path.t()
   def path(dir, sid, generation), do: Path.join(dir, "#{sid}.#{generation}.archive")
 
+  @doc "Projects session detail and branch metadata from an archive snapshot."
+  @spec detail(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def detail(entry, opts) do
     read(entry, opts, fn _fd, _entries, conversations, current ->
       branches =
@@ -147,6 +157,8 @@ defmodule H.Archive do
     end)
   end
 
+  @doc "Builds a bounded branch tree view from an archive snapshot."
+  @spec tree(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def tree(entry, opts) do
     read(entry, opts, fn fd, entries, conversations, current ->
       all_ids_asc = entries |> Map.keys() |> Enum.sort()
@@ -184,6 +196,9 @@ defmodule H.Archive do
     end)
   end
 
+  @doc "Exports a branch lineage (optionally cut off at `at_entry_id`) from an archive snapshot."
+  @spec export_branch(map(), pos_integer(), pos_integer() | nil, keyword()) ::
+          {:ok, map()} | {:error, term()}
   def export_branch(entry, cid, at_entry_id, opts) do
     read(entry, opts, fn fd, entries, conversations, _current ->
       case Map.fetch(conversations, cid) do
@@ -215,16 +230,8 @@ defmodule H.Archive do
     end)
   end
 
-  defp filter_export_cutoff(ids, nil), do: {:ok, ids}
-
-  defp filter_export_cutoff(ids, at_entry_id) when is_integer(at_entry_id) do
-    if at_entry_id in ids do
-      {:ok, Enum.take_while(ids, &(&1 <= at_entry_id))}
-    else
-      {:error, {:bad_request, "entry_not_visible"}}
-    end
-  end
-
+  @doc "Scans a paginated slice of entries along a conversation's lineage in an archive snapshot."
+  @spec scan(map(), pos_integer(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def scan(entry, cid, query, opts) do
     read(entry, opts, fn fd, entries, conversations, current ->
       case Map.fetch(conversations, cid) do
@@ -259,6 +266,9 @@ defmodule H.Archive do
     end)
   end
 
+  @doc "Builds an initial SSE/PubSub snapshot frame for a conversation in an archive snapshot."
+  @spec snapshot(map(), pos_integer(), keyword()) ::
+          {:ok, {:snapshot, non_neg_integer(), binary()}} | {:error, term()}
   def snapshot(entry, cid, opts) do
     with {:ok, result} <- scan(entry, cid, %{order: :desc, cursor: nil, limit: 50}, opts) do
       payload = %{
@@ -272,6 +282,16 @@ defmodule H.Archive do
       }
 
       {:ok, {:snapshot, result.seq, JSON.encode!(payload)}}
+    end
+  end
+
+  defp filter_export_cutoff(ids, nil), do: {:ok, ids}
+
+  defp filter_export_cutoff(ids, at_entry_id) when is_integer(at_entry_id) do
+    if at_entry_id in ids do
+      {:ok, Enum.take_while(ids, &(&1 <= at_entry_id))}
+    else
+      {:error, {:bad_request, "entry_not_visible"}}
     end
   end
 

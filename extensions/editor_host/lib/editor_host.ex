@@ -36,6 +36,26 @@ defmodule Extensions.EditorHost do
     "http_port"
   ]
 
+  @doc """
+  Trusted owner operation to mint a short-lived, single-claim tool-host grant
+  for `workspace_cwd`. Never returns or exposes the daemon owner token.
+  """
+  @spec issue_grant(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def issue_grant(workspace_cwd, opts \\ []) when is_binary(workspace_cwd) and is_list(opts) do
+    Broker.issue_grant(workspace_cwd, opts)
+  end
+
+  @doc """
+  Claims a previously issued host grant for a live editor host process or
+  connection transport, binding it to a monotonic `host_generation`.
+  """
+  @spec claim_grant(String.t(), pid() | term(), map(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def claim_grant(grant_token, host_ref, metadata, opts \\ [])
+      when is_binary(grant_token) and is_map(metadata) and is_list(opts) do
+    Broker.claim_grant(grant_token, host_ref, metadata, opts)
+  end
+
   @impl H.Extension
   def configure(settings, context) when is_map(settings) and is_map(context) do
     with [] <- Map.keys(settings) -- @allowed_setting_keys,
@@ -80,26 +100,6 @@ defmodule Extensions.EditorHost do
   end
 
   def configure(_, _), do: {:error, :invalid_editor_host_settings}
-
-  @doc """
-  Trusted owner operation to mint a short-lived, single-claim tool-host grant
-  for `workspace_cwd`. Never returns or exposes the daemon owner token.
-  """
-  @spec issue_grant(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def issue_grant(workspace_cwd, opts \\ []) when is_binary(workspace_cwd) and is_list(opts) do
-    Broker.issue_grant(workspace_cwd, opts)
-  end
-
-  @doc """
-  Claims a previously issued host grant for a live editor host process or
-  connection transport, binding it to a monotonic `host_generation`.
-  """
-  @spec claim_grant(String.t(), pid() | term(), map(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def claim_grant(grant_token, host_ref, metadata, opts \\ [])
-      when is_binary(grant_token) and is_map(metadata) and is_list(opts) do
-    Broker.claim_grant(grant_token, host_ref, metadata, opts)
-  end
 
   @doc """
   Returns the read-only `editor_host` status projection for `scope`.

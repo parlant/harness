@@ -163,9 +163,15 @@ defmodule H.ExtensionsTest do
       ebin = Path.join(ctx.package, "ebin")
       File.mkdir!(ebin)
 
+      runtime_files =
+        [
+          Path.join(source, "lib/multicodex.ex")
+          | Path.wildcard(Path.join(source, "lib/multicodex/**/*.ex"))
+        ]
+
       assert {_, 0} =
                launch("""
-               {:ok, _, []} = Kernel.ParallelCompiler.compile_to_path(#{inspect(Path.wildcard(Path.join(source, "lib/*.ex")))}, #{inspect(ebin)})
+               {:ok, _, %{compile_warnings: [], runtime_warnings: []}} = Kernel.ParallelCompiler.compile_to_path(#{inspect(runtime_files)}, #{inspect(ebin)}, return_diagnostics: true)
                """)
 
       pool = %{"path" => "../pkg", "settings" => %{"sources" => ["personal", "work"]}}

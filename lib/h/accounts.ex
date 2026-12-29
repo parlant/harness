@@ -6,16 +6,16 @@ defmodule H.Accounts do
 
   use GenServer
 
-  alias H.Accounts.{Codex, Config, Vault}
+  alias H.Accounts.{ApiKeys, Codex, Config, LoginFlow, PolicyProjection, Vault}
+  alias H.Credentials.Redacted
   alias H.Provider.Compatible
 
   @login_ttl 900_000
-  @retention 60_000
-  @max_receipts 32
-  @refresh_margin 30_000
   @refresh_timeout 14_000
   @max_waiters 64
 
+  @doc "Loads persisted account sources and returns the `H.Accounts` supervision spec."
+  @spec boot(keyword()) :: {:ok, keyword(), [Supervisor.child_spec()]} | {:error, term()}
   def boot(opts) do
     dir = Keyword.fetch!(opts, :data_dir)
 
@@ -34,28 +34,21 @@ defmodule H.Accounts do
     end
   end
 
+  @doc "Starts the `H.Accounts` GenServer."
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
   end
 
+  @doc "Returns sanitized managed provider account state enriched with optional policy status."
+  @spec discover(GenServer.server() | nil, map() | nil) :: {:ok, map()} | {:error, term()}
   def discover(server, policy \\ nil)
   def discover(nil, _policy), do: {:ok, %{providers: []}}
 
   def discover(server, policy) do
     case call(server, :discover) do
-      {:ok, %{providers: providers} = payload} when is_map(policy) ->
-        status = fetch_policy_status(policy)
-
-        updated =
-          Enum.map(providers, fn
-            %{id: "openai_codex"} = provider when is_map(status) ->
-              apply_provider_status(provider, status)
-
-            provider ->
-              provider
-          end)
-
-        {:ok, %{payload | providers: updated}}
+      {:ok, payload} when is_map(policy) ->
+        {:ok, PolicyProjection.enrich_discover(payload, policy)}
 
       other ->
         other
@@ -63,6 +56,7 @@ defmodule H.Accounts do
   end
 
   @doc "Returns whether managed credentials are configured without refreshing anything."
+  @spec configured?(GenServer.server() | nil) :: boolean()
   def configured?(nil), do: false
   def configured?(server) when is_pid(server), do: call(server, :configured) != false
 
@@ -78,6 +72,7 @@ defmodule H.Accounts do
   end
 
   @doc false
+  @spec key_providers(GenServer.server()) :: [String.t()] | {:error, term()}
   def key_providers(server) when is_atom(server) do
     :ets.lookup_element(server, :key_providers, 2, [])
   rescue
@@ -86,9 +81,12 @@ defmodule H.Accounts do
 
   def key_providers(server), do: call(server, :key_providers)
 
+  @doc "Lists configured API-key provider profile aliases without exposing secret keys."
+  @spec api_keys(GenServer.server() | nil) :: {:ok, %{providers: [map()]}} | {:error, term()}
   def api_keys(server), do: call(server, :api_keys)
 
   @doc "Returns the validated, credential-free startup catalog and whether changes are pending."
+  @spec provider_catalog(GenServer.server() | nil) :: {:ok, map()} | {:error, term()}
   def provider_catalog(server) do
     with {:ok, dir, running_providers} <- call(server, :provider_catalog_meta),
          {:ok, document, saved} <- Compatible.read(dir) do
@@ -102,6 +100,7 @@ defmodule H.Accounts do
   end
 
   @doc false
+  @spec idle?(GenServer.server() | nil, timeout()) :: boolean()
   def idle?(nil, _timeout), do: true
 
   def idle?(server, timeout) do
@@ -112,6 +111,7 @@ defmodule H.Accounts do
   end
 
   @doc false
+  @spec drained?(GenServer.server() | nil, timeout()) :: boolean()
   def drained?(nil, _timeout), do: true
 
   def drained?(server, timeout) do
@@ -122,6 +122,7 @@ defmodule H.Accounts do
   end
 
   @doc false
+  @spec active_refresh_count(GenServer.server() | nil, timeout()) :: non_neg_integer()
   def active_refresh_count(nil, _timeout), do: 0
 
   def active_refresh_count(server, timeout) do
@@ -134,25 +135,28 @@ defmodule H.Accounts do
   end
 
   @doc "Stages one named provider for the next daemon boot without rebinding existing URLs."
+  @spec stage_provider(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def stage_provider(server, params) do
     with {:ok, edit} <- Compatible.parse_edit(params),
          do: call(server, {:stage_provider, edit})
   end
 
   @doc "Removes one named provider from the staged catalog for the next daemon boot."
+  @spec remove_provider(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def remove_provider(server, params) do
     with {:ok, removal} <- Compatible.parse_remove(params),
          do: call(server, {:remove_provider, removal})
   end
 
+  @doc "Stores or updates a static API key alias for a provider."
+  @spec put_api_key(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def put_api_key(
         server,
         %{"provider" => provider, "source" => source, "api_key" => key} = params
       )
       when map_size(params) == 3 do
-    if Config.valid_source?(provider) and Config.valid_source?(source) and
-         Vault.api_key?(key) do
-      call(server, {:put_api_key, provider, source, %H.Credentials.Redacted{value: key}})
+    if Config.valid_source?(provider) and Config.valid_source?(source) and Vault.api_key?(key) do
+      call(server, {:put_api_key, provider, source, %Redacted{value: key}})
     else
       {:error, :invalid_api_key_profile}
     end
@@ -160,6 +164,8 @@ defmodule H.Accounts do
 
   def put_api_key(_server, _params), do: {:error, :invalid_api_key_profile}
 
+  @doc "Selects the active stored API key alias for `provider`."
+  @spec use_api_key(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def use_api_key(server, %{"provider" => provider, "source" => source} = params)
       when map_size(params) == 2 do
     if Config.valid_source?(provider) and Config.valid_source?(source),
@@ -170,6 +176,7 @@ defmodule H.Accounts do
   def use_api_key(_server, _params), do: {:error, :invalid_api_key_profile}
 
   @doc "Removes a stored API key alias for `provider` (reassigning active or dropping provider)."
+  @spec remove_api_key(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def remove_api_key(server, %{"provider" => provider, "source" => source} = params)
       when map_size(params) == 2 do
     if Config.valid_source?(provider) and Config.valid_source?(source),
@@ -180,6 +187,8 @@ defmodule H.Accounts do
   def remove_api_key(_server, _params), do: {:error, :invalid_api_key_profile}
 
   @doc false
+  @spec resolve_api_key(GenServer.server() | nil, atom() | String.t()) ::
+          {:ok, %{api_key: String.t()}} | :not_configured | {:error, term()}
   def resolve_api_key(server, provider) when is_atom(provider),
     do: resolve_api_key(server, Atom.to_string(provider))
 
@@ -187,8 +196,12 @@ defmodule H.Accounts do
     do: call(server, {:api_key, provider})
 
   @doc false
+  @spec codex_status(GenServer.server() | nil, [String.t()] | nil) ::
+          :signed_in | :sign_in_required | :alias_mismatch | {:error, term()}
   def codex_status(server, sources), do: call(server, {:codex_status, sources})
 
+  @doc "Registers a new Codex account source alias in `accounts.json`."
+  @spec add(GenServer.server() | nil, map()) :: {:ok, %{source: String.t()}} | {:error, term()}
   def add(server, %{"source" => source} = params) when map_size(params) == 1 do
     if Config.valid_source?(source),
       do: call(server, {:add, source}),
@@ -197,6 +210,8 @@ defmodule H.Accounts do
 
   def add(_server, _params), do: {:error, :invalid_login_request}
 
+  @doc "Starts or idempotently resumes a Codex device-code login flow."
+  @spec start(GenServer.server() | nil, map()) :: {:ok, map()} | {:error, term()}
   def start(server, %{"provider" => provider, "request_id" => id} = params)
       when provider in ["openai_codex", "openai-codex"] and is_binary(id) and
              byte_size(id) in 1..80 do
@@ -213,6 +228,9 @@ defmodule H.Accounts do
 
   def start(_server, _params), do: {:error, :invalid_login_request}
 
+  @doc "Queries status of or cancels an active/recent login operation."
+  @spec operation(GenServer.server() | nil, :status | :cancel, map()) ::
+          {:ok, map()} | {:error, term()}
   def operation(server, action, %{"operation" => ref} = params)
       when action in [:status, :cancel] and map_size(params) == 1 and is_binary(ref) and
              byte_size(ref) == 43 do
@@ -222,6 +240,8 @@ defmodule H.Accounts do
   def operation(_server, _action, _params), do: {:error, :invalid_login_request}
 
   @doc "Persists the stock account selection for future requests."
+  @spec activate(GenServer.server() | nil, map()) ::
+          {:ok, %{active: String.t()}} | {:error, term()}
   def activate(server, %{"source" => source} = params) when map_size(params) == 1 do
     if Config.valid_source?(source),
       do: call(server, {:activate, source}),
@@ -231,6 +251,8 @@ defmodule H.Accounts do
   def activate(_server, _params), do: {:error, :invalid_login_request}
 
   @doc "Removes a Codex account source alias and its credential file from the vault."
+  @spec remove(GenServer.server() | nil, map()) ::
+          {:ok, %{removed: String.t(), active: String.t() | nil}} | {:error, term()}
   def remove(server, %{"source" => source} = params) when map_size(params) == 1 do
     if Config.valid_source?(source),
       do: call(server, {:remove, source}),
@@ -240,12 +262,14 @@ defmodule H.Accounts do
   def remove(_server, _params), do: {:error, :invalid_login_request}
 
   @doc "Updates whether Codex workspace credits are allowed, persisting the preference and applying it to an active policy."
+  @spec set_codex_credits(GenServer.server() | nil, map(), map() | nil) ::
+          {:ok, %{allow_credits: boolean()}} | {:error, term()}
   def set_codex_credits(server, params, policy \\ nil)
 
   def set_codex_credits(server, %{"allow_credits" => allow_credits} = params, policy)
       when map_size(params) == 1 and is_boolean(allow_credits) do
     with {:ok, payload} <- call(server, {:set_codex_credits, allow_credits}) do
-      _ = apply_policy_allow_credits(policy, allow_credits)
+      _ = PolicyProjection.apply_allow_credits(policy, allow_credits)
       {:ok, payload}
     end
   end
@@ -253,6 +277,7 @@ defmodule H.Accounts do
   def set_codex_credits(_server, _params, _policy), do: {:error, :invalid_login_request}
 
   @doc "Returns the persisted Codex `allow_credits` override (`true`, `false`, or `nil` when unset)."
+  @spec codex_allow_credits(GenServer.server() | nil) :: boolean() | nil
   def codex_allow_credits(server) do
     case call(server, :codex_allow_credits) do
       val when is_boolean(val) -> val
@@ -261,21 +286,34 @@ defmodule H.Accounts do
   end
 
   @doc "Resolves one named Codex credential (or the active stock account); never falls through."
+  @spec resolve_codex(GenServer.server() | nil, :active | String.t(), integer()) ::
+          {:ok, %{access_token: String.t(), account_id: String.t()}} | {:error, term()}
   def resolve_codex(
         server,
         source \\ :active,
         deadline \\ System.monotonic_time(:millisecond) + 15_000
       ) do
-    call(server, {:credential, source, deadline}, max(1, deadline - monotonic_ms()))
+    timeout = max(1, deadline - System.monotonic_time(:millisecond))
+    call(server, {:credential, source, deadline}, timeout)
   end
 
-  defp call(server, msg, timeout \\ 3_000)
-  defp call(nil, _msg, _timeout), do: {:error, :login_unavailable}
+  @doc false
+  def run_worker(%Redacted{
+        value: %{owner: owner, key: key, fence: fence, mfa: {mod, fun, args}}
+      })
+      when is_list(args) do
+    Process.flag(:sensitive, true)
 
-  defp call(server, msg, timeout) do
-    GenServer.call(server, msg, timeout)
-  catch
-    :exit, _ -> {:error, :accounts_unavailable}
+    result =
+      try do
+        apply(mod, fun, args)
+      rescue
+        _ -> {:error, :worker_crashed}
+      catch
+        _, _ -> {:error, :worker_crashed}
+      end
+
+    send(owner, {:done, key, fence, result})
   end
 
   @impl true
@@ -283,9 +321,7 @@ defmodule H.Accounts do
     Process.flag(:trap_exit, true)
     Process.flag(:sensitive, true)
     sources = Keyword.fetch!(opts, :sources)
-
     dir = Keyword.fetch!(opts, :data_dir)
-
     compatible_providers = Keyword.get(opts, :compatible_providers, %{})
     providers = Enum.sort(H.Credentials.api_key_providers() ++ Map.keys(compatible_providers))
 
@@ -347,263 +383,113 @@ defmodule H.Accounts do
 
   def handle_call(:key_providers, _from, state), do: {:reply, Map.keys(state.keys), state}
 
-  def handle_call({:codex_status, pool}, _from, state) do
-    sources = if pool, do: Enum.filter(pool, &(&1 in state.sources)), else: [state.active]
-
-    status =
-      cond do
-        sources == [] and state.sources != [] -> :alias_mismatch
-        Enum.any?(sources, &match?(%{"refresh_token" => _}, state.credentials[&1])) -> :signed_in
-        true -> :sign_in_required
-      end
-
-    {:reply, status, state}
-  end
+  def handle_call({:codex_status, pool}, _from, state),
+    do: {:reply, Codex.status(state, pool), state}
 
   def handle_call(:configured, _from, state), do: {:reply, state.sources != [], state}
 
-  def handle_call(:provider_catalog_meta, _from, state) do
-    {:reply, {:ok, state.dir, state.compatible_providers}, state}
-  end
+  def handle_call(:provider_catalog_meta, _from, state),
+    do: {:reply, {:ok, state.dir, state.compatible_providers}, state}
 
   def handle_call({:stage_provider, {id, _, _, _} = edit}, _from, state) do
     credential_state =
       if Map.has_key?(state.keys, id), do: :credential_present, else: :credential_absent
 
-    result = Compatible.stage(state.dir, edit, state.compatible_providers, credential_state)
-
-    {:reply, result, state}
+    {:reply, Compatible.stage(state.dir, edit, state.compatible_providers, credential_state),
+     state}
   end
 
-  def handle_call({:remove_provider, removal}, _from, state) do
-    {:reply, Compatible.remove(state.dir, removal), state}
-  end
+  def handle_call({:remove_provider, removal}, _from, state),
+    do: {:reply, Compatible.remove(state.dir, removal), state}
 
-  def handle_call(:api_keys, _from, state) do
-    providers =
-      for provider <- state.key_providers do
-        %{keys: keys, active: active} = Map.get(state.keys, provider, %{keys: %{}, active: nil})
-        %{provider: provider, active: active, sources: Enum.sort(Map.keys(keys))}
-      end
+  def handle_call(:api_keys, _from, state), do: {:reply, ApiKeys.list(state), state}
 
-    {:reply, {:ok, %{providers: providers}}, state}
-  end
+  def handle_call({:api_key, provider}, _from, state),
+    do: {:reply, ApiKeys.resolve(state, provider), state}
 
-  def handle_call({:api_key, provider}, _from, state) do
-    result =
-      case active_key_profile(state, provider) do
-        {:ok, %{active: source, keys: keys}} -> {:ok, %{api_key: Map.fetch!(keys, source)}}
-        _ -> :not_configured
-      end
-
-    {:reply, result, state}
-  end
-
-  def handle_call(
-        {:put_api_key, provider, source, %H.Credentials.Redacted{value: key}},
-        _from,
-        state
-      ) do
-    profile = Map.get(state.keys, provider, %{active: source, keys: %{}})
-
-    cond do
-      provider not in state.key_providers ->
-        {:reply, {:error, :invalid_api_key_profile}, state}
-
-      map_size(profile.keys) < 8 or Map.has_key?(profile.keys, source) ->
-        persist_keys(state, provider, put_in(profile.keys[source], key))
-
-      true ->
-        {:reply, {:error, :too_many_account_sources}, state}
-    end
-  end
-
-  def handle_call({:use_api_key, provider, source}, _from, state) do
-    case active_key_profile(state, provider) do
-      {:error, :invalid_provider} ->
-        {:reply, {:error, :invalid_api_key_profile}, state}
-
-      {:ok, %{keys: keys} = profile} when is_map_key(keys, source) ->
-        persist_keys(state, provider, %{profile | active: source})
-
-      _ ->
-        {:reply, {:error, :unknown_account_source}, state}
-    end
-  end
-
-  def handle_call({:remove_api_key, provider, source}, _from, state) do
-    case active_key_profile(state, provider) do
-      {:ok, %{keys: keys, active: active} = profile} when is_map_key(keys, source) ->
-        remaining = Map.delete(keys, source)
-
-        {next_all, next_active} =
-          if map_size(remaining) == 0 do
-            {Map.delete(state.keys, provider), nil}
-          else
-            reassigned =
-              if active == source,
-                do: remaining |> Map.keys() |> Enum.sort() |> hd(),
-                else: active
-
-            {Map.put(state.keys, provider, %{profile | keys: remaining, active: reassigned}),
-             reassigned}
-          end
-
-        case Vault.write_api_keys(state.vault, next_all) do
-          :ok ->
-            if state.table, do: :ets.insert(state.table, {:key_providers, Map.keys(next_all)})
-
-            {:reply, {:ok, %{removed: source, provider: provider, active: next_active}},
-             %{state | keys: next_all}}
-
-          {:error, reason} ->
-            {:reply, {:error, reason}, state}
-        end
-
-      _ ->
-        {:reply, {:error, :unknown_account_source}, state}
-    end
-  end
-
-  def handle_call({:add, source}, _from, state) do
-    case add_source(source, state) do
-      {:ok, state} -> {:reply, {:ok, %{source: source}}, state}
+  def handle_call({:put_api_key, provider, source, %Redacted{value: key}}, _from, state) do
+    case ApiKeys.put(state, provider, source, key) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call(:discover, _from, state) do
-    sources =
-      Enum.map(state.sources, fn source ->
-        status =
-          cond do
-            Map.has_key?(state.refreshes, source) -> "refreshing"
-            usable?(state.credentials[source]) -> "available"
-            match?(%{"refresh_token" => _}, state.credentials[source]) -> "refresh_needed"
-            state.credentials[source] -> "reauth_required"
-            true -> "not_signed_in"
-          end
-
-        %{id: source, state: status, active: source == state.active}
-      end)
-
-    codex =
-      %{id: "openai_codex", interaction: "device_code_v1", sources: sources}
-      |> maybe_put_allow_credits(state.allow_credits)
-
-    {:reply, {:ok, %{providers: [codex]}}, state}
+  def handle_call({:use_api_key, provider, source}, _from, state) do
+    case ApiKeys.use_source(state, provider, source) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
   end
 
-  def handle_call(:codex_allow_credits, _from, state) do
-    {:reply, state.allow_credits, state}
+  def handle_call({:remove_api_key, provider, source}, _from, state) do
+    case ApiKeys.remove(state, provider, source) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
   end
+
+  def handle_call({:add, source}, _from, state) do
+    case Codex.add_source(source, state) do
+      {:ok, next_state} -> {:reply, {:ok, %{source: source}}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call(:discover, _from, state),
+    do: {:reply, PolicyProjection.discover(state), state}
+
+  def handle_call(:codex_allow_credits, _from, state),
+    do: {:reply, state.allow_credits, state}
 
   def handle_call({:set_codex_credits, allow_credits}, _from, state) do
-    case Config.write(state.dir, state.sources, state.active, allow_credits: allow_credits) do
-      :ok ->
-        {:reply, {:ok, %{allow_credits: allow_credits}}, %{state | allow_credits: allow_credits}}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+    case Codex.set_allow_credits(allow_credits, state) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call({:activate, source}, _from, state) do
-    cond do
-      source not in state.sources ->
-        {:reply, {:error, :unknown_account_source}, state}
-
-      not match?(%{"refresh_token" => _}, state.credentials[source]) ->
-        {:reply, {:error, :credential_unavailable}, state}
-
-      true ->
-        case Config.write(state.dir, state.sources, source, allow_credits: state.allow_credits) do
-          :ok -> {:reply, {:ok, %{active: source}}, %{state | active: source}}
-          {:error, reason} -> {:reply, {:error, reason}, state}
-        end
+    case Codex.activate_source(source, state) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call({:remove, source}, _from, state) do
-    cond do
-      source not in state.sources ->
-        {:reply, {:error, :unknown_account_source}, state}
-
-      match?(%{source: ^source}, state.login) or Map.has_key?(state.refreshes, source) ->
-        {:reply, {:error, :login_busy}, state}
-
-      true ->
-        remaining_sources = List.delete(state.sources, source)
-
-        next_active =
-          cond do
-            remaining_sources == [] -> nil
-            state.active == source -> hd(remaining_sources)
-            true -> state.active
-          end
-
-        with :ok <- Vault.delete(state.vault, source),
-             :ok <-
-               write_or_delete_config(
-                 state.dir,
-                 remaining_sources,
-                 next_active,
-                 state.allow_credits
-               ) do
-          if state.table, do: :ets.insert(state.table, {:configured, remaining_sources != []})
-
-          next_state = %{
-            state
-            | sources: remaining_sources,
-              active: next_active,
-              credentials: Map.delete(state.credentials, source)
-          }
-
-          {:reply, {:ok, %{removed: source, active: next_active}}, next_state}
-        else
-          {:error, reason} -> {:reply, {:error, reason}, state}
-        end
+    case Codex.remove_source(source, state) do
+      {:ok, payload, next_state} -> {:reply, {:ok, payload}, next_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call({:start, id, source}, _from, state) do
-    now = monotonic_ms()
-    receipts = Map.reject(state.receipts, fn {_, r} -> r.until <= now end)
-    state = %{state | receipts: receipts}
-    busy = state.login
-    previous = receipts[id] && receipts[id].view.source
-    pending = if busy && busy.request_id == id, do: busy.source
-    source = source || previous || pending || state.active || "default"
+    now = System.monotonic_time(:millisecond)
 
-    case {receipts[id], busy} do
-      {%{view: %{source: ^source} = view}, _} -> {:reply, {:ok, view}, state}
-      {%{}, _} -> {:reply, {:error, :login_request_conflict}, state}
-      {nil, %{request_id: ^id, source: ^source} = login} -> {:reply, {:ok, view(login)}, state}
-      {nil, %{request_id: ^id}} -> {:reply, {:error, :login_request_conflict}, state}
-      {nil, %{}} -> {:reply, {:error, :login_busy}, state}
-      {nil, nil} -> begin_login(id, source, now, state)
+    case LoginFlow.prepare_start(state, id, source, now) do
+      {:existing, view, next_state} ->
+        {:reply, {:ok, view}, next_state}
+
+      {:error, reason, next_state} ->
+        {:reply, {:error, reason}, next_state}
+
+      {:begin, resolved_source, next_state} ->
+        begin_login(id, resolved_source, now, next_state)
     end
   end
 
   def handle_call({action, ref}, _from, state) when action in [:status, :cancel] do
-    case state.login do
-      %{ref: ^ref} = login when action == :status ->
-        {:reply, {:ok, view(login)}, state}
+    now = System.monotonic_time(:millisecond)
 
-      %{ref: ^ref} ->
-        {view, state} = finish_login(state, "cancelled")
+    case LoginFlow.lookup_operation(state, action, ref, now) do
+      {:ok, view} ->
         {:reply, {:ok, view}, state}
 
-      _ ->
-        now = monotonic_ms()
+      :cancel_active ->
+        {view, next_state} = finish_login(state, "cancelled")
+        {:reply, {:ok, view}, next_state}
 
-        result =
-          Enum.find_value(state.receipts, {:error, :login_not_found}, fn
-            {_, %{until: until, view: %{operation: ^ref} = view}} when until > now -> {:ok, view}
-            _ -> nil
-          end)
-
-        {:reply, result, state}
+      {:error, _} = err ->
+        {:reply, err, state}
     end
   end
 
@@ -612,7 +498,7 @@ defmodule H.Accounts do
     credential = state.credentials[source]
 
     cond do
-      deadline <= monotonic_ms() ->
+      deadline <= System.monotonic_time(:millisecond) ->
         {:reply, {:error, :accounts_unavailable}, state}
 
       job = state.refreshes[source] ->
@@ -623,8 +509,8 @@ defmodule H.Accounts do
           {:reply, {:error, :accounts_busy}, state}
         end
 
-      usable?(credential) ->
-        {:reply, {:ok, dispatch_credential(credential)}, state}
+      Codex.usable?(credential) ->
+        {:reply, {:ok, Codex.dispatch_credential(credential)}, state}
 
       match?(%{source: ^source}, state.login) or not match?(%{"refresh_token" => _}, credential) ->
         {:reply, {:error, :credential_unavailable}, state}
@@ -632,7 +518,7 @@ defmodule H.Accounts do
       true ->
         # Record that this rotating grant may have been consumed before
         # dispatch. Neither VM loss nor a lost exchange response can replay it.
-        blocked = reauth(credential)
+        blocked = Codex.reauth(credential)
 
         # Even a failed commit can have performed the rename. Fence the grant
         # in memory too until a new login or a reload of the on-disk record.
@@ -641,10 +527,15 @@ defmodule H.Accounts do
         case Vault.write(state.vault, source, blocked) do
           :ok ->
             job =
-              launch(state.task_sup, {:refresh, source}, Codex, :refresh, [
-                state.http,
-                credential["refresh_token"]
-              ])
+              launch(
+                state.task_sup,
+                {:refresh, source},
+                {Codex, :refresh,
+                 [
+                   state.http,
+                   credential["refresh_token"]
+                 ]}
+              )
 
             timer =
               Process.send_after(self(), {:refresh_timeout, source, job.fence}, @refresh_timeout)
@@ -658,85 +549,6 @@ defmodule H.Accounts do
     end
   end
 
-  defp begin_login(id, source, now, state) do
-    cond do
-      Map.has_key?(state.refreshes, source) ->
-        {:reply, {:error, :login_busy}, state}
-
-      map_size(state.receipts) >= @max_receipts ->
-        {:reply, {:error, :login_rate_limited}, state}
-
-      true ->
-        case add_source(source, state) do
-          {:ok, state} ->
-            ref = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-
-            login = %{
-              ref: ref,
-              request_id: id,
-              source: source,
-              deadline: now + state.ttl,
-              expiry: Process.send_after(self(), {:expire, ref}, state.ttl),
-              timer: nil,
-              code: nil,
-              phase: :request,
-              job: launch(state.task_sup, {:login, ref}, Codex, :request_code, [state.http])
-            }
-
-            {:reply, {:ok, view(login)}, %{state | login: login}}
-
-          {:error, reason} ->
-            {:reply, {:error, reason}, state}
-        end
-    end
-  end
-
-  defp write_or_delete_config(dir, [], nil, nil), do: Config.delete(dir)
-
-  defp write_or_delete_config(dir, sources, active, allow_credits),
-    do: Config.write(dir, sources, active, allow_credits: allow_credits)
-
-  defp persist_keys(state, provider, profile) do
-    all = Map.put(state.keys, provider, profile)
-
-    case Vault.write_api_keys(state.vault, all) do
-      :ok ->
-        if state.table, do: :ets.insert(state.table, {:key_providers, Map.keys(all)})
-        {:reply, {:ok, %{provider: provider, active: profile.active}}, %{state | keys: all}}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
-  end
-
-  defp add_source(source, state) do
-    cond do
-      source in state.sources ->
-        {:ok, state}
-
-      length(state.sources) >= 8 ->
-        {:error, :too_many_account_sources}
-
-      true ->
-        sources = state.sources ++ [source]
-        active = state.active || source
-
-        with {:ok, vault, records} <- Vault.open(state.dir, [source]),
-             :ok <- Config.write(state.dir, sources, active, allow_credits: state.allow_credits) do
-          if state.table, do: :ets.insert(state.table, {:configured, true})
-
-          {:ok,
-           %{
-             state
-             | sources: sources,
-               active: active,
-               vault: vault,
-               credentials: Map.merge(state.credentials, records)
-           }}
-        end
-    end
-  end
-
   @impl true
   def handle_info(
         {:done, {:login, ref}, fence, result},
@@ -745,7 +557,7 @@ defmodule H.Accounts do
     Process.demonitor(login.job.monitor, [:flush])
     state = put_in(state.login.job, nil)
 
-    if monotonic_ms() >= login.deadline do
+    if System.monotonic_time(:millisecond) >= login.deadline do
       {:noreply, elem(finish_login(state, "expired"), 1)}
     else
       {:noreply, advance_login(state, result)}
@@ -779,10 +591,10 @@ defmodule H.Accounts do
     do: {:noreply, elem(finish_login(state, "expired"), 1)}
 
   def handle_info({:poll, ref}, %{login: %{ref: ref, job: nil, code: code}} = state) do
-    if monotonic_ms() >= state.login.deadline do
+    if System.monotonic_time(:millisecond) >= state.login.deadline do
       {:noreply, elem(finish_login(state, "expired"), 1)}
     else
-      job = launch(state.task_sup, {:login, ref}, Codex, :poll, [state.http, code])
+      job = launch(state.task_sup, {:login, ref}, {Codex, :poll, [state.http, code]})
       {:noreply, %{state | login: %{state.login | job: job, timer: nil}}}
     end
   end
@@ -799,180 +611,6 @@ defmodule H.Accounts do
   end
 
   def handle_info(_, state), do: {:noreply, state}
-
-  defp advance_login(%{login: %{phase: :request}} = state, {:ok, code}) do
-    schedule_poll(put_in(state.login.code, code))
-  end
-
-  defp advance_login(%{login: %{phase: :poll}} = state, :pending), do: schedule_poll(state)
-
-  defp advance_login(%{login: %{phase: :poll}} = state, :slow_down),
-    do:
-      state
-      |> update_in([:login, :code, :interval_ms], &min(&1 + 5000, 120_000))
-      |> schedule_poll()
-
-  defp advance_login(%{login: %{phase: :poll} = login} = state, {:ok, grant}) do
-    job = launch(state.task_sup, {:login, login.ref}, Codex, :exchange, [state.http, grant])
-    %{state | login: %{login | job: job, phase: :exchange, code: nil}}
-  end
-
-  defp advance_login(%{login: %{phase: :exchange, source: source}} = state, {:ok, record}) do
-    case install(state, source, record) do
-      {:ok, state} -> elem(finish_login(state, "complete"), 1)
-      {:error, reason} -> elem(finish_login(state, "failed", reason), 1)
-    end
-  end
-
-  defp advance_login(state, {:error, :expired}), do: elem(finish_login(state, "expired"), 1)
-  defp advance_login(state, {:error, reason}), do: elem(finish_login(state, "failed", reason), 1)
-
-  defp schedule_poll(%{login: login} = state) do
-    delay = min(login.code.interval_ms, state.poll_cap)
-    timer = Process.send_after(self(), {:poll, login.ref}, delay)
-    %{state | login: %{login | phase: :poll, timer: timer}}
-  end
-
-  defp finish_login(%{login: login} = state, status, reason \\ nil) do
-    Process.cancel_timer(login.expiry)
-    if login.timer, do: Process.cancel_timer(login.timer)
-
-    if login.job do
-      Process.demonitor(login.job.monitor, [:flush])
-      Process.exit(login.job.pid, :kill)
-    end
-
-    view = %{operation: login.ref, source: login.source, state: status}
-    view = if reason, do: Map.put(view, :reason, Atom.to_string(reason)), else: view
-    receipt = %{view: view, until: monotonic_ms() + @retention}
-    {view, %{state | login: nil, receipts: Map.put(state.receipts, login.request_id, receipt)}}
-  end
-
-  defp finish_refresh(state, source, result) do
-    {job, refreshes} = Map.pop(state.refreshes, source)
-    Process.cancel_timer(job.timer)
-    state = %{state | refreshes: refreshes}
-
-    {reply, state} =
-      case result do
-        {:ok, record} ->
-          case install(state, source, record) do
-            {:ok, state} -> {{:ok, dispatch_credential(record)}, state}
-            {:error, :identity_mismatch} -> {{:error, :credential_unavailable}, state}
-            {:error, reason} -> {{:error, reason}, state}
-          end
-
-        {:error, _} ->
-          {{:error, :credential_unavailable}, state}
-      end
-
-    Enum.each(job.waiters, &GenServer.reply(&1, reply))
-    state
-  end
-
-  defp install(state, source, record) do
-    existing = state.credentials[source]
-
-    cond do
-      existing && reauth(existing) != reauth(record) ->
-        {:error, :identity_mismatch}
-
-      Enum.any?(state.credentials, fn {id, other} ->
-        id != source and reauth(other) == reauth(record)
-      end) ->
-        {:error, :identity_already_configured}
-
-      Vault.write(state.vault, source, record) == :ok ->
-        {:ok, put_in(state.credentials[source], record)}
-
-      true ->
-        {:error, :credential_store_unavailable}
-    end
-  end
-
-  defp reauth(record),
-    do: record |> Map.take(["account_id", "subject"]) |> Map.put("state", "reauth")
-
-  defp usable?(%{"expires_at_ms" => expiry}),
-    do: expiry > System.system_time(:millisecond) + @refresh_margin
-
-  defp usable?(_), do: false
-
-  defp dispatch_credential(record),
-    do: %{access_token: record["access_token"], account_id: record["account_id"]}
-
-  defp view(login) do
-    view = %{
-      operation: login.ref,
-      source: login.source,
-      state: if(login.phase == :request, do: "starting", else: "pending"),
-      expires_in_ms: max(login.deadline - monotonic_ms(), 0),
-      poll_after_ms: 1000
-    }
-
-    if login.code do
-      Map.merge(view, %{
-        verification_url: Codex.verification_url(),
-        user_code: login.code.user_code
-      })
-    else
-      view
-    end
-  end
-
-  @doc false
-  def run_worker(owner, key, fence, mod, fun, %H.Credentials.Redacted{value: args}) do
-    run_worker(owner, key, fence, mod, fun, args)
-  end
-
-  def run_worker(owner, key, fence, mod, fun, args) when is_list(args) do
-    Process.flag(:sensitive, true)
-
-    result =
-      try do
-        apply(mod, fun, args)
-      rescue
-        _ -> {:error, :worker_crashed}
-      catch
-        _, _ -> {:error, :worker_crashed}
-      end
-
-    send(owner, {:done, key, fence, result})
-  end
-
-  defp launch(task_sup, key, mod, fun, args) do
-    owner = self()
-    fence = make_ref()
-
-    {:ok, pid} =
-      Task.Supervisor.start_child(task_sup, __MODULE__, :run_worker, [
-        owner,
-        key,
-        fence,
-        mod,
-        fun,
-        %H.Credentials.Redacted{value: args}
-      ])
-
-    monitor = Process.monitor(pid)
-    %{pid: pid, monitor: monitor, fence: fence}
-  end
-
-  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
-
-  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
-    if Process.whereis(task_sup) != nil do
-      {task_sup, false}
-    else
-      {:ok, pid} = Task.Supervisor.start_link()
-      {pid, true}
-    end
-  end
-
-  defp resolve_task_supervisor(_other) do
-    {:ok, pid} = Task.Supervisor.start_link()
-    {pid, true}
-  end
 
   @impl true
   def terminate(_, state) do
@@ -1005,125 +643,126 @@ defmodule H.Accounts do
     :exit, _ -> :ok
   end
 
-  defp fetch_policy_status(%{module: mod, sources: policy_sources})
-       when is_atom(mod) and is_list(policy_sources) do
-    if Code.ensure_loaded?(mod) and function_exported?(mod, :status, 1) do
-      case safe_policy_status(mod, policy_sources) do
-        %{} = status ->
-          %{
-            status_note: sanitize_status_note(Map.get(status, :status_note), 240),
-            sources: sanitize_source_notes(Map.get(status, :sources)),
-            allow_credits:
-              if(is_boolean(Map.get(status, :allow_credits)),
-                do: Map.get(status, :allow_credits),
-                else: nil
-              )
-          }
+  defp call(server, msg, timeout \\ 3_000)
+  defp call(nil, _msg, _timeout), do: {:error, :login_unavailable}
 
-        _ ->
-          nil
-      end
-    else
-      nil
-    end
-  end
-
-  defp fetch_policy_status(_), do: nil
-
-  defp apply_provider_status(provider, status) do
-    source_notes = status.sources
-
-    sources =
-      Enum.map(provider.sources, fn source ->
-        case Map.get(source_notes, source.id) do
-          note when is_binary(note) -> Map.put(source, :status_note, note)
-          _ -> source
-        end
-      end)
-
-    provider = %{provider | sources: sources}
-
-    provider =
-      case status.status_note do
-        note when is_binary(note) -> Map.put(provider, :status_note, note)
-        _ -> provider
-      end
-
-    case status.allow_credits do
-      val when is_boolean(val) -> Map.put(provider, :allow_credits, val)
-      _ -> provider
-    end
-  end
-
-  defp apply_policy_allow_credits(%{module: mod}, allow_credits)
-       when is_atom(mod) and is_boolean(allow_credits) do
-    if Code.ensure_loaded?(mod) and function_exported?(mod, :set_allow_credits, 1) do
-      try do
-        mod.set_allow_credits(allow_credits)
-      rescue
-        _ -> :ok
-      catch
-        _, _ -> :ok
-      end
-    else
-      :ok
-    end
-  end
-
-  defp apply_policy_allow_credits(_, _), do: :ok
-
-  defp safe_policy_status(mod, policy_sources) do
-    mod.status(policy_sources)
-  rescue
-    _ -> :unavailable
+  defp call(server, msg, timeout) do
+    GenServer.call(server, msg, timeout)
   catch
-    _, _ -> :unavailable
+    :exit, _ -> {:error, :accounts_unavailable}
   end
 
-  defp sanitize_source_notes(notes) when is_map(notes) do
-    Enum.reduce(notes, %{}, fn
-      {id, note}, acc when is_binary(id) ->
-        case sanitize_status_note(note, 120) do
-          nil -> acc
-          clean -> Map.put(acc, id, clean)
+  defp begin_login(id, source, now, state) do
+    case Codex.add_source(source, state) do
+      {:ok, state} ->
+        ref = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+        expiry = Process.send_after(self(), {:expire, ref}, state.ttl)
+        job = launch(state.task_sup, {:login, ref}, {Codex, :request_code, [state.http]})
+
+        login =
+          LoginFlow.new_login(%{
+            request_id: id,
+            source: source,
+            ref: ref,
+            deadline: now + state.ttl,
+            expiry: expiry,
+            job: job
+          })
+
+        {:reply, {:ok, LoginFlow.view(login, now)}, %{state | login: login}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp advance_login(%{login: login} = state, result) do
+    case LoginFlow.step(login, result, state.poll_cap) do
+      {:schedule_poll, next_login, delay} ->
+        timer = Process.send_after(self(), {:poll, next_login.ref}, delay)
+        %{state | login: %{next_login | timer: timer}}
+
+      {:exchange, next_login, grant} ->
+        job =
+          launch(
+            state.task_sup,
+            {:login, next_login.ref},
+            {Codex, :exchange, [state.http, grant]}
+          )
+
+        %{state | login: %{next_login | job: job}}
+
+      {:install, source, record} ->
+        case Codex.install_record(state, source, record) do
+          {:ok, next_state} -> elem(finish_login(next_state, "complete"), 1)
+          {:error, reason} -> elem(finish_login(state, "failed", reason), 1)
         end
 
-      _, acc ->
-        acc
-    end)
-  end
-
-  defp sanitize_source_notes(_), do: %{}
-
-  defp sanitize_status_note(val, max_len) when is_binary(val) do
-    val
-    |> H.Credentials.sanitize()
-    |> String.replace(~r/[\x00-\x1F\x7F]+/u, " ")
-    |> String.replace(~r/\s+/, " ")
-    |> String.trim()
-    |> case do
-      "" -> nil
-      str -> String.slice(str, 0, max_len)
+      {:finish, status, reason} ->
+        elem(finish_login(state, status, reason), 1)
     end
   end
 
-  defp sanitize_status_note(_, _), do: nil
+  defp finish_login(%{login: login} = state, status, reason \\ nil) do
+    Process.cancel_timer(login.expiry)
+    if login.timer, do: Process.cancel_timer(login.timer)
 
-  defp active_key_profile(state, provider) do
-    if provider in state.key_providers do
-      case Map.fetch(state.keys, provider) do
-        {:ok, profile} -> {:ok, profile}
-        :error -> {:error, :not_configured}
+    if login.job do
+      Process.demonitor(login.job.monitor, [:flush])
+      Process.exit(login.job.pid, :kill)
+    end
+
+    now = System.monotonic_time(:millisecond)
+    {view, receipt} = LoginFlow.build_receipt(login, status, reason, now)
+    {view, %{state | login: nil, receipts: Map.put(state.receipts, login.request_id, receipt)}}
+  end
+
+  defp finish_refresh(state, source, result) do
+    {job, refreshes} = Map.pop(state.refreshes, source)
+    Process.cancel_timer(job.timer)
+    state = %{state | refreshes: refreshes}
+
+    {reply, state} =
+      case result do
+        {:ok, record} ->
+          case Codex.install_record(state, source, record) do
+            {:ok, state} -> {{:ok, Codex.dispatch_credential(record)}, state}
+            {:error, :identity_mismatch} -> {{:error, :credential_unavailable}, state}
+            {:error, reason} -> {{:error, reason}, state}
+          end
+
+        {:error, _} ->
+          {{:error, :credential_unavailable}, state}
       end
+
+    Enum.each(job.waiters, &GenServer.reply(&1, reply))
+    state
+  end
+
+  defp launch(task_sup, key, {_mod, _fun, args} = mfa) when is_list(args) do
+    owner = self()
+    fence = make_ref()
+    spec = %Redacted{value: %{owner: owner, key: key, fence: fence, mfa: mfa}}
+
+    {:ok, pid} = Task.Supervisor.start_child(task_sup, __MODULE__, :run_worker, [spec])
+
+    monitor = Process.monitor(pid)
+    %{pid: pid, monitor: monitor, fence: fence}
+  end
+
+  defp resolve_task_supervisor(task_sup) when is_pid(task_sup), do: {task_sup, false}
+
+  defp resolve_task_supervisor(task_sup) when is_atom(task_sup) and not is_nil(task_sup) do
+    if Process.whereis(task_sup) != nil do
+      {task_sup, false}
     else
-      {:error, :invalid_provider}
+      {:ok, pid} = Task.Supervisor.start_link()
+      {pid, true}
     end
   end
 
-  defp maybe_put_allow_credits(provider, allow_credits) when is_boolean(allow_credits),
-    do: Map.put(provider, :allow_credits, allow_credits)
-
-  defp maybe_put_allow_credits(provider, _), do: provider
-
-  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+  defp resolve_task_supervisor(_other) do
+    {:ok, pid} = Task.Supervisor.start_link()
+    {pid, true}
+  end
 end

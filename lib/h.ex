@@ -96,27 +96,12 @@ defmodule H do
     with {:ok, addresses} <- network,
          instance_opts = Keyword.put(instance_opts, :bind_addresses, addresses),
          :ok <- ensure_standalone_application(),
-         {:ok, _pid} <- start_instance(instance_opts) do
+         {:ok, _pid} <- H.Application.start_instance(instance_opts) do
       [{port, url} | _] = endpoints = H.Daemon.Runtime.http_endpoints(instance_opts)
       urls = Enum.map(endpoints, &elem(&1, 1))
       socket = if instance_opts[:api_socket], do: api_socket_path(data_dir)
       Enum.each(urls, &IO.puts("H daemon API listening at #{&1}/api/v1"))
       {:ok, %{url: url, urls: urls, port: port, api_socket: socket, data_dir: data_dir}}
-    end
-  end
-
-  defp start_instance(opts), do: H.Application.start_instance(opts)
-
-  defp ensure_standalone_application do
-    cond do
-      H.Application.supervisor_running?() ->
-        :ok
-
-      H.Application.children() != [] ->
-        {:error, :embedded_daemon_configured}
-
-      true ->
-        with {:ok, _} <- Application.ensure_all_started(:harness), do: :ok
     end
   end
 
@@ -137,5 +122,18 @@ defmodule H do
     File.write!(tmp_path, JSON.encode!(payload))
     File.chmod!(tmp_path, 0o600)
     File.rename!(tmp_path, manifest_path)
+  end
+
+  defp ensure_standalone_application do
+    cond do
+      H.Application.supervisor_running?() ->
+        :ok
+
+      H.Application.children() != [] ->
+        {:error, :embedded_daemon_configured}
+
+      true ->
+        with {:ok, _} <- Application.ensure_all_started(:harness), do: :ok
+    end
   end
 end

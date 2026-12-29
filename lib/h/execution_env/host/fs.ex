@@ -120,26 +120,6 @@ defmodule H.ExecutionEnv.Host.Fs do
     end
   end
 
-  defp regular_file_size(%File.Stat{type: :regular, size: size}), do: {:ok, size}
-  defp regular_file_size(%File.Stat{type: :directory}), do: {:error, :eisdir}
-  defp regular_file_size(%File.Stat{}), do: {:error, :not_regular_file}
-
-  defp ensure_range_offset(offset, size) when offset <= size, do: :ok
-  defp ensure_range_offset(_offset, _size), do: {:error, :invalid_offset}
-
-  defp ensure_full_read(bytes, requested) when byte_size(bytes) == requested, do: :ok
-  defp ensure_full_read(_bytes, _requested), do: {:error, :file_changed}
-
-  defp pread_range(_fd, _offset, 0), do: {:ok, <<>>}
-
-  defp pread_range(fd, offset, requested) do
-    case :file.pread(fd, offset, requested) do
-      {:ok, bytes} -> {:ok, bytes}
-      :eof -> {:error, :file_changed}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
   def write_file(cwd, path, content) when is_binary(path) do
     with {:ok, resolved} <- resolve_path(cwd, path),
          {:ok, existing_mode} <- existing_file_mode(resolved),
@@ -390,7 +370,7 @@ defmodule H.ExecutionEnv.Host.Fs do
         {:empty, _} ->
           {:ok, %{entries: Enum.reverse(ctx.entries_rev), truncated: false}}
 
-        {{:value, {dir_abs, rel_prefix, depth}}, rest_queue} ->
+        {{:value, {dir_abs, _rel_prefix, depth} = dir_node}, rest_queue} ->
           if System.monotonic_time(:millisecond) >= ctx.deadline do
             {:ok, %{entries: Enum.reverse(ctx.entries_rev), truncated: true}}
           else
@@ -405,7 +385,7 @@ defmodule H.ExecutionEnv.Host.Fs do
                   end)
 
                 {next_queue, next_ctx} =
-                  process_dir_names(filtered, dir_abs, rel_prefix, depth, rest_queue, ctx)
+                  process_dir_names(filtered, dir_node, rest_queue, ctx)
 
                 bfs_walk(next_queue, next_ctx)
 
@@ -420,12 +400,12 @@ defmodule H.ExecutionEnv.Host.Fs do
     end
   end
 
-  defp process_dir_names([], _dir_abs, _rel_prefix, _depth, queue, ctx), do: {queue, ctx}
+  defp process_dir_names([], _dir_node, queue, ctx), do: {queue, ctx}
 
-  defp process_dir_names(_names, _dir_abs, _rel_prefix, _depth, queue, %{truncated: true} = ctx),
+  defp process_dir_names(_names, _dir_node, queue, %{truncated: true} = ctx),
     do: {queue, ctx}
 
-  defp process_dir_names([name | rest], dir_abs, rel_prefix, depth, queue, ctx) do
+  defp process_dir_names([name | rest], {dir_abs, rel_prefix, depth} = dir_node, queue, ctx) do
     cond do
       ctx.scanned >= ctx.max_scanned ->
         {queue, %{ctx | truncated: true}}
@@ -441,7 +421,7 @@ defmodule H.ExecutionEnv.Host.Fs do
         case FileSystem.lstat(full) do
           {:ok, %File.Stat{type: :regular, size: size}} ->
             next_ctx = maybe_collect_entry(ctx, rel, "file", size)
-            process_dir_names(rest, dir_abs, rel_prefix, depth, queue, next_ctx)
+            process_dir_names(rest, dir_node, queue, next_ctx)
 
           {:ok, %File.Stat{type: :directory}} ->
             next_queue =
@@ -458,14 +438,14 @@ defmodule H.ExecutionEnv.Host.Fs do
                 ctx
               end
 
-            process_dir_names(rest, dir_abs, rel_prefix, depth, next_queue, next_ctx)
+            process_dir_names(rest, dir_node, next_queue, next_ctx)
 
           {:ok, %File.Stat{type: :symlink, size: size}} ->
             next_ctx = maybe_collect_entry(ctx, rel, "symlink", size)
-            process_dir_names(rest, dir_abs, rel_prefix, depth, queue, next_ctx)
+            process_dir_names(rest, dir_node, queue, next_ctx)
 
           _ ->
-            process_dir_names(rest, dir_abs, rel_prefix, depth, queue, ctx)
+            process_dir_names(rest, dir_node, queue, ctx)
         end
     end
   end
@@ -762,4 +742,24 @@ defmodule H.ExecutionEnv.Host.Fs do
 
   defp maybe_chmod(_path, nil), do: :ok
   defp maybe_chmod(path, mode), do: FileSystem.chmod(path, Bitwise.band(mode, 0o777))
+
+  defp regular_file_size(%File.Stat{type: :regular, size: size}), do: {:ok, size}
+  defp regular_file_size(%File.Stat{type: :directory}), do: {:error, :eisdir}
+  defp regular_file_size(%File.Stat{}), do: {:error, :not_regular_file}
+
+  defp ensure_range_offset(offset, size) when offset <= size, do: :ok
+  defp ensure_range_offset(_offset, _size), do: {:error, :invalid_offset}
+
+  defp ensure_full_read(bytes, requested) when byte_size(bytes) == requested, do: :ok
+  defp ensure_full_read(_bytes, _requested), do: {:error, :file_changed}
+
+  defp pread_range(_fd, _offset, 0), do: {:ok, <<>>}
+
+  defp pread_range(fd, offset, requested) do
+    case :file.pread(fd, offset, requested) do
+      {:ok, bytes} -> {:ok, bytes}
+      :eof -> {:error, :file_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 end

@@ -78,31 +78,6 @@ defmodule H.Session.Server.Submissions do
     {Enum.reverse(writes_rev), state}
   end
 
-  defp load_submissions_by_id(sub_ids, state) do
-    cached_by_id = Map.new(state.recent_submissions, fn {_rid, s} -> {s.id, s} end)
-    missing = Enum.reject(sub_ids, &Map.has_key?(cached_by_id, &1))
-
-    if missing == [] do
-      {cached_by_id, state}
-    else
-      case Storage.read_bootstrap(state.store) do
-        {:ok, %{submissions: raw_subs}, next_store} when is_map(raw_subs) ->
-          missing_set = MapSet.new(missing)
-
-          recovered =
-            Enum.reduce(raw_subs, cached_by_id, fn {_rid, raw}, acc ->
-              sub = Submission.from_storage(raw)
-              if MapSet.member?(missing_set, sub.id), do: Map.put(acc, sub.id, sub), else: acc
-            end)
-
-          {recovered, %{state | store: next_store}}
-
-        _ ->
-          {cached_by_id, state}
-      end
-    end
-  end
-
   @doc "Promotes the oldest queued manual compaction at a turn boundary, before inbox follow-ups."
   def promote_queued_compaction(cid, state, now, staged_entries \\ []) do
     queued =
@@ -253,10 +228,13 @@ defmodule H.Session.Server.Submissions do
   Mints and stages a new pending `"generation"` task and initial `"live"` document
   for `cid`, updating `state.store`, `state.tasks`, and `state.docs[cid]["live"]`.
   """
-  def start_pending_generation(cid, sub_ids, state, now, turns \\ 1, run_opts \\ []) do
+  @spec start_pending_generation(pos_integer(), [pos_integer()], map(), integer(), keyword()) ::
+          {map(), map(), map()}
+  def start_pending_generation(cid, sub_ids, state, now, run_opts \\ []) do
     {:ok, gen_task_id, store} = Storage.mint_id(state.store)
     state = %{state | store: store}
 
+    turns = Keyword.get(run_opts, :turns, 1)
     run_started_at = Keyword.get(run_opts, :run_started_at, now)
 
     run_start_cost =
@@ -369,6 +347,31 @@ defmodule H.Session.Server.Submissions do
   def map_storage_refusal(other), do: other
 
   # Internal helpers
+
+  defp load_submissions_by_id(sub_ids, state) do
+    cached_by_id = Map.new(state.recent_submissions, fn {_rid, s} -> {s.id, s} end)
+    missing = Enum.reject(sub_ids, &Map.has_key?(cached_by_id, &1))
+
+    if missing == [] do
+      {cached_by_id, state}
+    else
+      case Storage.read_bootstrap(state.store) do
+        {:ok, %{submissions: raw_subs}, next_store} when is_map(raw_subs) ->
+          missing_set = MapSet.new(missing)
+
+          recovered =
+            Enum.reduce(raw_subs, cached_by_id, fn {_rid, raw}, acc ->
+              sub = Submission.from_storage(raw)
+              if MapSet.member?(missing_set, sub.id), do: Map.put(acc, sub.id, sub), else: acc
+            end)
+
+          {recovered, %{state | store: next_store}}
+
+        _ ->
+          {cached_by_id, state}
+      end
+    end
+  end
 
   defp trim_cache(updated) when map_size(updated) <= @max_recent_submissions, do: updated
 
