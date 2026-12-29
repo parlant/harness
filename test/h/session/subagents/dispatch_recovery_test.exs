@@ -140,6 +140,26 @@ defmodule H.Session.Subagents.DispatchRecoveryTest do
       end
     end
 
+    test "a reserved allocation is not counted twice and a new cost ceiling cannot be bypassed",
+         s do
+      state = put_in(s.state, [:docs, 1, "agent", "budget"], %{"max_cost_usd" => 1.0})
+
+      assert {:error, "child_policy_changed", _} =
+               H.Session.CodeMode.resume_child_admission(state.tasks[102], state, 1)
+
+      state =
+        put_in(state.tasks[102].checkpoint["code_child_agent"]["budget"]["max_cost_usd"], 1.0)
+
+      state = put_in(state.tasks[102].checkpoint["code_reserved_cost"], 1.0)
+      state = put_in(state.tasks[102].checkpoint["code_budget_generation"], 100)
+      assert :ok = H.Session.CodeMode.resume_child_admission(state.tasks[102], state, 1)
+      assert state.tasks[102].checkpoint["code_reserved_cost"] == 1.0
+      state = put_in(state.docs[1]["agent"]["budget"]["max_cost_usd"], 0.5)
+
+      assert {:error, "child_policy_changed", _} =
+               H.Session.CodeMode.resume_child_admission(state.tasks[102], state, 1)
+    end
+
     test "exhausted current run budget rejects missing work", s do
       state = put_in(s.state, [:docs, 1, "agent", "budget"], %{"max_cost_usd" => 0.0})
       assert Dispatch.resume_waiting(1, 102, state) == state

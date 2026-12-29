@@ -47,7 +47,15 @@ defmodule H.Harness.CodeMode do
   @impl true
   def prepare_context(projection, opts) do
     scope = Keyword.get(opts, :code_mode_scope, %{capabilities: [], tools: %{}})
-    execution_available = not match?(%{request: %{tools: []}}, projection)
+
+    execution_available =
+      case projection do
+        %{request: %{tools: tools}} when is_list(tools) ->
+          Enum.any?(tools, &match?(%{name: "code"}, &1))
+
+        _ ->
+          false
+      end
 
     opts =
       opts

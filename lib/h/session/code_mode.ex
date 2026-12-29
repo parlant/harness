@@ -201,19 +201,29 @@ defmodule H.Session.CodeMode do
   @spec resume_child_admission(Task.t(), map(), pos_integer()) ::
           :ok | {:error, String.t(), String.t()}
   def resume_child_admission(task, state, cid) do
-    with :ok <- admission_error(task, state, cid) do
+    # The pending dispatch already owns its durable cost reservation. Recheck
+    # against other reservations, not twice against its own allocation. This
+    # temporary projection is never persisted and does not refund the budget.
+    checked =
+      if child?(task),
+        do: put_in(state.tasks[task.id].checkpoint["code_reserved_cost"], 0.0),
+        else: state
+
+    with :ok <- admission_error(task, checked, cid) do
       if child?(task) do
         prepared = task.checkpoint["code_child_agent"]
-        current = child_agent_policy(state, cid, 1)
+        current = child_agent_policy(checked, cid, 1)
         prepared_tools = prepared["tools"] || []
         current_gates = approval_names(current["approval_policy"])
         prepared_gates = approval_names(prepared["approval_policy"])
-        ceilings = Map.drop(current["budget"], ["max_cost_usd"])
+        ceilings = current["budget"]
 
         policy_valid? =
           Enum.all?(prepared_tools, &(&1 in current["tools"])) and
             Enum.all?(current_gates, &(&1 in prepared_gates)) and
-            Enum.all?(ceilings, fn {key, value} -> prepared["budget"][key] <= value end)
+            Enum.all?(ceilings, fn {key, value} ->
+              is_number(prepared["budget"][key]) and prepared["budget"][key] <= value
+            end)
 
         if policy_valid?,
           do: :ok,

@@ -1,10 +1,13 @@
 defmodule H.CodeMode.Catalogue.Snapshot do
   @moduledoc false
 
-  alias H.CodeMode.Catalogue.Builtins
+  alias H.CodeMode.Catalogue.{Builtins, Ranker}
 
   @reserved_names ~w(read write edit bash search_history subagent wait_signal code discover)
   @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait signals.wait)
+  @max_metadata_bytes 8_388_608
+  # Bump when rendering/search contracts change incompatibly with issued cursors.
+  @presentation_version 2
   @metadata_keys [:id, :summary, :aliases, :tags, :version]
   @callbacks [name: 0, description: 0, parameters_schema: 0, replay: 0, mutating?: 0, execute: 2]
 
@@ -23,7 +26,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
       {:ok,
        %__MODULE__{
          records: records,
-         revision: digest(Enum.map(records, & &1.definition)),
+         revision: digest([@presentation_version, Enum.map(records, & &1.definition)]),
          by_id: Map.new(records, &{&1.definition["id"], &1})
        }}
     end
@@ -125,6 +128,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
     Enum.sort(Map.keys(metadata)) == Enum.sort(@metadata_keys) and
       text?(metadata.id, 128) and
       Regex.match?(~r/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/, metadata.id) and
+      byte_size(hd(String.split(metadata.id, "."))) <= 64 and
       text?(metadata.summary, 1024) and texts?(metadata.aliases, 32, 128) and
       texts?(metadata.tags, 32, 64) and is_integer(metadata.version) and
       metadata.version in 1..1_000_000
@@ -141,26 +145,35 @@ defmodule H.CodeMode.Catalogue.Snapshot do
   end
 
   defp definitions(entries) do
-    Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
+    entries
+    |> Enum.reduce_while({:ok, [], 0}, fn entry, {:ok, acc, bytes} ->
       case definition(entry) do
-        {:ok, definition} -> {:cont, {:ok, [%{entry: entry, definition: definition} | acc]}}
-        error -> {:halt, error}
+        {:ok, definition} ->
+          used = bytes + byte_size(JSON.encode!(definition))
+
+          if used <= @max_metadata_bytes do
+            record = %{entry: entry, definition: definition, index: Ranker.index(definition)}
+            {:cont, {:ok, [record | acc], used}}
+          else
+            {:halt, {:error, "catalogue metadata budget exceeded"}}
+          end
+
+        error ->
+          {:halt, error}
       end
     end)
+    |> case do
+      {:ok, records, _bytes} -> {:ok, records}
+      error -> error
+    end
   end
 
   defp definition(entry) do
     definition = Builtins.definition(entry)
 
-    if valid_definition?(definition) do
-      enriched = H.CodeMode.Contracts.enrich(definition)
-
-      if plain?(enriched) and byte_size(JSON.encode!(enriched)) <= 65_536,
-        do: {:ok, enriched},
-        else: {:error, "catalogue metadata invalid"}
-    else
-      {:error, "catalogue metadata invalid"}
-    end
+    if valid_definition?(definition),
+      do: {:ok, definition},
+      else: {:error, "catalogue metadata invalid"}
   rescue
     _ -> {:error, "catalogue metadata invalid"}
   catch

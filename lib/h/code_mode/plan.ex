@@ -1,6 +1,6 @@
 defmodule H.CodeMode.Plan do
   @moduledoc """
-  Validates fixed sequential calls returned by a pure Code Mode evaluator.
+  Validates authorized sequential calls returned by a pure Code Mode evaluator.
 
   Canonical plans retain string keys and `function`, `arguments`, and optional
   `label` on each operation. Fixed base arguments (subagent wait mode and

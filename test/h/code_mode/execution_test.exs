@@ -280,7 +280,9 @@ defmodule H.CodeMode.ExecutionTest do
           op("signals.wait", %{"topic" => "contract-gate"}),
           op("probe.read", %{"value" => "should not execute"})
         ]),
-        %{}, tools: [H.Test.CodeModeTool, H.Tools.WaitSignal, H.Test.DiscoveryTool])
+        %{},
+        tools: [H.Test.CodeModeTool, H.Tools.WaitSignal, H.Test.DiscoveryTool]
+      )
 
     assert {:ok, _} = submit(s)
 

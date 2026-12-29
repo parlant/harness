@@ -8,7 +8,11 @@ defmodule H.CodeMode.Catalogue do
   `code_mode/0` metadata map (`:id`, `:summary`, `:aliases`, `:tags`, `:version`).
   Neither submitted arguments nor a process registry can grant authority.
 
-  Discovery calls metadata callbacks, never `execute/2`. Malformed or colliding
+  Discovery calls metadata callbacks, never `execute/2`. Raw metadata is capped
+  at 8 MiB across at most 10,000 registered tools, with 49,152 bytes per record.
+  Snapshots retain raw contracts and lexical indexes; declarations and examples
+  are enriched only for requested definitions/top hits. Metadata callbacks are
+  trusted, pure installation code, not sandboxed or forcibly time-bounded. Malformed or colliding
   extension contracts fail closed. Unknown and denied IDs are indistinguishable.
   Results contain plain public data only; `resolve/2` alone returns runtime modules.
 
@@ -397,12 +401,7 @@ defmodule H.CodeMode.Catalogue do
   defp record_index(%{index: index}), do: index
   defp record_index(record), do: Ranker.index(record.definition)
 
-  defp enrich(definition) do
-    if Code.ensure_loaded?(H.CodeMode.Contracts) and
-         function_exported?(H.CodeMode.Contracts, :enrich, 1),
-       do: apply(H.CodeMode.Contracts, :enrich, [definition]),
-       else: definition
-  end
+  defp enrich(definition), do: H.CodeMode.Contracts.enrich(definition)
 
   defp execution_contract(definition) do
     definition

@@ -1,6 +1,9 @@
 # H 0.11.0 release candidate handoff
 
-**Status: prepared locally, not approved for tagging or publication.** No push,
+**Status: original candidate superseded by subsequent work; not approved for
+ tagging or publication.** The evidence below describes the original preparation.
+Progressive discovery and concurrent main changes require a fresh exact-SHA release
+validation; see `docs/architecture/code-mode.md` for current discovery behavior. No push,
 release tag, signing, notarization, publication or website promotion was performed.
 Public release records remain on 0.10.0.
 

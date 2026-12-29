@@ -1,6 +1,6 @@
 # Code Mode
 
-Implemented on `feature/code-mode`. Code Mode is an opt-in harness, not a change
+Implemented in core. Code Mode is an opt-in harness, not a change
 to the default `coding`/`pi` profile. The implementation uses **prepare → execute
 → reduce**, not transparent durable JavaScript continuations.
 
@@ -47,7 +47,7 @@ Operations are `{function,arguments,label?}`. There are at most 64 operations,
 256 KiB of plan JSON, 32 KiB of source/reducer, 32 levels of plan nesting, and
 160 bytes per label. Validation rejects unknown fields, ungranted functions,
 invalid tool arguments, non-JSON values and unsupported versions before effects.
-The catalogue has seven fixed IDs:
+The catalogue includes seven built-in IDs:
 
 | ID | Delegated tool |
 | --- | --- |
@@ -57,11 +57,87 @@ The catalogue has seven fixed IDs:
 | `agents.wait` | new read-only child, synchronous settlement |
 | `signals.wait` | coordinator-parked external signal wait |
 
-Discovery is dependency-free lexical retrieval over fixed metadata, capability
-filtered with deny-by-default behavior. No vector database, RAG, SQLite, package
-registry, arbitrary function registry or provider-specific transport is added.
-The Code Mode profile hides the direct history descriptor while keeping its
-underlying authorization grant. Coding's history tool remains unchanged.
+## Progressive discovery
+
+`discover` is pure host-side metadata lookup; it does not start WASM or execute
+any tool. Its operations are:
+
+- `namespaces`: authorized namespace names and counts.
+- `overview`: short authorized cards.
+- `namespace` with `namespace`: cards within one namespace.
+- `search` with `query`, optional `namespace`, and optional `include: 0..2`:
+  lexical BM25 ranking with exact ID/alias priority; optionally attach compact
+  declarations/result hints to the highest-ranked matches.
+- `describe` with `ids`: complete argument schemas, descriptor declarations,
+  result contracts, warnings and validated prepare/reduce examples.
+- `batch` with `requests`: up to eight non-nested operations above.
+
+Pages default to five cards/twenty descriptions, cap at twenty items, and carry
+`revision`, `truncated`, and `next_cursor`. Pass the cursor back with the same
+operation/query/IDs/namespace/include; changed authority or metadata invalidates
+it. Whole definitions are paged, never silently cut. Compact search hints mark
+`compact_truncated`; obtain `describe` before relying on a shortened signature.
+Batch `next_index` identifies the first omitted request: resubmit that suffix
+(indices then restart at zero). Each included response has its **own** cursor;
+a complete batch does not mean every inner page is complete.
+
+Host APIs default to 64 KiB JSON per response, configurable between 512 bytes and
+128 KiB; the model tool uses the default. Namespace names cap at 64 bytes, function
+IDs at 128 bytes, query at 1 KiB/32 terms. Raw metadata caps at 49,152 bytes per
+record and **8 MiB total**, with at most 10,000 registered tools. Request-local
+immutable snapshots validate schemas, retain lexical indexes, and enrich only
+requested definitions. They contain runtime module bindings and are **never
+persisted or sent to clients**. They are rebuilt at authorization boundaries.
+See [reproducible retrieval measurements](../../scripts/benchmarks/catalogue_ranker.md).
+These are synthetic retrieval tests, not measured LLM token/cost savings.
+
+Every model turn receives a regenerated authorized namespace directory/cards and
+revision, capped at 16 KiB. Trusted daemon options `code_mode_inline_budget: n`
+(default zero) permit whole inline contracts, charging one UTF-8 byte per estimated
+token; this is a budgeting approximation, not a provider-tokenizer guarantee.
+`code_mode_exposure: :on` retains direct tools except discoverable history when
+both Code Mode entry points are granted. `:only` defers fully adapted tools but
+retains direct `subagent` controls because `agents.wait` covers only a subset.
+Exposure never grants authority. Compaction receives read-only inventory.
+
+### Installed extension adapters
+
+An already registered trusted `H.Tool` can opt in via optional `code_mode/0`:
+
+```elixir
+def code_mode do
+  %{id: "editor.buffer_summary", version: 1,
+    summary: "Read a revision-checked editor buffer summary.",
+    aliases: ["open buffer"], tags: ["editor"]}
+end
+```
+
+Aliases/tags default to empty lists. Metadata callbacks must be pure/bounded;
+they are installed code, not sandboxed. Argument schemas and replay/mutation facts
+come from the normal tool callbacks. IDs must be unique; builtin tool-name/ID
+impersonation, recursive code/discover adapters, malformed metadata and external
+schema references fail closed. Only currently granted registered bindings enter
+discovery. Unknown and denied IDs have the same unavailable result.
+
+Extension calls use `h.call("editor.buffer_summary", arguments, label)`; arbitrary
+namespace JS helpers are not generated. Unknown extension result details are not
+forwarded to reducers: public text/evidence pointers remain available and `value`
+is null. The concrete editor-host extension registers an **Editor Code Mode**
+profile alongside its unchanged coding profile. Discovery describes the installed
+adapter, not a promise that an editor is connected. Disconnects/revision mismatch
+remain normal tool errors. There is no MCP transport, pending-connection polling,
+hot plugin loader, embedding/vector service, SQLite, or new dependency.
+
+Prepared child operations pin an execution-contract fingerprint (binding identity,
+version, fixed arguments, validation schema and replay/mutation policy). Presentation
+prose has a separate revision and does not invalidate execution. Change the adapter
+version when semantics change. At dispatch, removal/replacement/revocation or contract
+change fails with `catalogue_version_unavailable`; no alternative adapter is chosen.
+Legacy unpinned operations can resolve only the original seven builtin bindings.
+Safe restart attempts still check the pin; ambiguous unsafe effects never replay.
+Already admitted child submissions are watched without resubmission; a missing
+submission requires fresh admission and cannot relax its persisted child policy.
+
 
 ## Durable execution and authority
 
@@ -105,7 +181,9 @@ parallel repair jobs or general workflow engine. Prompts must state the rubric,
 expected evidence and missing-evidence behavior. A report is not proof of audit
 completeness or a coherent filesystem snapshot.
 
-Child tools are the intersection of prepared and current read/history grants.
+Child tools are the intersection of prepared and current **stock implementation**
+read/history grants; same-named replacement implementations cannot inherit these
+read-only guarantees.
 Explicit approval gates remain sticky and new stricter gates apply at dispatch.
 Child limits are at most eight turns/five minutes, narrowed by parent policy.
 When a parent cost ceiling exists, each child receives a bounded share of the

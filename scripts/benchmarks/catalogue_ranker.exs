@@ -7,7 +7,7 @@ IO.puts(
   "Elixir #{System.version()} / OTP #{System.otp_release()} / schedulers #{System.schedulers_online()}"
 )
 
-IO.puts("records,queries,matches,elapsed_us")
+IO.puts("records,queries,matches,cold_elapsed_us,indexed_elapsed_us")
 
 for count <- [10, 100, 1000, 10_000] do
   documents =
@@ -42,5 +42,11 @@ for count <- [10, 100, 1000, 10_000] do
       end
     end)
 
-  IO.puts("#{count},25,#{matches},#{elapsed}")
+  indexed = Enum.map(documents, &Ranker.index/1)
+  {indexed_elapsed, ^matches} = :timer.tc(fn ->
+    for _ <- 1..5, query <- queries, reduce: 0 do
+      count -> count + length(Ranker.rank_indexed(indexed, query))
+    end
+  end)
+  IO.puts("#{count},25,#{matches},#{elapsed},#{indexed_elapsed}")
 end
