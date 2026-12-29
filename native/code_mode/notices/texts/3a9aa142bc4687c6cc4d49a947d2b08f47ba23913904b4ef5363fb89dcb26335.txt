@@ -1,0 +1,13 @@
+//===-- int_to_fp_impl.inc - integer to floating point conversion ---------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// This file implements a generic conversion from an integer type to an
+// IEEE-754 floating point type, allowing a common implementation to be shared
+// without copy and paste.
+//
+//===----------------------------------------------------------------------===//

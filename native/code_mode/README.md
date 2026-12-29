@@ -10,6 +10,9 @@ No Hex, persistence, or transport dependency is added to H.
 ## Build
 
 Prerequisites: Rust/Cargo >= 1.98, Python 3, curl, tar (xz support), and shasum.
+Release notice packaging additionally requires Python **3.11+** and the reviewed
+Rust **1.100.0** commit (see [`notices/README.md`](notices/README.md)); other
+compiler/runtime versions fail closed until their original notices are reviewed.
 From the repository root:
 
 ```sh
@@ -69,8 +72,14 @@ executable SHA-256 values. There is no network access at runner invocation time.
 Sources and flags are pinned; this is a reproducible build recipe, not a claim of
 cross-host byte-identical signed binaries. QuickJS is MIT (full notice in
 `QUICKJS-LICENSE`); Wasmtime is Apache-2.0 WITH LLVM-exception. WASI SDK/libc/compiler
-builtins and Rust transitive dependencies carry their own notices. Distribution
-must assemble their notices and perform its own supply-chain/license review.
+builtins and Rust transitive dependencies carry their own notices. Bundle builds
+now assemble reviewed original notices under `share/code-mode/notices/` using
+`scripts/package-code-mode-notices.py`: full Cargo.lock superset (including
+non-host crates), explicit missing-file family mappings, and pinned original
+QuickJS/WASI/Rust runtime texts with URL/hash attribution. Changed dependencies,
+toolchain or runtime recipe fail closed without reviewed coverage. See
+[`notices/README.md`](notices/README.md) for the review, limits and update process.
+This covers Code Mode, not all other bundled H components or advisory clearance.
 
 ## Live v2 ABI
 

@@ -1,0 +1,15 @@
+/// A minimalistic SpinLock.
+//
+// A slightly modified version of
+// https://github.com/m-ou-se/rust-atomics-and-locks/blob/main/src/ch4_spin_lock/s3_guard.rs
+//
+// which has this LICENCE:
+//
+// You may use all code in this repository for any purpose.
+//
+// Attribution is appreciated, but not required.
+// An attribution usually includes the book title, author,
+// publisher, and ISBN. For example: "Rust Atomics and
+// Locks by Mara Bos (O’Reilly). Copyright 2023 Mara Bos,
+// 978-1-098-11944-7."
+//

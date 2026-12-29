@@ -45,9 +45,14 @@ install -m 755 "$CARGO_TARGET_DIR/release/hi-exec" "$stage/otp/bin/hi-exec"
 # Source-build the isolated interpreter; never substitute a host JS engine.
 CODE_MODE_BUILD_DIR="$work/code-mode" scripts/build-code-mode-runtime.sh
 install -m 755 "$CARGO_TARGET_DIR/release/hi-code-mode" "$stage/otp/bin/hi-code-mode"
+# Notice coverage includes non-host lock entries, not only crates built above.
+cargo fetch --locked --manifest-path native/code_mode/Cargo.toml
 mkdir -p "$stage/otp/share/code-mode"
 cp native/code_mode/README.md native/code_mode/QUICKJS-LICENSE native/code_mode/Cargo.lock \
   "$stage/otp/share/code-mode/"
+# Reviewed full-lock Cargo superset + pinned QuickJS/WASI/Rust runtime notices.
+# Offline assembly fails closed before publishing a bundle with missing coverage.
+python3 -B scripts/package-code-mode-notices.py "$stage/otp/share/code-mode/notices"
 cargo build --locked --release --manifest-path clients/import/Cargo.toml
 install -m 755 "$CARGO_TARGET_DIR/release/hi-import" "$stage/otp/bin/hi-import"
 install -m 755 rel/hi-mcp "$stage/otp/bin/hi-mcp"

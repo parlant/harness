@@ -69,6 +69,10 @@ def smoke(source):
         def run(*args, check=True):
             return subprocess.run(args, check=check, env=env, cwd=root, capture_output=True, text=True, timeout=30)
 
+        # Verify the relocated, shipped notices with no Cargo or compiler needed.
+        subprocess.run([sys.executable, str(Path(__file__).with_name("package-code-mode-notices.py")),
+                        "--verify", str(bundle / "share/code-mode/notices")],
+                       check=True, env=env, timeout=20)
         assert json.loads(run(bundle / "bin/hi-exec", "fs", "ls", empty_dir).stdout) == {"ok": []}
         subprocess.run([sys.executable, str(Path(__file__).with_name("smoke-code-mode-runtime.py")),
                         str(bundle / "bin/hi-code-mode")], check=True, timeout=20)

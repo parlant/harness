@@ -1,0 +1,2 @@
+# Original upstream bytes (including CRLF/trailing whitespace) are hash-pinned.
+texts/*.txt -text -whitespace
