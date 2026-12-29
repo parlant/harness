@@ -2,12 +2,18 @@
 
 Keep this directory together. `bin/hi` starts the daemon via its sibling
 `bin/h-daemon`, using the runtime included here. No Mix or Elixir installation
-is needed to run the bundle. Keep `bin/hi-exec` alongside them: it provides
-bounded native directory enumeration without using OTP's shared file server.
+is needed to run the bundle. Keep `bin/hi-exec` alongside them: it is the native daemon parent/OS bridge
+and provides bounded legacy directory enumeration without using OTP's shared
+file server. The progressive workspace picker uses the bundled Scandir NIF
+in-process; not every filesystem operation passes through the bridge.
 On macOS, H.app places this helper at `Contents/MacOS/hi-exec` and includes a
 **Permissions & Setup…** menu guide. Prefer `/Applications/H.app` with a stable
 Developer ID signature for app-managed permissions; standalone versioned
-releases do not acquire that identity through a symlink.
+releases do not acquire that identity through a symlink. The app launches its
+embedded daemon through this live bridge; the standalone `bin/hi-exec` link
+resolves to that same app helper. The **Permissions & Setup…** guide links to
+system settings but does not grant permissions or migrate an external service.
+Other protected OS capabilities remain separate, not implied by this bridge.
 
 ```sh
 ./bin/hi daemon start       # foreground, Ctrl+C to stop
