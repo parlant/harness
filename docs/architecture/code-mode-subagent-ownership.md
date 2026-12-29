@@ -31,23 +31,40 @@ later request is active. Ambiguous ownership fails closed, never broad-aborts.
 
 Invocation-owned submissions enter isolated runs. Inbox promotion does not merge
 them with other follow-ups; tool rounds and automatic compaction leave unrelated
-steering queued. Continue is rejected when it would merge a queued isolated
-submission. Cancellation leaves unrelated queued work queued, consistent with the
-existing abort boundary; it does not implicitly start that work.
+steering queued. Cancellation leaves unrelated inbox work queued, consistent with
+existing abort semantics; an explicit continue promotes its oldest segment. When
+that segment is an isolated request, continue gets an immediate completed receipt
+and is not merged into the promoted run. Remaining segments stay queued. An
+already-queued manual compaction is promoted after targeted cancellation, just as
+at the normal targeted-abort boundary.
 
 ## Lifecycle and limitations
 
-A coordinator timer notices ended/dead/expired outer invocations. Cancellation
-runs in a supervised ephemeral effect worker, outside the parent single writer
-and storage commit. Only successful target acknowledgments change cleanup to
-`done`. Pending obligations survive terminal outer status, keep catalog `active`
+A coordinator timer notices ended/dead/expired outer invocations and revoked
+code/subagent grants. Cancellation runs in at most four supervised ephemeral
+effect workers per session, outside the parent single writer and storage commit.
+Each target acknowledgment is persisted independently; one suspended target does
+not hold up the others. Failed obligations use runtime-only exponential backoff
+from one second to sixty seconds. Live scopes and in-flight cleanup workers are
+checked once per second; all-failed closed scopes sleep until their next retry.
+At most 128 pending obligations per session may be admitted (in addition to the
+32-record per-invocation limit). Only successful target acknowledgments change
+cleanup to `done`. An ambiguous ownership commit failure stops all further cleanup
+writes immediately; recovery reconciles durable records rather than continuing
+against uncertain store state. Pending obligations survive terminal outer status, keep catalog `active`
 true, block idle unload, and are retried after coordinator/VM restart. Missing,
 quarantined, or temporarily unavailable targets remain pending rather than being
 silently forgotten or recreated. Shutdown/crash can interrupt cleanup; recovery
 retries cancellation only. No exactly-once effect or JavaScript replay is claimed.
 
-Cancellation is eventual. A child may make progress during recovery before its
-parent's cancellation arrives. Already completed effects cannot be undone.
+The parent's successful `:own` acknowledgment is the dispatch handoff point:
+current grants, deadline, budget, identity and capacity have been checked, and a
+wait's ownership has committed. Target admission is a subsequent child commit,
+not a globally atomic cross-session grant check. `start` hands off background
+work at that point. A wait handed off before parent death/revocation can still
+race target admission against cancellation; the target tombstone orders those
+operations atomically at the child, not at the parent. Cancellation is eventual.
+A child may make progress during recovery before its parent's cancellation arrives. Already completed effects cannot be undone.
 The child must remain available for cleanup to finish. A target that cannot be
 resolved can therefore keep its parent's cleanup obligation active indefinitely.
 
@@ -61,11 +78,13 @@ aggregate parent-plus-children cost reservation or hard monetary cap.
 
 - `test/h/code_mode/subagent_target_test.exs`: tombstone/admission race, exact
   queued/active cancellation, later-run safety, isolated promotion, steering,
-  continue, automatic compaction, and target-coordinator recovery.
+  continue progress, automatic-compaction cancellation, queued manual-compaction
+  promotion, and target-coordinator recovery.
 - `test/h/code_mode/live_subagents_test.exs`: parent crash cleanup, terminal
   ownership recovery, background/observer survival, bounded identities,
   inherited child budget, call-256 reauthorization, and responsiveness while a
-  target is suspended.
+  target is suspended, bounded concurrent cleanup, runtime backoff, session admission
+  limits, revocation, and stopping on ambiguous cleanup writes.
 - `test/h/code_mode/subagent_ownership_vm_test.exs`: SIGKILL and a fresh BEAM with
   file storage; terminal ownership recovers by cancellation only, with no child
   creation/submission/provider call, and fences subsequent late admission.

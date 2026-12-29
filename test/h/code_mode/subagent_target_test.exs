@@ -176,14 +176,16 @@ defmodule H.CodeMode.SubagentTargetTest do
              )
   end
 
-  test "continue cannot merge an invocation-owned queued request", s do
+  test "continue explicitly promotes isolated queued work without merging its receipt", s do
     gate(s.fake, "first")
     assert {:ok, _} = submit(s, "first", false)
     assert_receive {:entered, "first", _}
+    gate(s.fake, "owned")
     assert {:ok, _} = submit(s, "owned", true)
+    assert {:ok, _} = submit(s, "later", true)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "first")})
 
-    assert {:error, {:conflict, "conversation_busy"}} =
+    assert {:ok, %{status: "done"}} =
              Daemon.execute_command(
                s.sid,
                %{
@@ -196,7 +198,18 @@ defmodule H.CodeMode.SubagentTargetTest do
                s.opts
              )
 
-    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "owned")
+    assert_receive {:entered, "owned", worker}, 2000
+    assert {:ok, %{status: "placed"}} = Server.get_submission_outcome(s.server, "owned")
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "later")
+    state = :sys.get_state(s.server)
+
+    run =
+      Enum.find(Map.values(state.tasks), &(&1.kind == "generation" and &1.status == "running"))
+
+    assert length(run.checkpoint["submission_ids"]) == 1
+    ref = Process.monitor(worker)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}
   end
 
   test "isolated tool rounds do not absorb steering", s do
@@ -299,6 +312,102 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert_receive {:DOWN, ^ref, :process, ^resumed, _}
   end
 
+  test "cancellation during active automatic compaction kills only that request", s do
+    state = :sys.get_state(s.server)
+    File.write!(Path.join(state.cwd, "large.txt"), String.duplicate("detail ", 2000))
+    :sys.replace_state(s.server, &%{&1 | auto_compaction: %{:default => 2000}})
+
+    Fake.push_step(
+      s.fake,
+      {:reply, [],
+       %{
+         content: [],
+         tool_calls: [%{id: "r", name: "read", arguments: %{"path" => "large.txt"}}],
+         finish_reason: "tool_calls"
+       }}
+    )
+
+    gate(s.fake, "compaction")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:entered, "compaction", worker}, 2000
+    assert {:ok, _} = submit(s, "later", true)
+    ref = Process.monitor(worker)
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+
+    assert {:ok, %{status: "unanswered", reason: "code_scope_closed"}} =
+             Server.get_submission_outcome(s.server, "owned")
+
+    assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "later")
+  end
+
+  test "target cancellation promotes an already queued manual compaction", s do
+    gate(s.fake, "owned")
+    gate(s.fake, "manual")
+    assert {:ok, _} = submit(s, "owned", true)
+    assert_receive {:entered, "owned", _}
+    # Give the queued compactor a valid history boundary, as a preceding tool
+    # round would. No provider effect is introduced by this fixture append.
+    :sys.replace_state(s.server, fn state ->
+      {:ok, id, store} = H.Storage.mint_id(state.store)
+
+      entry =
+        H.Session.Server.State.build_entry(
+          id,
+          1,
+          "assistant",
+          %{"content" => [%{"type" => "text", "text" => "earlier answer"}]},
+          System.system_time(:millisecond)
+        )
+
+      {:ok, _, store} = H.Storage.commit(store, [[{:append_entry, entry}]])
+
+      state =
+        H.Session.Server.State.record_entry(
+          %{state | store: store, compaction_keep_recent_chars: 1},
+          1,
+          id
+        )
+
+      {:ok, id, store} = H.Storage.mint_id(state.store)
+
+      entry =
+        H.Session.Server.State.build_entry(
+          id,
+          1,
+          "user",
+          %{"content" => [%{"type" => "text", "text" => "next turn"}]},
+          System.system_time(:millisecond)
+        )
+
+      {:ok, _, store} = H.Storage.commit(store, [[{:append_entry, entry}]])
+      H.Session.Server.State.record_entry(%{state | store: store}, 1, id)
+    end)
+
+    {:ok, seq} = Server.get_seq(s.server)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               s.sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "compact",
+                 "conversation_id" => 1,
+                 "command" => "compact",
+                 "args" => %{"expected_seq" => seq}
+               },
+               s.opts
+             )
+
+    assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
+    assert_receive {:entered, "manual", _}, 2000
+    state = :sys.get_state(s.server)
+
+    assert Enum.any?(state.tasks, fn {_, task} ->
+             task.kind == "compaction" and task.status == "running"
+           end)
+  end
+
   defp await(predicate) do
     deadline = System.monotonic_time(:millisecond) + 5000
 
@@ -312,6 +421,7 @@ defmodule H.CodeMode.SubagentTargetTest do
 
     poll.(poll)
   end
+
 
   defp gate(fake, label) do
     owner = self()

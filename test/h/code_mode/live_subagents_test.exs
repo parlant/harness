@@ -325,7 +325,7 @@ defmodule H.CodeMode.LiveSubagentsTest do
     state =
       await(fn ->
         st = :sys.get_state(s.server)
-        if Map.get(st, :code_subagent_cleanup_worker), do: st
+        if map_size(Map.get(st, :code_subagent_cleanup_jobs, %{})) > 0, do: st
       end)
 
     assert LiveSubagents.pending?(state.tasks[s.fence.task_id])
@@ -374,6 +374,164 @@ defmodule H.CodeMode.LiveSubagentsTest do
     send(s.worker, :own)
     assert_receive {:capacity, {:error, "child_limit", _}}, 2000
     assert :sys.get_state(s.server).workers[s.fence.attempt_id].code_mode_calls == 256
+  end
+
+  test "cleanup runs four targets concurrently and acknowledges healthy targets incrementally",
+       s do
+    owner = self()
+    args = %{"mode" => "wait", "prompt" => "not admitted"}
+
+    send(
+      s.worker,
+      {:invoke,
+       fn ->
+         identities =
+           for _ <- 1..6 do
+             {:ok, plan} = Server.code_subagent(s.server, {:prepare, s.fence, args})
+             {:ok, _} = Daemon.create_session(plan.create_params, plan.opts)
+             {:ok, _} = Server.code_subagent(s.server, {:own, s.fence, args, plan.identity})
+             plan.identity
+           end
+
+         send(owner, {:identities, identities})
+         receive do: (:never -> :ok)
+       end}
+    )
+
+    assert_receive {:identities, identities}, 2000
+    # Records are prepended: suspend the first three dispatched targets.
+    suspended =
+      identities
+      |> Enum.reverse()
+      |> Enum.take(3)
+      |> Enum.map(fn identity ->
+        [{pid, _}] = Registry.lookup(s.registry, {:session, identity["session_id"]})
+        :sys.suspend(pid)
+        pid
+      end)
+
+    on_exit(fn ->
+      Enum.each(suspended, fn pid -> if Process.alive?(pid), do: :sys.resume(pid) end)
+    end)
+
+    # Revocation closes scope without waiting for outer tool completion.
+    :sys.replace_state(s.server, &put_in(&1.docs[1]["agent"]["tools"], ["code"]))
+    send(s.server, :code_subagent_cleanup)
+
+    state =
+      await(fn ->
+        state = :sys.get_state(s.server)
+        records = state.tasks[s.fence.task_id].memos["code_subagent_ownership"]
+        if Enum.count(records, &(&1["cleanup"] == "done")) >= 3, do: state
+      end)
+
+    assert Process.alive?(s.worker)
+    jobs = Map.values(state.code_subagent_cleanup_jobs)
+    assert Enum.count(jobs, &is_pid(&1.pid)) <= 4
+
+    assert Enum.count(
+             state.tasks[s.fence.task_id].memos["code_subagent_ownership"],
+             &(&1["cleanup"] == "pending")
+           ) == 3
+
+    Enum.each(suspended, &:sys.resume/1)
+    await(fn -> not LiveSubagents.pending?(:sys.get_state(s.server).tasks[s.fence.task_id]) end)
+  end
+
+  test "failed target gets runtime backoff and admission counts all session obligations", s do
+    state = :sys.get_state(s.server)
+
+    record = %{
+      "session_id" => "missing-child",
+      "conversation_id" => 1,
+      "request_id" => "missing",
+      "cleanup" => "pending"
+    }
+
+    task =
+      Task.new(%{
+        id: 90000,
+        kind: "tool_call",
+        owner: {:conversation, 1},
+        status: "terminal",
+        checkpoint: %{"name" => "code", "conversation_id" => 1},
+        memos: %{"code_subagent_ownership" => [record]}
+      })
+
+    state = %{state | tasks: Map.put(state.tasks, task.id, task)}
+    state = LiveSubagents.cleanup(Map.put(state, :code_subagent_cleanup_timer, nil))
+    assert_receive {:code_subagent_cleaned, inc, results}, 2000
+    state = LiveSubagents.cleaned(inc, results, state)
+    key = {task.id, record}
+    assert state.code_subagent_cleanup_jobs[key].failures == 1
+    assert state.code_subagent_cleanup_jobs[key].next_at > System.monotonic_time(:millisecond)
+    assert state.code_subagent_cleanup_jobs[key].pid == nil
+    next = LiveSubagents.cleanup(state)
+    assert next.code_subagent_cleanup_jobs[key] == state.code_subagent_cleanup_jobs[key]
+    # Use completed outer records in other tasks to prove the session cap is
+    # independent of the current outer invocation's 32-record bound.
+    :sys.replace_state(s.server, fn state ->
+      task = %{task | memos: %{"code_subagent_ownership" => List.duplicate(record, 128)}}
+      %{state | tasks: Map.put(state.tasks, task.id, task)}
+    end)
+
+    owner = self()
+
+    send(
+      s.worker,
+      {:invoke,
+       fn ->
+         send(
+           owner,
+           {:bounded,
+            Server.code_subagent(
+              s.server,
+              {:prepare, s.fence, %{"mode" => "wait", "prompt" => "no"}}
+            )}
+         )
+
+         receive do: (:never -> :ok)
+       end}
+    )
+
+    assert_receive {:bounded, {:error, "session_child_limit", _}}, 2000
+  end
+
+  test "ambiguous ownership completion write stops acknowledgment reduction immediately", s do
+    state = :sys.get_state(s.server)
+
+    record = %{
+      "session_id" => "child",
+      "conversation_id" => 1,
+      "request_id" => "request",
+      "cleanup" => "pending"
+    }
+
+    task = %{state.tasks[s.fence.task_id] | memos: %{"code_subagent_ownership" => [record]}}
+    key = {task.id, record}
+    token = make_ref()
+
+    state = %{
+      state
+      | store: {H.Test.OwnershipFailingStore, self()},
+        tasks: Map.put(state.tasks, task.id, task)
+    }
+
+    state =
+      Map.put(state, :code_subagent_cleanup_jobs, %{
+        key => %{pid: nil, token: token, failures: 0, next_at: 0}
+      })
+
+    next =
+      LiveSubagents.cleaned(state.incarnation, [{key, token, true}, {key, token, true}], state)
+
+    assert next.storage_failed
+    assert_receive :ownership_commit_attempt
+    refute_receive :ownership_commit_attempt, 0
+    assert_receive {:stop_storage_failed, :ambiguous_write}
+    assert LiveSubagents.pending?(next.tasks[task.id])
+    assert LiveSubagents.cleaned(state.incarnation, [{key, token, true}], next) == next
+    refute_receive :ownership_commit_attempt, 0
   end
 
   defp gate(fake, label) do

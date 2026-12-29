@@ -224,101 +224,114 @@ defmodule H.Session.Server.Commands.Submit do
         %Context{from: from, cid: cid, request_id: req_id, fingerprint: fp, now: now},
         state
       ) do
-    if conversation_busy_or_queued_compaction?(state, cid) or
-         Enum.any?(state.docs[cid]["inbox"], &(&1["when_busy"] == "isolated")) do
-      {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
-    else
-      {:ok, sub_id, store} = Storage.mint_id(state.store)
-      state = %{state | store: store}
+    cond do
+      conversation_busy_or_queued_compaction?(state, cid) ->
+        {:immediate, from, {:error, {:conflict, "conversation_busy"}}, [], state}
 
-      {drained_entries, drained_sub_writes, drained_sub_ids, inbox_ops, state} =
-        Submissions.drain_inbox(cid, state, now, nil)
+      Enum.any?(state.docs[cid]["inbox"], &(&1["when_busy"] == "isolated")) ->
+        continue_isolated_inbox(
+          %{from: from, cid: cid, request_id: req_id, fingerprint: fp, now: now},
+          state
+        )
 
-      {:ok, has_target, state} = Submissions.has_answerable_context?(cid, drained_entries, state)
+      true ->
+        {:ok, sub_id, store} = Storage.mint_id(state.store)
+        state = %{state | store: store}
 
-      raw_item =
-        {:command, from,
-         %{command: "submit", conversation_id: cid, request_id: req_id, args: %{type: "continue"}}}
+        {drained_entries, drained_sub_writes, drained_sub_ids, inbox_ops, state} =
+          Submissions.drain_inbox(cid, state, now, nil)
 
-      if has_target do
-        sub =
-          Submission.new(%{
-            id: sub_id,
-            request_id: req_id,
-            fingerprint: fp,
-            kind: "continue",
-            status: "placed",
-            conversation_id: cid,
-            created_at: now
-          })
+        {:ok, has_target, state} =
+          Submissions.has_answerable_context?(cid, drained_entries, state)
 
-        {gen_task, next_live, state} =
-          Submissions.start_pending_generation(cid, drained_sub_ids ++ [sub_id], state, now)
+        raw_item =
+          {:command, from,
+           %{
+             command: "submit",
+             conversation_id: cid,
+             request_id: req_id,
+             args: %{type: "continue"}
+           }}
 
-        writes =
-          [{:check, {:unique_request_id, req_id, fp}}] ++
-            Enum.map(drained_entries, &{:append_entry, &1}) ++
-            drained_sub_writes ++
-            [
-              {:put_submission, sub},
-              {:put_task, gen_task},
-              {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
-            ] ++
-            if(inbox_ops == [],
-              do: [],
-              else: [{:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", [])}]
-            )
+        if has_target do
+          sub =
+            Submission.new(%{
+              id: sub_id,
+              request_id: req_id,
+              fingerprint: fp,
+              kind: "continue",
+              status: "placed",
+              conversation_id: cid,
+              created_at: now
+            })
 
-        doc_ops =
-          %{"live" => [["replace", next_live]]}
-          |> maybe_put_non_empty_ops("inbox", inbox_ops)
+          {gen_task, next_live, state} =
+            Submissions.start_pending_generation(cid, drained_sub_ids ++ [sub_id], state, now)
 
-        staged = %StagedBatch{
-          raw_item: raw_item,
-          writes: writes,
-          conv_events: %{cid => %ConversationEvents{entries: drained_entries, doc_ops: doc_ops}},
-          submissions: [sub],
-          effects: [{:spawn_generation, cid, gen_task.id}],
-          reply_from: from,
-          receipt: Submission.to_receipt(sub, state.seq)
-        }
+          writes =
+            [{:check, {:unique_request_id, req_id, fp}}] ++
+              Enum.map(drained_entries, &{:append_entry, &1}) ++
+              drained_sub_writes ++
+              [
+                {:put_submission, sub},
+                {:put_task, gen_task},
+                {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
+              ] ++
+              if(inbox_ops == [],
+                do: [],
+                else: [{:put_doc, {:conversation, cid, "inbox"}, Document.wrap("inbox", [])}]
+              )
 
-        {:batch, staged, state}
-      else
-        sub =
-          Submission.new(%{
-            id: sub_id,
-            request_id: req_id,
-            fingerprint: fp,
-            kind: "continue",
-            status: "unanswered",
-            conversation_id: cid,
-            reason: "nothing_to_answer",
-            created_at: now
-          })
+          doc_ops =
+            %{"live" => [["replace", next_live]]}
+            |> maybe_put_non_empty_ops("inbox", inbox_ops)
 
-        next_live = %{"run_failure" => %{"reason" => "nothing_to_answer"}}
-        state = State.put_doc(state, cid, "live", next_live)
+          staged = %StagedBatch{
+            raw_item: raw_item,
+            writes: writes,
+            conv_events: %{cid => %ConversationEvents{entries: drained_entries, doc_ops: doc_ops}},
+            submissions: [sub],
+            effects: [{:spawn_generation, cid, gen_task.id}],
+            reply_from: from,
+            receipt: Submission.to_receipt(sub, state.seq)
+          }
 
-        writes = [
-          {:check, {:unique_request_id, req_id, fp}},
-          {:put_submission, sub},
-          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
-        ]
+          {:batch, staged, state}
+        else
+          sub =
+            Submission.new(%{
+              id: sub_id,
+              request_id: req_id,
+              fingerprint: fp,
+              kind: "continue",
+              status: "unanswered",
+              conversation_id: cid,
+              reason: "nothing_to_answer",
+              created_at: now
+            })
 
-        staged = %StagedBatch{
-          raw_item: raw_item,
-          writes: writes,
-          conv_events: %{
-            cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
-          },
-          submissions: [sub],
-          reply_from: from,
-          receipt: Submission.to_receipt(sub, state.seq)
-        }
+          next_live = %{"run_failure" => %{"reason" => "nothing_to_answer"}}
+          state = State.put_doc(state, cid, "live", next_live)
 
-        {:batch, staged, state}
-      end
+          writes = [
+            {:check, {:unique_request_id, req_id, fp}},
+            {:put_submission, sub},
+            {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", next_live)}
+          ]
+
+          staged = %StagedBatch{
+            raw_item: raw_item,
+            writes: writes,
+            conv_events: %{
+              cid => %ConversationEvents{doc_ops: %{"live" => [["replace", next_live]]}}
+            },
+            submissions: [sub],
+            reply_from: from,
+            receipt: Submission.to_receipt(sub, state.seq)
+          }
+
+          {:batch, staged, state}
+        end
     end
   end
 
@@ -430,6 +443,55 @@ defmodule H.Session.Server.Commands.Submit do
       {:skip, next_state} -> {:skip, next_state}
       {:batch, staged, next_state} -> maybe_drain_inbox_after_user_shell(tid, staged, next_state)
     end
+  end
+
+  # Continue is an explicit progress command, not another input to the owned
+  # request. Promote only the oldest segment selected by the normal inbox rule.
+  defp continue_isolated_inbox(ctx, state) do
+    %{from: from, cid: cid, request_id: rid, fingerprint: fp, now: now} = ctx
+    {:ok, id, store} = Storage.mint_id(state.store)
+    state = %{state | store: store}
+    {entries, sub_writes, ids, inbox_ops, state} = Submissions.drain_inbox(cid, state, now, nil)
+    {task, live, state} = Submissions.start_pending_generation(cid, ids, state, now)
+
+    sub =
+      Submission.new(%{
+        id: id,
+        request_id: rid,
+        fingerprint: fp,
+        kind: "continue",
+        status: "done",
+        conversation_id: cid,
+        created_at: now
+      })
+
+    staged = %StagedBatch{
+      raw_item:
+        {:command, from,
+         %{command: "submit", conversation_id: cid, request_id: rid, args: %{type: "continue"}}},
+      writes:
+        [
+          {:check, {:unique_request_id, rid, fp}},
+          {:put_submission, sub},
+          {:put_task, task},
+          {:put_doc, {:conversation, cid, "live"}, Document.wrap("live", live)},
+          {:put_doc, {:conversation, cid, "inbox"},
+           Document.wrap("inbox", state.docs[cid]["inbox"])}
+        ] ++
+          Enum.map(entries, &{:append_entry, &1}) ++ sub_writes,
+      conv_events: %{
+        cid => %ConversationEvents{
+          entries: entries,
+          doc_ops: %{"live" => [["replace", live]], "inbox" => inbox_ops}
+        }
+      },
+      submissions: [sub],
+      effects: [{:spawn_generation, cid, task.id}],
+      reply_from: from,
+      receipt: Submission.to_receipt(sub, state.seq)
+    }
+
+    {:batch, staged, state}
   end
 
   defp conversation_busy_or_queued_compaction?(state, cid) do

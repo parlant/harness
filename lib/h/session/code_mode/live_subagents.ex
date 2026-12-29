@@ -10,6 +10,9 @@ defmodule H.Session.CodeMode.LiveSubagents do
 
   @key "code_subagent_ownership"
   @limit 32
+  @session_limit 128
+  @cleanup_concurrency 4
+  @retry_max_ms 60_000
 
   def call(fence, args) do
     with {:ok, plan} <- Server.code_subagent(fence.server, {:prepare, fence, args}),
@@ -85,66 +88,89 @@ defmodule H.Session.CodeMode.LiveSubagents do
 
   def pending?(task), do: Enum.any?(Map.get(task.memos, @key, []), &(&1["cleanup"] == "pending"))
 
-  # Cross-session calls run outside the parent coordinator and storage commits.
-  # The persisted pending identity survives worker/VM death and can be retried.
+  # Each target runs independently: a suspended target cannot delay another
+  # acknowledgment. Runtime backoff is disposable; only cancellation is retried.
+  def cleanup(%{storage_failed: true} = state), do: state
+
   def cleanup(state) do
     state = state |> Map.put(:code_subagent_cleanup_timer, nil) |> prune_plans()
-    worker = Map.get(state, :code_subagent_cleanup_worker)
+    now = System.monotonic_time(:millisecond)
+    jobs = reap_jobs(Map.get(state, :code_subagent_cleanup_jobs, %{}), now)
+    slots = @cleanup_concurrency - Enum.count(jobs, fn {_, job} -> is_pid(job.pid) end)
 
-    records =
+    ready =
       for {_id, task} <- state.tasks,
           pending?(task),
           closed?(task, state),
           record <- task.memos[@key],
           record["cleanup"] == "pending",
-          do: {task.id, record}
+          key = {task.id, record},
+          ready_job?(jobs[key], now),
+          do: key
 
-    state =
-      if records != [] and not (is_pid(worker) and Process.alive?(worker)) do
+    jobs =
+      Enum.reduce(Enum.take(ready, max(slots, 0)), jobs, fn key, jobs ->
+        token = make_ref()
+
         spec = %{
           owner: self(),
           incarnation: state.incarnation,
-          records: records,
+          key: key,
+          token: token,
           opts: Dispatch.child_daemon_opts(state)
         }
 
-        case Task.Supervisor.start_child(state.task_sup, __MODULE__, :cancel_records, [spec]) do
-          {:ok, pid} -> Map.put(state, :code_subagent_cleanup_worker, pid)
-          _ -> state
+        previous = jobs[key] || %{failures: 0}
+
+        case Task.Supervisor.start_child(state.task_sup, __MODULE__, :cancel_record, [spec]) do
+          {:ok, pid} ->
+            Map.put(jobs, key, %{
+              pid: pid,
+              token: token,
+              failures: previous.failures,
+              next_at: now
+            })
+
+          _ ->
+            Map.put(
+              jobs,
+              key,
+              retry_job(%{pid: nil, token: token, failures: previous.failures, next_at: now}, now)
+            )
         end
-      else
-        state
-      end
+      end)
+
+    state = Map.put(state, :code_subagent_cleanup_jobs, jobs)
 
     if Enum.any?(state.tasks, fn {_id, task} -> pending?(task) end),
       do: schedule(state),
       else: state
   end
 
-  def cancel_records(spec) do
-    completed = for {id, record} <- spec.records, cancel(record, spec.opts), do: {id, record}
-    send(spec.owner, {:code_subagent_cleaned, spec.incarnation, completed})
+  def cancel_record(spec) do
+    {_id, record} = spec.key
+    result = cancel(record, spec.opts)
+    send(spec.owner, {:code_subagent_cleaned, spec.incarnation, [{spec.key, spec.token, result}]})
   end
 
-  def cleaned(incarnation, records, %{incarnation: incarnation} = state) do
+  def cleaned(_, _, %{storage_failed: true} = state), do: state
+
+  def cleaned(incarnation, results, %{incarnation: incarnation} = state) do
     state =
-      Enum.reduce(records, state, fn {id, record}, state ->
-        task = state.tasks[id]
+      Enum.reduce_while(results, state, fn {key, token, success?}, state ->
+        case get_in(state, [:code_subagent_cleanup_jobs, key]) do
+          %{token: ^token} = job ->
+            case acknowledge(key, success?, job, state) do
+              {:ok, state} -> {:cont, state}
+              {:error, state} -> {:halt, state}
+            end
 
-        updated =
-          Enum.map(task.memos[@key], fn existing ->
-            if existing == record, do: Map.put(existing, "cleanup", "done"), else: existing
-          end)
-
-        task = %{task | memos: Map.put(task.memos, @key, updated)}
-
-        case persist(task, state) do
-          {:ok, state} -> state
-          {:error, state} -> state
+          _ ->
+            {:cont, state}
         end
       end)
 
-    State.report_catalog_active(state)
+    unless state.storage_failed, do: State.report_catalog_active(state)
     state
   end
 
@@ -154,12 +180,67 @@ defmodule H.Session.CodeMode.LiveSubagents do
     if Map.get(state, :code_subagent_cleanup_timer) do
       state
     else
+      jobs = Map.get(state, :code_subagent_cleanup_jobs, %{})
+      now = System.monotonic_time(:millisecond)
+      # Check live scopes/worker deaths once per second; all-failed closed scopes
+      # sleep until the next target backoff instead of hot polling indefinitely.
+      watching? =
+        Enum.any?(state.tasks, fn {_id, task} -> pending?(task) and not closed?(task, state) end)
+
+      running? = Enum.any?(jobs, fn {_, job} -> is_pid(job.pid) end)
+
+      delay =
+        if watching? or running? or map_size(jobs) == 0 do
+          1000
+        else
+          jobs |> Enum.map(fn {_, job} -> max(1000, job.next_at - now) end) |> Enum.min()
+        end
+
       Map.put(
         state,
         :code_subagent_cleanup_timer,
-        Process.send_after(self(), :code_subagent_cleanup, 100)
+        Process.send_after(self(), :code_subagent_cleanup, delay)
       )
     end
+  end
+
+  defp ready_job?(nil, _now), do: true
+  defp ready_job?(%{pid: nil, next_at: at}, now), do: at <= now
+  defp ready_job?(_, _), do: false
+
+  defp reap_jobs(jobs, now) do
+    Map.new(jobs, fn {key, job} ->
+      if is_pid(job.pid) and not Process.alive?(job.pid),
+        do: {key, retry_job(job, now)},
+        else: {key, job}
+    end)
+  end
+
+  defp retry_job(job, now) do
+    failures = min(job.failures + 1, 7)
+    delay = min(@retry_max_ms, 1000 * Integer.pow(2, failures - 1))
+    %{job | pid: nil, failures: failures, next_at: now + delay}
+  end
+
+  defp acknowledge({id, record} = key, true, _job, state) do
+    task = state.tasks[id]
+
+    updated =
+      Enum.map(task.memos[@key], fn existing ->
+        if existing == record, do: Map.put(existing, "cleanup", "done"), else: existing
+      end)
+
+    task = %{task | memos: Map.put(task.memos, @key, updated)}
+
+    case persist(task, state) do
+      {:ok, state} -> {:ok, Map.update!(state, :code_subagent_cleanup_jobs, &Map.delete(&1, key))}
+      {:error, state} -> {:error, state}
+    end
+  end
+
+  defp acknowledge(key, false, job, state) do
+    job = retry_job(job, System.monotonic_time(:millisecond))
+    {:ok, put_in(state.code_subagent_cleanup_jobs[key], job)}
   end
 
   defp prune_plans(state) do
@@ -234,9 +315,22 @@ defmodule H.Session.CodeMode.LiveSubagents do
   defp budget(_, _, _), do: :ok
 
   defp capacity(fence, %{"mode" => "wait"}, state) do
-    if length(Map.get(state.tasks[fence.task_id].memos, @key, [])) < @limit,
-      do: :ok,
-      else: {:error, "child_limit", "A code invocation owns at most 32 submissions."}
+    count =
+      Enum.reduce(state.tasks, 0, fn {_id, task}, n ->
+        n + Enum.count(Map.get(task.memos, @key, []), &(&1["cleanup"] == "pending"))
+      end)
+
+    cond do
+      count >= @session_limit ->
+        {:error, "session_child_limit",
+         "This session already has 128 pending child cancellation obligations."}
+
+      length(Map.get(state.tasks[fence.task_id].memos, @key, [])) >= @limit ->
+        {:error, "child_limit", "A code invocation owns at most 32 submissions."}
+
+      true ->
+        :ok
+    end
   end
 
   defp capacity(_, _, _), do: :ok
@@ -315,7 +409,13 @@ defmodule H.Session.CodeMode.LiveSubagents do
   end
 
   defp closed?(task, state) do
-    task.status != "running" or
+    cid = task.checkpoint["conversation_id"]
+    selected = get_in(state.docs, [cid, "agent", "tools"])
+
+    revoked? =
+      not H.Tool.selected?("code", selected) or not H.Tool.selected?("subagent", selected)
+
+    task.status != "running" or revoked? or
       not Enum.any?(state.workers, fn {_id, worker} ->
         worker.task_id == task.id and Process.alive?(worker.pid) and
           worker.deadline_mono_ms > System.monotonic_time(:millisecond)

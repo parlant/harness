@@ -136,6 +136,18 @@ defmodule H.Session.CodeMode.SubagentTarget do
           Generation.abort_generation_run(task, cid, "code_scope_closed", state, now)
         end
 
+      {writes, state, effects} =
+        case Submissions.promote_queued_compaction(cid, state, now) do
+          {:ok, promotion_writes, _live, promotion_effects, next} ->
+            {writes ++ promotion_writes, next, effects ++ promotion_effects}
+
+          {:error, promotion_writes, next} ->
+            {writes ++ promotion_writes, next, effects}
+
+          :none ->
+            {writes, state, effects}
+        end
+
       entries = for {:append_entry, entry} <- writes, do: entry
 
       events = %ConversationEvents{
