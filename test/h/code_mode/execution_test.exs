@@ -29,31 +29,36 @@ defmodule H.CodeMode.ExecutionTest do
     calls = if is_function(calls, 1), do: calls.(root), else: calls
     {source, extra_opts} = Keyword.pop(extra_opts, :code_source, "live")
     {harness_id, extra_opts} = Keyword.pop(extra_opts, :harness_id, "coding")
+    {child_steps, extra_opts} = Keyword.pop(extra_opts, :child_steps, [])
 
     fake =
       start_supervised!(
         {Fake,
-         script: [
-           {:reply, [],
-            %{
-              content: [],
-              tool_calls: [
-                %{id: "outer", name: "code", arguments: %{"source" => source, "input" => calls}}
-              ],
-              finish_reason: "tool_calls"
-            }},
-           fn request, _emit ->
-             send(observer, {:final_request, request})
-
-             {:ok,
+         script:
+           [
+             {:reply, [],
               %{
-                content: [%{type: "text", text: "done"}],
-                tool_calls: [],
-                finish_reason: "stop",
-                usage: %{}
+                content: [],
+                tool_calls: [
+                  %{id: "outer", name: "code", arguments: %{"source" => source, "input" => calls}}
+                ],
+                finish_reason: "tool_calls"
               }}
-           end
-         ]}
+           ] ++
+             child_steps ++
+             [
+               fn request, _emit ->
+                 send(observer, {:final_request, request})
+
+                 {:ok,
+                  %{
+                    content: [%{type: "text", text: "done"}],
+                    tool_calls: [],
+                    finish_reason: "stop",
+                    usage: %{}
+                  }}
+               end
+             ]}
       )
 
     opts = [
@@ -155,6 +160,111 @@ defmodule H.CodeMode.ExecutionTest do
   end
 
   if System.get_env("H_CODE_MODE_RUNNER") do
+    test "native uncaught failure cancels owned work but leaves background work alive" do
+      admission = start_supervised!({H.CodeMode.Admission, name: nil})
+      observer = self()
+
+      child = fn request, _emit ->
+        prompt =
+          request.messages
+          |> Enum.filter(&(&1.role == "user"))
+          |> List.last()
+          |> Map.fetch!(:content)
+          |> hd()
+          |> Map.fetch!(:text)
+
+        send(observer, {:child_entered, prompt, self()})
+
+        receive do
+          :finish ->
+            {:ok,
+             %{
+               content: [%{type: "text", text: "child finished"}],
+               tool_calls: [],
+               finish_reason: "stop",
+               usage: %{}
+             }}
+        end
+      end
+
+      s =
+        stack(%{}, %{},
+          tools: [H.Tools.Code, H.Tools.Subagent, H.Tools.Read, H.Tools.WaitSignal],
+          code_mode_runtime: [admission: admission],
+          child_steps: [child, child],
+          code_source: """
+          const owned = tools.agents.wait({prompt: "owned", read_only: true});
+          await tools.agents.start({prompt: "background", read_only: true});
+          await tools.signals.wait({topic: "fail", timeout_ms: 10000});
+          throw new Error("root failure closes scope");
+          """
+        )
+
+      assert {:ok, _} = submit(s)
+      assert_receive {:child_entered, "owned", owned}, 10_000
+      assert_receive {:child_entered, "background", background}, 10_000
+      monitor = Process.monitor(owned)
+
+      assert {:ok, _} =
+               H.Session.Server.deliver_signal(s.server, %{
+                 request_id: "fail",
+                 topic: "fail",
+                 payload: nil
+               })
+
+      assert_receive {:final_request, request}, 10_000
+      [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+      assert result.is_error
+      assert hd(result.content).text =~ "root failure closes scope"
+      assert_receive {:DOWN, ^monitor, :process, ^owned, _}, 5_000
+      assert Process.alive?(background)
+      send(background, :finish)
+      state = await_terminal(s.server)
+      [outer] = for {_, task} <- state.tasks, task.kind == "tool_call", do: task
+      assert length(outer.memos["code_subagent_ownership"]) == 1
+      assert state.code_signal_waiters == %{}
+    end
+
+    test "native agents wait/start/await return exact identities without durable inner calls" do
+      admission = start_supervised!({H.CodeMode.Admission, name: nil})
+
+      s =
+        stack(%{}, %{},
+          tools: [H.Tools.Code, H.Tools.Subagent, H.Tools.Read],
+          code_mode_runtime: [admission: admission],
+          child_steps: [
+            {:reply, [], %{content: [%{type: "text", text: "owned answer"}]}},
+            {:reply, [], %{content: [%{type: "text", text: "background answer"}]}}
+          ],
+          code_source: """
+          const owned = await tools.agents.wait({prompt: "owned", read_only: true});
+          const launched = await tools.agents.start({prompt: "background", read_only: true});
+          const observed = await tools.agents.await({
+            session_id: launched.value.session_id,
+            request_id: launched.value.request_id
+          });
+          return {owned: owned.value, launched: launched.value, observed: observed.value};
+          """
+        )
+
+      assert {:ok, _} = submit(s)
+      assert_receive {:final_request, request}, 20_000
+      [result] = Enum.filter(request.messages, &(&1.role == "tool"))
+      refute result.is_error
+      value = JSON.decode!(hd(result.content).text)
+      assert value["owned"]["answer"] == "owned answer"
+      assert value["observed"]["answer"] == "background answer"
+      assert value["launched"]["session_id"] == value["observed"]["session_id"]
+      assert value["launched"]["request_id"] == value["observed"]["request_id"]
+      assert value["launched"]["conversation_id"] == "1"
+      state = await_terminal(s.server)
+      [outer] = for {_, t} <- state.tasks, t.kind == "tool_call", do: t
+      [owned] = outer.memos["code_subagent_ownership"]
+      assert owned["request_id"] == value["owned"]["request_id"]
+      refute owned["request_id"] == value["launched"]["request_id"]
+      assert Map.keys(owned) |> Enum.sort() == ~w(cleanup conversation_id request_id session_id)
+    end
+
     test "native signal wait and result-dependent write run concurrently without an inner task" do
       admission = start_supervised!({H.CodeMode.Admission, name: nil})
 

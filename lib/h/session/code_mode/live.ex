@@ -73,6 +73,7 @@ defmodule H.Session.CodeMode.Live do
           context =
             context
             |> Map.put(:env, env)
+            |> Map.put(:code_mode_fence, fence)
             |> Map.put(:code_mode_capabilities, dispatch.scope.capabilities)
             |> Map.put(:code_mode_tools, dispatch.scope.tools)
             |> Map.drop([:code_mode_call, :code_mode_call_start])
@@ -285,6 +286,13 @@ defmodule H.Session.CodeMode.Live do
 
       {:error, output} ->
         tool_error(Result.from_output("$discover", output))
+    end
+  end
+
+  defp execute(%{module: H.Tools.Subagent} = dispatch, context) do
+    case H.Session.CodeMode.LiveSubagents.call(context.code_mode_fence, dispatch.args) do
+      {:ok, output} -> {:ok, Result.from_output(dispatch.function, output)}
+      {:error, _, _} = error -> error
     end
   end
 
