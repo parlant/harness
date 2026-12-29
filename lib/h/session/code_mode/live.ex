@@ -73,7 +73,8 @@ defmodule H.Session.CodeMode.Live do
          match?(%{pid: ^pid, task_id: id} when id == fence.task_id, worker) and
          match?(%{status: "running", checkpoint: %{"name" => "code"}}, task) and
          task.checkpoint["attempt_id"] == fence.attempt_id and not CodeMode.legacy?(task) and
-         Tool.selected?("code", state.docs[worker.conv_id]["agent"]["tools"]) do
+         Tool.selected?("code", state.docs[worker.conv_id]["agent"]["tools"]) and
+         not H.Session.Server.State.draining?(state) do
       if System.monotonic_time(:millisecond) < worker.deadline_mono_ms,
         do: {:ok, task, worker},
         else:
@@ -229,7 +230,7 @@ defmodule H.Session.CodeMode.Live do
       {status, output} when status in [:ok, :error] ->
         result = Result.from_output(dispatch.function, output)
 
-        if status == :error or result["is_error"] do
+        if status == :error do
           tool_error(result)
         else
           {:ok, result}

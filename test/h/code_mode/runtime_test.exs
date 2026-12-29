@@ -127,6 +127,96 @@ defmodule H.CodeMode.RuntimeTest do
              )
   end
 
+  test "blocked callbacks are killed at the invocation deadline", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      read reply
+      """)
+
+    owner = self()
+    started = System.monotonic_time(:millisecond)
+
+    assert {:error, "runtime_timeout", _} =
+             Runtime.run(request("unused", %{"capabilities" => ["fs.read"]}),
+               executable: runner,
+               admission: admission,
+               timeout_ms: 1000,
+               call: fn _, _ ->
+                 send(owner, {:host_worker, self()})
+
+                 receive do
+                   :never -> {:ok, nil}
+                 end
+               end
+             )
+
+    assert System.monotonic_time(:millisecond) - started < 3000
+    assert_received {:host_worker, worker}
+    refute Process.alive?(worker)
+  end
+
+  test "native exit cancels a blocked host callback", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      exit 0
+      """)
+
+    owner = self()
+
+    assert {:error, "runtime_failed", _} =
+             Runtime.run(request("unused", %{"capabilities" => ["fs.read"]}),
+               executable: runner,
+               admission: admission,
+               call_start: fn pid ->
+                 send(owner, {:host_worker, pid})
+                 :ok
+               end,
+               call: fn _, _ ->
+                 receive do
+                   :never -> {:ok, nil}
+                 end
+               end
+             )
+
+    assert_received {:host_worker, worker}
+    refute Process.alive?(worker)
+  end
+
+  test "outer owner death terminates its linked host callback", %{admission: admission} do
+    runner =
+      runner("""
+      read request
+      echo '{"call":1,"function":"fs.read","arguments":{}}'
+      read reply
+      """)
+
+    owner = self()
+
+    outer =
+      spawn(fn ->
+        Runtime.run(request("unused", %{"capabilities" => ["fs.read"]}),
+          executable: runner,
+          admission: admission,
+          call: fn _, _ ->
+            send(owner, {:host_worker, self()})
+
+            receive do
+              :never -> {:ok, nil}
+            end
+          end
+        )
+      end)
+
+    assert_receive {:host_worker, worker}, 5000
+    monitor = Process.monitor(worker)
+    Process.exit(outer, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+  end
+
   defp runner(body) do
     path = Path.join(System.tmp_dir!(), "h-live-runner-#{System.unique_integer([:positive])}")
     File.write!(path, "#!/bin/sh\n" <> body)

@@ -33,13 +33,13 @@ defmodule H.Tool do
   @callback execute(args :: map(), context()) :: {:ok, tool_output()} | {:error, tool_output()}
 
   @doc """
-  Opts an already registered, trusted tool into Code Mode discovery and plans.
+  Opts an already registered, trusted tool into Code Mode discovery and live calls.
 
   Metadata is static installation data, never supplied by a model or workspace.
   The ID must be namespaced and unique; increment `version` when execution
   semantics change. Argument schema, replay policy and mutation facts come from
   the ordinary tool callbacks. No module name or runtime handle is serialized.
-  Removing or changing the contract fences persisted operations at dispatch.
+  Removing or changing the contract fences live calls at dispatch.
   This callback must be pure and bounded, like `parameters_schema/0`.
   """
   @callback code_mode() :: %{

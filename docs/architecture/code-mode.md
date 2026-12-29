@@ -150,7 +150,8 @@ schema references fail closed. Only currently granted registered bindings enter
 discovery. Unknown and denied IDs have the same unavailable result.
 
 Extension calls use `await tools.call("editor.buffer_summary", arguments)`; arbitrary
-namespace JS helpers are not generated. Unknown extension result details are not
+namespace helpers are also available for installed IDs; `tools.call` avoids any
+property-name conflicts. Unknown extension result details are not
 forwarded to JavaScript: bounded public text remains in `content` and `value`
 is null. The concrete editor-host extension registers an **Editor Code Mode**
 profile alongside its unchanged coding profile. Discovery describes the installed

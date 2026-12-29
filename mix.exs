@@ -133,7 +133,6 @@ defmodule H.MixProject do
           H.CodeMode.Admission,
           H.CodeMode.Catalogue,
           H.CodeMode.ExecutionView,
-          H.CodeMode.Plan,
           H.CodeMode.Result,
           H.CodeMode.Runtime
         ],

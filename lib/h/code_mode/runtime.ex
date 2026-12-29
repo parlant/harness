@@ -77,8 +77,8 @@ defmodule H.CodeMode.Runtime do
       ])
 
     try do
-      true = Port.command(port, encoded <> "\n")
       deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout)
+      true = Port.command(port, encoded <> "\n", [:nosuspend])
 
       receive_result(port, deadline, %{
         result: nil,
@@ -105,7 +105,7 @@ defmodule H.CodeMode.Runtime do
 
     receive do
       {^port, {:data, {:eol, line}}} when is_nil(state.result) ->
-        if remaining == 0 do
+        if System.monotonic_time(:millisecond) >= deadline do
           timeout()
         else
           handle_frame(port, deadline, state, line)
@@ -157,8 +157,76 @@ defmodule H.CodeMode.Runtime do
         )
 
       true ->
-        result = dispatch(Keyword.get(state.opts, :call), function, args)
-        reply_call(port, deadline, state, id, result)
+        case run_call(port, deadline, state.opts, function, args) do
+          {:reply, result} -> reply_call(port, deadline, state, id, result)
+          terminal -> terminal
+        end
+    end
+  end
+
+  # One linked, ephemeral host worker keeps the Port owner responsive. No inner
+  # task is persisted. The worker cannot dispatch until the coordinator binds
+  # its PID to the already-running outer attempt.
+  defp run_call(port, deadline, opts, function, args) do
+    owner = self()
+    token = make_ref()
+    callback = Keyword.get(opts, :call)
+
+    {pid, monitor} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.flag(:sensitive, true)
+
+          receive do
+            {^token, :go} ->
+              result = dispatch(callback, function, args)
+              send(owner, {token, result})
+
+              receive do
+                {^token, :stop} -> :ok
+              end
+          end
+        end,
+        [:link, :monitor]
+      )
+
+    try do
+      with :ok <- authorize_worker(Keyword.get(opts, :call_start), pid) do
+        if System.monotonic_time(:millisecond) >= deadline do
+          timeout()
+        else
+          send(pid, {token, :go})
+          await_call(port, deadline, token)
+        end
+      else
+        error -> {:reply, error}
+      end
+    after
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+      end
+    end
+  end
+
+  defp authorize_worker(nil, _pid), do: :ok
+  defp authorize_worker(callback, pid), do: callback.(pid)
+
+  defp await_call(port, deadline, token) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {^token, result} ->
+        {:reply, result}
+
+      {^port, {:exit_status, _}} ->
+        {:exited,
+         {:error, "runtime_failed",
+          "JavaScript runner exited during a host call. Prior effects may remain."}}
+    after
+      remaining -> timeout()
     end
   end
 
@@ -178,8 +246,7 @@ defmodule H.CodeMode.Runtime do
     do: {:error, "bridge_unavailable", "Live tool calls require a session execution context."}
 
   defp reply_call(port, deadline, state, id, outcome) do
-    frame = call_response(id, outcome)
-    encoded = JSON.encode!(frame)
+    encoded = encode_response(id, outcome)
 
     encoded =
       if byte_size(encoded) + 1 <= @max_frame do
@@ -196,9 +263,21 @@ defmodule H.CodeMode.Runtime do
     if System.monotonic_time(:millisecond) >= deadline do
       timeout()
     else
-      true = Port.command(port, encoded <> "\n")
+      true = Port.command(port, encoded <> "\n", [:nosuspend])
       receive_result(port, deadline, %{state | calls: id})
     end
+  end
+
+  defp encode_response(id, outcome) do
+    JSON.encode!(call_response(id, outcome))
+  rescue
+    _ ->
+      JSON.encode!(
+        call_response(
+          id,
+          {:error, "invalid_tool_result", "Tool returned a non-JSON result."}
+        )
+      )
   end
 
   defp call_response(id, {:ok, value}), do: %{"call" => id, "ok" => true, "value" => value}

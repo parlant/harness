@@ -313,14 +313,16 @@ defmodule H.CodeMode.ExecutionTest do
     refute File.exists?(Path.join(s.root, "never"))
   end
 
-  test "catchable read and bash failures preserve actionable public error text" do
+  test "read failures reject while bash exit results retain actionable public evidence" do
     s =
       stack(
         [
           op("fs.read", %{"path" => "missing-file.txt"}),
           op("exec.bash", %{"command" => "printf 'fixture: invalid input\\n' >&2; exit 7"})
         ],
-        %{}, tools: [H.Test.CodeModeTool, H.Tools.Read, H.Tools.Bash])
+        %{},
+        tools: [H.Test.CodeModeTool, H.Tools.Read, H.Tools.Bash]
+      )
 
     assert {:ok, _} = submit(s)
     assert_receive {:final_request, request}, 5000
@@ -328,14 +330,12 @@ defmodule H.CodeMode.ExecutionTest do
     [read_error, bash_error] = JSON.decode!(hd(result.content).text)
     assert read_error["error"] == "not_found"
     assert read_error["message"] == "Failed to read missing-file.txt: file not found"
-    assert bash_error["error"] == "exit_code"
-    assert bash_error["message"] =~ "fixture: invalid input"
-    assert bash_error["message"] =~ "7"
-
-    for error <- [read_error, bash_error] do
-      assert byte_size(error["message"]) <= 8192
-      assert String.valid?(error["message"])
-    end
+    assert bash_error["is_error"]
+    assert bash_error["diagnostic"] == "exit_code"
+    assert bash_error["value"]["exit_code"] == 7
+    assert bash_error["value"]["content"] =~ "fixture: invalid input"
+    assert byte_size(read_error["message"]) <= 8192
+    assert String.valid?(read_error["message"])
   end
 
   test "catchable errors project public text only, use a fallback, and bound UTF-8 bytes" do
@@ -346,7 +346,9 @@ defmodule H.CodeMode.ExecutionTest do
           op("test.error", %{"mode" => "empty"}),
           op("test.error", %{"mode" => "long"})
         ],
-        %{}, tools: [H.Test.CodeModeTool, H.Test.CodeModeErrorTool])
+        %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeErrorTool]
+      )
 
     assert {:ok, _} = submit(s)
     assert_receive {:final_request, request}, 5000

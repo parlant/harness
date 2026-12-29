@@ -70,6 +70,14 @@ defmodule H.CodeMode.LiveAuthorizationTest do
              Live.authorize(request, self(), terminal)
   end
 
+  test "draining prevents starting another inner effect" do
+    {request, state} = fixture()
+    table = :ets.new(:code_drain_test, [:set, :public])
+    :ets.insert(table, {:draining, true})
+    state = Map.put(state, :maintenance_table, table)
+    assert {{:error, "stale_invocation", _}, ^state} = Live.authorize(request, self(), state)
+  end
+
   test "elapsed deadline rejects preparation and execution even while the worker is registered" do
     {request, state} = fixture()
     assert {{:ok, dispatch}, state} = Live.authorize(request, self(), state)

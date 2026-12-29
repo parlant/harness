@@ -79,6 +79,7 @@ defmodule H.Tools.Code do
       context
       |> Map.get(:code_mode_runtime, [])
       |> Keyword.put(:call, Map.get(context, :code_mode_call))
+      |> Keyword.put(:call_start, Map.get(context, :code_mode_call_start))
 
     case H.CodeMode.Runtime.run(request, opts) do
       {:ok, value} -> {:ok, output(value)}
