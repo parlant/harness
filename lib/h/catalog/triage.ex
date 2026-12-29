@@ -216,6 +216,7 @@ defmodule H.Catalog.Triage do
       |> apply_runtime_triage_transitions(existing, explicit_needs_attention?)
       |> merge_branch_triage(existing, updates)
       |> preserve_legacy_branch_dismissal(existing)
+      |> aggregate_branches()
 
     if runtime_changed?(existing, candidate) do
       updated =
@@ -238,6 +239,7 @@ defmodule H.Catalog.Triage do
       entry
       |> merge_branch_triage(entry, %{branches: branches})
       |> preserve_legacy_branch_dismissal(entry)
+      |> aggregate_branches()
     end
   end
 
@@ -273,7 +275,9 @@ defmodule H.Catalog.Triage do
         existing
         |> Map.merge(updates)
         |> propagate_branch_triage(updates[:needs_attention])
+        |> mark_visible_branches_for_attention(updates[:needs_attention])
         |> maybe_unarchive_for_attention(updates[:needs_attention])
+        |> aggregate_branches()
 
       if entry_changed?(existing, candidate) do
         {:ok, {:changed, Map.put(candidate, :updated_at, now)}}
@@ -308,11 +312,7 @@ defmodule H.Catalog.Triage do
           end
         end)
 
-      candidate = %{
-        existing
-        | branches: branches,
-          needs_attention: Enum.any?(branches, &(&1.needs_attention and not &1.archived))
-      }
+      candidate = %{existing | branches: branches} |> aggregate_branches()
 
       if entry_changed?(existing, candidate) do
         {:ok, {:changed, %{candidate | updated_at: now}}}
@@ -335,7 +335,7 @@ defmodule H.Catalog.Triage do
         end
 
       {:ok, existing} ->
-        candidate = build_archived_candidate(existing, archived?, opts)
+        candidate = build_archived_candidate(existing, archived?, opts) |> aggregate_branches()
 
         if entry_changed?(existing, candidate) do
           {:ok, {:changed, %{candidate | updated_at: now}}}
@@ -343,6 +343,70 @@ defmodule H.Catalog.Triage do
           {:ok, {:unchanged, existing}}
         end
     end
+  end
+
+  # Branch tips are authoritative once indexed. Running wins over retrying,
+  # retrying over sleeping, then errors and idle. An error on another tip can
+  # still demand attention while work is running. An archived tip contributes
+  # neither activity nor attention; a session archive overrides all tips.
+  def aggregate_branches(%{status: "quarantined"} = entry), do: entry
+  def aggregate_branches(%{status: "archived"} = entry), do: entry
+
+  def aggregate_branches(%{branches: branches} = entry)
+      when is_list(branches) and branches != [] do
+    if entry.archived do
+      %{
+        entry
+        | active: false,
+          attention: "idle",
+          activity_kind: nil,
+          activity_label: nil,
+          needs_attention: false,
+          next_wake_at: nil
+      }
+    else
+      visible = Enum.reject(branches, & &1.archived)
+      tip = Enum.min_by(visible, &branch_priority/1, fn -> nil end)
+      attention = if tip, do: tip.attention, else: "idle"
+      label = if tip, do: tip.activity_label, else: nil
+
+      active =
+        attention in @processing_attentions or
+          Enum.any?(visible, &(&1.attention in @processing_attentions))
+
+      %{
+        entry
+        | active: active,
+          attention: attention,
+          activity_label: label,
+          activity_kind:
+            if(entry.attention == attention and entry.activity_label == label,
+              do: entry.activity_kind,
+              else: nil
+            ),
+          next_wake_at:
+            if(Enum.any?(visible, &(&1.attention == "retrying")),
+              do: entry.next_wake_at,
+              else: nil
+            ),
+          needs_attention: Enum.any?(visible, & &1.needs_attention)
+      }
+    end
+  end
+
+  def aggregate_branches(entry), do: entry
+
+  defp branch_priority(%{attention: attention, id: id}) do
+    rank =
+      case attention do
+        "running" -> 0
+        "retrying" -> 1
+        "sleeping" -> 2
+        "error" -> 3
+        _ -> 4
+      end
+
+    {rank, id}
   end
 
   defp build_archived_candidate(existing, true, _opts) do
@@ -379,6 +443,7 @@ defmodule H.Catalog.Triage do
       | archived: false,
         needs_attention: next_needs_attention
     }
+    |> mark_visible_branches_for_attention(Keyword.get(opts, :needs_attention))
   end
 
   defp reconcile_branch_triage(updated, changes) do
@@ -562,10 +627,14 @@ defmodule H.Catalog.Triage do
           Map.get(previous, branch.id) ||
             if(branch.id == existing.root_conversation_id, do: existing)
 
+        archived =
+          if before && Map.has_key?(before, :id),
+            do: before.archived and branch.attention not in @processing_attentions,
+            else: branch.archived and branch.attention not in @processing_attentions
+
         needs_attention =
           cond do
-            candidate.archived -> false
-            before != nil and Map.get(before, :archived, false) -> false
+            candidate.archived or archived -> false
             branch.needs_attention -> true
             branch.attention in @processing_attentions -> false
             before == nil -> branch.attention == "error"
@@ -578,11 +647,7 @@ defmodule H.Catalog.Triage do
           branch
           | needs_attention: needs_attention,
             title: if(before && Map.has_key?(before, :id), do: before.title, else: branch.title),
-            archived:
-              if(before && Map.has_key?(before, :id),
-                do: before.archived and branch.attention not in @processing_attentions,
-                else: branch.archived
-              )
+            archived: archived
         }
       end)
 
@@ -608,6 +673,15 @@ defmodule H.Catalog.Triage do
   end
 
   defp propagate_branch_triage(entry, _), do: entry
+
+  defp mark_visible_branches_for_attention(entry, true) do
+    Map.update!(entry, :branches, fn branches ->
+      if branches,
+        do: Enum.map(branches, &if(&1.archived, do: &1, else: %{&1 | needs_attention: true}))
+    end)
+  end
+
+  defp mark_visible_branches_for_attention(entry, _), do: entry
 
   defp runtime_changed?(existing, candidate) do
     Enum.any?(@runtime_change_fields, fn key ->

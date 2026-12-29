@@ -8,6 +8,7 @@ defmodule H.Catalog.Wire do
 
   @spec wire_session(map(), keyword()) :: map()
   def wire_session(entry, opts \\ []) when is_map(entry) and is_list(opts) do
+    entry = H.Catalog.Triage.aggregate_branches(entry)
     status = Map.get(entry, :status) || "ok"
     env_id = Map.get(entry, :env_id) || "host"
     archived = status == "archived" or Map.get(entry, :archived) == true
