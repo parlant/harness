@@ -32,21 +32,35 @@ defmodule H.WorkspaceLease do
           :ok | {:error, {:workspace_busy, holder_key()}}
   def acquire(server \\ __MODULE__, workspace_key, holder_key, holder_pid)
       when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) do
+    acquire(server, workspace_key, holder_key, holder_pid, holder_pid)
+  end
+
+  @doc "Acquires a monitored lease with a separate runtime-only cancellation destination."
+  @spec acquire(server(), workspace_key(), holder_key(), pid(), pid()) ::
+          :ok | {:error, {:workspace_busy, holder_key()}}
+  def acquire(server, workspace_key, holder_key, holder_pid, stop_pid)
+      when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) and is_pid(stop_pid) do
     GenServer.call(
       server,
-      {:acquire, normalize_workspace_key(workspace_key), holder_key, holder_pid}
+      {:acquire, normalize_workspace_key(workspace_key), holder_key, holder_pid, stop_pid}
     )
   end
 
   @doc "Acquires a workspace lease, returning `{:error, :workspace_unavailable}` when `server` is unavailable."
   @spec safe_acquire(server() | nil, workspace_key(), holder_key(), pid()) ::
           :ok | {:error, {:workspace_busy, holder_key()} | :workspace_unavailable}
-  def safe_acquire(nil, _workspace_key, _holder_key, _holder_pid),
+  def safe_acquire(server, workspace_key, holder_key, holder_pid),
+    do: safe_acquire(server, workspace_key, holder_key, holder_pid, holder_pid)
+
+  @doc "Safely acquires a monitored lease with a separate cancellation destination."
+  @spec safe_acquire(server() | nil, workspace_key(), holder_key(), pid(), pid()) ::
+          :ok | {:error, {:workspace_busy, holder_key()} | :workspace_unavailable}
+  def safe_acquire(nil, _workspace_key, _holder_key, _holder_pid, _stop_pid),
     do: {:error, :workspace_unavailable}
 
-  def safe_acquire(server, workspace_key, holder_key, holder_pid)
-      when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) do
-    acquire(server, workspace_key, holder_key, holder_pid)
+  def safe_acquire(server, workspace_key, holder_key, holder_pid, stop_pid)
+      when is_valid_workspace_key(workspace_key) and is_pid(holder_pid) and is_pid(stop_pid) do
+    acquire(server, workspace_key, holder_key, holder_pid, stop_pid)
   catch
     :exit, _ -> {:error, :workspace_unavailable}
   end
@@ -155,10 +169,10 @@ defmodule H.WorkspaceLease do
   end
 
   @impl true
-  def handle_call({:acquire, canonical_cwd, holder_key, holder_pid}, from, state) do
+  def handle_call({:acquire, canonical_cwd, holder_key, holder_pid, stop_pid}, from, state) do
     case Map.get(state.leases, canonical_cwd) do
       nil ->
-        state = grant_lease(state, canonical_cwd, holder_key, holder_pid)
+        state = grant_lease(state, canonical_cwd, holder_key, {holder_pid, stop_pid})
         {:reply, :ok, state}
 
       %{holder_key: ^holder_key, pid: ^holder_pid} ->
@@ -168,7 +182,7 @@ defmodule H.WorkspaceLease do
         state =
           state
           |> revoke_lease(canonical_cwd, old_ref)
-          |> grant_lease(canonical_cwd, holder_key, holder_pid)
+          |> grant_lease(canonical_cwd, holder_key, {holder_pid, stop_pid})
 
         {:reply, :ok, state}
 
@@ -181,13 +195,13 @@ defmodule H.WorkspaceLease do
             |> revoke_lease(canonical_cwd, old_ref)
             |> handoff(canonical_cwd)
 
-          handle_call({:acquire, canonical_cwd, holder_key, holder_pid}, from, state)
+          handle_call({:acquire, canonical_cwd, holder_key, holder_pid, stop_pid}, from, state)
         end
     end
   end
 
   def handle_call({:acquire_or_wait, cwd, holder_key, pid, token}, from, state) do
-    case handle_call({:acquire, cwd, holder_key, pid}, from, state) do
+    case handle_call({:acquire, cwd, holder_key, pid, pid}, from, state) do
       {:reply, :ok, state} ->
         {:reply, :ok, state}
 
@@ -211,7 +225,7 @@ defmodule H.WorkspaceLease do
     waiter = Enum.find(waiters, &(&1.holder_key == holder_key and &1.token == token))
 
     case {Map.get(state.leases, cwd), waiter} do
-      {%{id: ^lease_id, holder_key: owner, pid: pid}, %{} = waiter} ->
+      {%{id: ^lease_id, holder_key: owner, stop_pid: pid}, %{} = waiter} ->
         unless match?({_, :file_review, _}, owner) do
           send(pid, {:stop_workspace_holder, cwd, owner, lease_id})
         end
@@ -263,12 +277,13 @@ defmodule H.WorkspaceLease do
     end
   end
 
-  defp grant_lease(state, canonical_cwd, holder_key, holder_pid) do
+  defp grant_lease(state, canonical_cwd, holder_key, {holder_pid, stop_pid}) do
     ref = Process.monitor(holder_pid)
 
     lease = %{
       holder_key: holder_key,
       pid: holder_pid,
+      stop_pid: stop_pid,
       ref: ref,
       id: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     }
@@ -318,7 +333,7 @@ defmodule H.WorkspaceLease do
         state = remove_waiters(state, cwd, &(&1.ref == waiter.ref))
 
         if Process.alive?(waiter.pid) do
-          state = grant_lease(state, cwd, waiter.holder_key, waiter.pid)
+          state = grant_lease(state, cwd, waiter.holder_key, {waiter.pid, waiter.pid})
           send(waiter.pid, {:workspace_lease_granted, waiter.token})
           state
         else

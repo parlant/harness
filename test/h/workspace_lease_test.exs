@@ -8,6 +8,56 @@ defmodule H.WorkspaceLeaseTest do
     {:ok, server: server}
   end
 
+  test "separate stop routing retains callback monitoring, unique holders and lease fencing", %{
+    server: server
+  } do
+    owner = self()
+
+    callback =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+          message -> send(owner, {:wrong_destination, message})
+        end
+      end)
+
+    on_exit(fn -> Process.exit(callback, :kill) end)
+    cwd = {"host", "/tmp/code-mode-lease"}
+    holder = {"session", 1, {:code_mode, make_ref()}}
+    sibling = {"session", 1, {:code_mode, make_ref()}}
+    waiter = {"waiter", 1}
+    token = make_ref()
+
+    assert :ok = WorkspaceLease.safe_acquire(server, cwd, holder, callback, self())
+
+    assert {:error, {:workspace_busy, ^holder}} =
+             WorkspaceLease.safe_acquire(server, cwd, sibling, self(), self())
+
+    assert :ok = WorkspaceLease.safe_release(server, cwd, sibling)
+
+    assert {:error, {:workspace_busy, ^holder}} =
+             WorkspaceLease.safe_acquire(server, cwd, sibling, self(), self())
+
+    assert {:waiting, ^holder, lease_id} =
+             WorkspaceLease.acquire_or_wait(server, cwd, waiter, self(), token)
+
+    assert {:error, :stale_wait} = WorkspaceLease.stop_holder(server, cwd, waiter, token, "old")
+    assert :ok = WorkspaceLease.stop_holder(server, cwd, waiter, token, lease_id)
+    assert_receive {:stop_workspace_holder, ^cwd, ^holder, ^lease_id}
+    refute_received {:wrong_destination, _}
+    assert WorkspaceLease.current?(server, cwd, holder, lease_id)
+    refute_received {:workspace_lease_granted, _}
+
+    monitor = Process.monitor(callback)
+    send(callback, :stop)
+    assert_receive {:DOWN, ^monitor, :process, ^callback, :normal}
+    assert_receive {:workspace_lease_granted, ^token}
+    refute WorkspaceLease.current?(server, cwd, holder, lease_id)
+
+    assert {:error, :stale_wait} =
+             WorkspaceLease.stop_holder(server, cwd, waiter, token, lease_id)
+  end
+
   describe "acquire/4" do
     test "grants a lease on an unheld workspace and allows same holder re-entry", %{
       server: server

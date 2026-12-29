@@ -355,6 +355,14 @@ defmodule H.Session.Server.DrainBatch do
     end
   end
 
+  defp stage_single_item(
+         {:stop_workspace_holder, cwd, {_, _, {:code_mode, _}} = holder, lease_id},
+         state,
+         _staged_rev
+       ) do
+    H.Session.Server.WorkspaceWait.stage_code_stop(cwd, holder, lease_id, state)
+  end
+
   defp stage_single_item({:stop_workspace_holder, cwd, holder, lease_id}, state, _staged_rev) do
     Commands.stage_stop_workspace_holder(cwd, holder, lease_id, state)
   end

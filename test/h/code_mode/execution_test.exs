@@ -605,6 +605,62 @@ defmodule H.CodeMode.ExecutionTest do
     refute File.exists?(Path.join(s.root, "never"))
   end
 
+  test "workspace stop routes to coordinator, fences the lease, and cancels only its invocation" do
+    s =
+      stack(
+        [
+          op("test.gated_write", %{"path" => "counter", "content" => "once"}),
+          op("test.gated_write", %{"path" => "never", "content" => "bad"})
+        ],
+        %{},
+        tools: [H.Test.CodeModeTool, H.Test.CodeModeGatedWrite],
+        code_source: "delegated"
+      )
+
+    Registry.register(H.CodeMode.TestObservers, s.sid, nil)
+    assert {:ok, _} = submit(s)
+    assert_receive {:effect_written, child}, 5000
+    state = :sys.get_state(s.server)
+    [outer_task] = Enum.filter(Map.values(state.tasks), &(&1.kind == "tool_call"))
+    [%{pid: owner}] = Map.values(state.workers)
+    lease = s.opts[:workspace_lease]
+    key = {"host", s.root}
+    token = make_ref()
+    waiter = {"waiting-session", 1}
+
+    assert {:waiting, holder, lease_id} =
+             H.WorkspaceLease.acquire_or_wait(lease, key, waiter, self(), token)
+
+    assert {sid, 1, {:code_mode, %{pid: ^child, task_id: tid}}} = holder
+    assert sid == s.sid
+    assert tid == outer_task.id
+    lease_state = :sys.get_state(lease)
+    assert lease_state.leases[key].pid == child
+    assert lease_state.leases[key].stop_pid == s.server
+
+    send(s.server, {:stop_workspace_holder, key, holder, "stale-generation"})
+    assert :sys.get_state(s.server).tasks[tid].status == "running"
+    assert Process.alive?(child)
+    assert Process.alive?(owner)
+    owner_ref = Process.monitor(owner)
+    child_ref = Process.monitor(child)
+    assert :ok = H.WorkspaceLease.stop_holder(lease, key, waiter, token, lease_id)
+    assert_receive {:DOWN, ^owner_ref, :process, ^owner, _}, 5000
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 5000
+    assert_receive {:workspace_lease_granted, ^token}, 5000
+    state = :sys.get_state(s.server)
+    assert state.tasks[tid].status == "terminal"
+    assert state.tasks[tid].outcome["reason"] == "workspace_handoff"
+    refute File.exists?(Path.join(s.root, "never"))
+    assert File.read!(Path.join(s.root, "counter")) == "once"
+    assert_receive {:final_request, _}, 5000
+    settled = await_terminal(s.server)
+    send(s.server, {:stop_workspace_holder, key, holder, lease_id})
+    after_stale = :sys.get_state(s.server)
+    assert after_stale.tasks == settled.tasks
+    assert after_stale.seq == settled.seq
+  end
+
   test "outer abort kills delegated callback and releases its worker-monitored lease" do
     s =
       stack(

@@ -41,13 +41,66 @@ defmodule H.Session.CodeMode.Live do
       # Never use the conversation-reentrant lease key for concurrent callbacks.
       # This identity is runtime-only and unique even for direct evaluator calls.
       dispatch =
-        Map.put(dispatch, :holder, {state.session_id, worker.conv_id, {:code_mode, make_ref()}})
+        Map.merge(dispatch, %{
+          holder:
+            {state.session_id, worker.conv_id,
+             {:code_mode,
+              %{
+                incarnation: fence.incarnation,
+                task_id: fence.task_id,
+                attempt_id: fence.attempt_id,
+                pid: pid,
+                token: make_ref()
+              }}},
+          stop_pid: self()
+        })
 
       reply = if request.phase == :prepare, do: {:ok, dispatch}, else: :ok
       {reply, state}
     else
       {:error, _, _} = error -> {error, state}
     end
+  end
+
+  # Stop requests use the full ephemeral holder and exact lease generation.
+  # Do not gate cancellation on grants/deadlines/drain: expired work must still
+  # be stoppable. Only this invocation's tool task is aborted, never its branch.
+  def stop_holder_target(cwd, holder, lease_id, state) do
+    with {:ok, tid, cid} <- stopping_invocation(holder, state),
+         :ok <- current_stop_lease(cwd, holder, lease_id, state) do
+      {:ok, tid, cid}
+    end
+  end
+
+  defp stopping_invocation(
+         {sid, cid,
+          {:code_mode,
+           %{incarnation: incarnation, task_id: tid, attempt_id: attempt, pid: pid, token: token}}},
+         state
+       )
+       when is_pid(pid) and is_reference(token) do
+    case {state.workers[attempt], state.tasks[tid]} do
+      {%{task_id: ^tid, conv_id: ^cid} = worker,
+       %{
+         kind: "tool_call",
+         status: "running",
+         checkpoint: %{"name" => "code", "attempt_id" => ^attempt, "conversation_id" => ^cid}
+       }} ->
+        if sid == state.session_id and incarnation == state.incarnation and
+             (pid == worker.pid or is_map_key(worker.code_mode_call_pids, pid)) and
+             Process.alive?(pid), do: {:ok, tid, cid}, else: :stale
+
+      _ ->
+        :stale
+    end
+  end
+
+  defp stopping_invocation(_holder, _state), do: :stale
+
+  defp current_stop_lease(cwd, holder, lease_id, state) do
+    if WorkspaceLease.safe_current?(state.workspace_lease, cwd, holder, lease_id),
+      do: :ok,
+      else: :stale
   end
 
   defp call(fence, _context, "signals.wait", args) do
@@ -59,6 +112,7 @@ defmodule H.Session.CodeMode.Live do
     :exit, _ ->
       {:error, "interrupted", "Code invocation is no longer available. Submit new code."}
   end
+
 
   defp call(fence, context, function, args) do
     request = %{fence: fence, function: function, args: args, phase: :prepare}
@@ -261,7 +315,13 @@ defmodule H.Session.CodeMode.Live do
     if module.mutating?() do
       key = {dispatch.env_id, ExecutionEnv.cwd(env)}
 
-      case WorkspaceLease.safe_acquire(dispatch.lease_server, key, dispatch.holder, self()) do
+      case WorkspaceLease.safe_acquire(
+             dispatch.lease_server,
+             key,
+             dispatch.holder,
+             self(),
+             dispatch.stop_pid
+           ) do
         :ok ->
           {:ok, key}
 

@@ -160,7 +160,7 @@ defmodule H.CodeMode.LiveAuthorizationTest do
     assert {{:ok, a}, state} = Live.authorize(request, first, state)
     assert {{:ok, b}, state} = Live.authorize(request, second, state)
     assert {{:ok, c}, _} = Live.authorize(request, first, state)
-    assert {"test", 1, {:code_mode, token}} = a.holder
+    assert {"test", 1, {:code_mode, %{token: token}}} = a.holder
     assert is_reference(token)
     assert a.holder != b.holder
     assert a.holder != c.holder
@@ -175,6 +175,55 @@ defmodule H.CodeMode.LiveAuthorizationTest do
 
     assert {:error, {:workspace_busy, ^holder}} =
              H.WorkspaceLease.acquire(lease, key, c.holder, second)
+  end
+
+  test "stop holder validates exact lease and invocation and targets only the outer tool" do
+    {request, state} = fixture()
+    lease = start_supervised!({H.WorkspaceLease, name: nil})
+    state = %{state | workspace_lease: lease}
+    child = parked_child()
+    assert {:ok, state} = Live.delegate(request.fence, child, self(), state)
+    assert {{:ok, dispatch}, state} = Live.authorize(request, child, state)
+    holder = dispatch.holder
+    cwd = {"host", System.tmp_dir!()}
+    assert dispatch.stop_pid == self()
+    assert :ok = H.WorkspaceLease.acquire(lease, cwd, holder, child, self())
+    token = make_ref()
+
+    assert {:waiting, ^holder, lease_id} =
+             H.WorkspaceLease.acquire_or_wait(lease, cwd, {"waiter", 1}, self(), token)
+
+    assert {:ok, 2, 1} = Live.stop_holder_target(cwd, holder, lease_id, state)
+
+    assert :stale = Live.stop_holder_target(cwd, holder, "stale-generation", state)
+    assert :stale = Live.stop_holder_target({"host", "/different"}, holder, lease_id, state)
+    {sid, cid, {:code_mode, fence}} = holder
+
+    for key <- [:incarnation, :task_id, :attempt_id, :pid, :token] do
+      forged = {sid, cid, {:code_mode, Map.put(fence, key, make_ref())}}
+      assert :stale = Live.stop_holder_target(cwd, forged, lease_id, state)
+    end
+
+    for stale <- [
+          %{state | incarnation: 999},
+          put_in(state.tasks[2].status, "terminal"),
+          put_in(state.tasks[2].checkpoint["attempt_id"], 999),
+          put_in(state.workers[3].code_mode_call_pids, %{}),
+          %{state | workers: %{}}
+        ] do
+      assert :stale = Live.stop_holder_target(cwd, holder, lease_id, stale)
+
+      assert {:skip, ^stale} =
+               H.Session.Server.WorkspaceWait.stage_code_stop(cwd, holder, lease_id, stale)
+    end
+
+    # Expiry, revoked grants and drain must not prevent stopping existing work.
+    expired = put_in(state.workers[3].deadline_mono_ms, 0)
+    revoked = put_in(expired.docs[1]["agent"]["tools"], [])
+    assert {:ok, 2, 1} = Live.stop_holder_target(cwd, holder, lease_id, revoked)
+    assert :ok = H.WorkspaceLease.release(lease, cwd, holder)
+    assert_receive {:workspace_lease_granted, ^token}
+    assert :stale = Live.stop_holder_target(cwd, holder, lease_id, state)
   end
 
   test "delegation and child calls retain deadline, grants, drain and terminal checks" do

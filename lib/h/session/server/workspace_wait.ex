@@ -2,7 +2,7 @@ defmodule H.Session.Server.WorkspaceWait do
   @moduledoc "Signal-driven workspace admission. Waiting work has no execution attempt to replay."
 
   alias H.{Document, Storage, WorkspaceLease}
-  alias H.Session.Server.{State, Stream}
+  alias H.Session.Server.{StagedBatch, State, Stream, Tools}
 
   def acquire(cid, task, key, state) do
     token = make_ref()
@@ -76,6 +76,38 @@ defmodule H.Session.Server.WorkspaceWait do
 
     state
   end
+
+  @doc false
+  @spec stage_code_stop(term(), term(), term(), map()) ::
+          {:skip, map()} | {:batch, StagedBatch.t(), map()}
+  def stage_code_stop(cwd, holder, lease_id, state) do
+    case H.Session.CodeMode.Live.stop_holder_target(cwd, holder, lease_id, state) do
+      {:ok, tid, cid} ->
+        {writes, event, effects, state} =
+          Tools.stage_abort_single_tool(
+            state.tasks[tid],
+            cid,
+            "workspace_handoff",
+            state,
+            System.system_time(:millisecond)
+          )
+
+        staged = %StagedBatch{
+          raw_item: {:stop_workspace_holder, cwd, holder, lease_id},
+          writes: writes,
+          conv_events: %{cid => event},
+          effects: effects
+        }
+
+        {:batch, staged, state}
+
+      :stale ->
+        {:skip, state}
+    end
+  end
+
+  defp persist(cid, task, {sid, owner_cid, {:code_mode, _fence}}, lease_id, state),
+    do: persist(cid, task, {sid, owner_cid}, lease_id, state)
 
   defp persist(cid, task, {sid, :file_review, _ref}, lease_id, state),
     do: persist(cid, task, {sid, :file_review}, lease_id, state)
