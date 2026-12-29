@@ -12,11 +12,23 @@ The `hiweb` Phoenix workbench connects to H in-VM (`HWeb.Backend.InVM` in the na
 
 ## From inbox to conversation
 
-To preview the interface before installing H, open the [illustrated browser walkthrough](/demo/hiweb/). On your own machine, open `http://127.0.0.1:4200/inbox` and sign in with the owner token from `<data_dir>/auth.token`.
+To preview the interface before installing H, open the [illustrated browser walkthrough](/demo/hiweb/). With `H.app`, choose **Open H Web UI** to open the browser and sign in through a short-lived, single-use link. If the link expires, choose the menu action again. For a standalone daemon or manual fallback, open `http://127.0.0.1:4200/inbox` and enter the owner token from `<data_dir>/auth.token`; keep the token and sign-in link private.
 
-- Open **Workspaces**, browse to a project directory, and click **Start New Session** to launch a conversation there.
+- Open **Workspaces**, browse to a project directory, and choose **New session** to open the creation dialog there. Select the harness before submitting the dialog.
 - Open **Inbox** and filter by working directory, exact tag, or search text to return to an active session. `hiweb` keeps your active filters in the URL as you move between the inbox and a session.
-- Toggle **Show subsessions** to expand delegated subagent runs beneath their parent session.
+- Toggle **Subsessions** to expand delegated subagent runs beneath their parent session.
+
+## Triage individual branches
+
+**0.11.0 source candidate; native publication pending.** **Inbox** lists unarchived sessions; **Archived** lists archived sessions. Idle unloading leaves a session in Inbox. **Attention** includes sessions with an unread branch even while another branch runs or retries, and counts sessions once.
+
+Multi-branch sessions show each branch beneath the session, including the original. Open a branch row directly, use the pencil to name it, or open **Branch actions** to mark it **Done**, mark it for **Attention**, archive it, or restore it. Stop active work on a branch before archiving it. Session-level **Done** clears all its branch flags; **Next** prefers an actionable error branch. Retry backoff alone requires no operator action.
+
+Opening the session row resumes its unarchived branch with the newest committed entry or fork. Explicit branch links and already-open views keep their selected branch. Read [sessions and workspaces](/docs/sessions/#keep-the-inbox-useful) for the shared triage rules.
+
+## Choose Code Mode for a new session
+
+**0.11.0 source candidate; native publication pending.** Select **Code Mode** in the **New session** harness picker to opt into live async JavaScript tool calls. Existing sessions retain their harness. `discover` describes authorized tools without WASM; `code` can await host results and use them in later calls. [Configure the optional runner](/docs/setup/#try-code-mode-from-the-source-candidate) and [review authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority) before starting work.
 
 ## Follow a live turn
 
@@ -24,10 +36,10 @@ The session view pins the composer at the bottom while assistant replies and too
 
 ## Send a screenshot or text attachment
 
-Click **Attach file** next to **Send** and select a PNG, JPEG, or WebP image up to 2 MiB, or a UTF-8 text file up to 64 KiB. Check the preview for sensitive data, add your prompt in the composer, or click **Remove** to clear the selection. Make sure your selected model supports image inputs when attaching screenshots. Clicking **Send** commits the attachment and prompt to the conversation transcript and starts the turn.
+Choose **Attach files** in the composer or drop files onto it. Select PNG, JPEG, or WebP images up to 2 MiB each, or UTF-8 text files up to 64 KiB each. Check the preview for sensitive data, add your prompt in the composer, or click **Remove** to clear the selection. Make sure your selected model supports image inputs when attaching screenshots. Clicking **Send** commits the attachment and prompt to the conversation transcript and starts the turn.
 
 ## Review files and pin comments to diffs
 
-Click **Review files** from a workspace or conversation to open the file browser and diff viewer. Inspect the current working tree or select a local Git commit to pin a comment to an exact file path, revision, and line range. Follow [review a change in the browser](/docs/guides/file-review/) to comment on a deleted line, edit a working-tree file with a revision check, or save a review note before starting a model turn. For contributor details on the Phoenix app, read the [web client README](https://github.com/parlant/harness/blob/main/clients/web/README.md).
+Choose **Review files** from a workspace menu or the conversation's **Session actions** to open the file browser and diff viewer. Inspect the current working tree or select a local Git commit to pin a comment to an exact file path, revision, and line range. In the **0.11.0 source candidate; native publication pending**, the review URL retains the resolved commit selection across reloads. Follow [review a change in the browser](/docs/guides/file-review/) to comment on a deleted line, edit a working-tree file with a revision check, or save a review note before starting a model turn. For contributor details on the Phoenix app, read the [web client README](https://github.com/parlant/harness/blob/main/clients/web/README.md).
 
 To build an external client process against the HTTP and SSE API, follow [build a client](/docs/guides/build-a-client/).

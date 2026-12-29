@@ -10,17 +10,25 @@ Open **Review files** in `hiweb` to pin a review comment to an exact file path, 
 * Contents
 {:toc}
 
+## Keep a pinned review across reloads
+
+**0.11.0 source candidate; native publication pending.** The review URL keeps your selected file, source, Files/Changes/History tab, and open folder pages. History selections use the resolved commit hash, so reloading keeps the same snapshot even after HEAD moves. An unavailable commit shows an error; H leaves the working copy untouched and does not fetch missing history.
+
+The current browser tab also remembers display modes, wrapping, and recent viewport positions through best-effort sessionStorage. Clearing browser storage loses those preferences. Save file edits and comments before leaving: file contents, unsaved edits, and comment drafts are excluded from that browser storage, and reconnecting never replays writes. Read the [file review implementation reference](https://github.com/parlant/harness/blob/main/clients/web/README.md#review-working-files-and-commits) for the exact limits.
+
 ## Choose where the comment belongs
 
-- From an open session, click **Review files** to record your comments directly in that conversation branch.
-- From **Workspaces**, click **Review files** to open a dedicated review session for that directory (H reuses your latest empty review session if one already exists).
-- From **Inbox**, click **Files** on any session row to open file review inside that session.
+- From an open session, choose **Session actions -> Review files** to record your comments directly in that conversation branch.
+- From **Workspaces**, choose **Review files** in the folder menu to open a dedicated review session for that directory (H reuses your latest empty review session if one already exists).
+- From **Inbox**, choose **Files** in a session or branch row's actions to open review there.
 
 ## Read a file beside its conversation
 
 An assistant reply can link a working file with Markdown such as
 `[Read the guide](workspace:docs/guide.md)`. Open it to preview the file without
-leaving your branch. On a phone, close the preview to return to the transcript.
+leaving your branch. This link reads the current working file when opened; it
+captures no snapshot when the reply is written. On a phone, close the preview
+to return to the transcript.
 Type `/review docs/guide.md` to open the same pane from the composer. This pane
 is read-only; choose **Open full review** to edit or leave comments.
 
@@ -41,4 +49,4 @@ Switch the review mode to **Working tree**, where **HEAD** and **Diff** compare 
 
 If another process or agent turn modified the file while you were editing, `hiweb` blocks the save so you do not overwrite the newer file. Copy your draft text, reload the current file from disk, and apply your change against the updated contents.
 
-Full-document editing, Markdown preview, diffs and line comments remain bounded to 512 KiB of UTF-8 text. Larger working-tree text files open as read-only byte chunks; there is no large-file edit or Git-history paging. The browser skips symlinks and `.git/`. See the [web client reference](https://github.com/parlant/harness/blob/main/clients/web/README.md) for implementation details.
+Full-document editing, Markdown preview, diffs and line comments remain bounded to 512 KiB of UTF-8 text. Larger working-tree text files open as read-only byte chunks; there is no large-file edit or Git-history file paging. The browser skips symlinks and `.git/`. See the [web client reference](https://github.com/parlant/harness/blob/main/clients/web/README.md) for implementation details.

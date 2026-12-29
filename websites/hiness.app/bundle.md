@@ -42,17 +42,18 @@ ssh-keygen -Y verify -f release-signers \
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-Mount the disk image, copy `H.app` into `/Applications`, clear the browser quarantine attribute if present, and launch the menu-bar supervisor:
+Production releases are Developer ID-signed, notarized, and stapled. Mount the disk image, copy `H.app` into `/Applications`, and launch it with Gatekeeper checks enabled:
 
 ```sh
 hdiutil attach H-v0.10.0-darwin-arm64.dmg -nobrowse -mountpoint /Volumes/H
 ditto /Volumes/H/H.app /Applications/H.app
 hdiutil detach /Volumes/H
-xattr -dr com.apple.quarantine /Applications/H.app
 open /Applications/H.app
 ```
 
-After launch, click **H -> Copy Owner Sign-In Token** (`⌘C`) to authenticate `http://127.0.0.1:4200/inbox`, and click **H -> Install 'hi' Command Line Tool...** to symlink `hi`, `hi-import`, and `hi-mcp` onto your `PATH`. The `hi-mcp` CLI contacts explicitly configured HTTPS MCP APIs; see the [CLI setup](https://github.com/parlant/harness/blob/v0.10.0/docs/hi/mcp.md).
+H.app opens your browser and signs you in through a short-lived, single-use link. If you reach the login screen, choose **H -> Open H Web UI** again. Use **H -> Copy Owner Sign-In Token** (`⌘C`) for manual fallback only; keep both the token and sign-in link private. Choose **H -> Install 'hi' Command Line Tool...** to symlink `hi`, `hi-import`, and `hi-mcp` onto your `PATH`. The `hi-mcp` CLI contacts explicitly configured HTTPS MCP APIs; see the [CLI setup](https://github.com/parlant/harness/blob/v0.10.0/docs/hi/mcp.md).
+
+If macOS blocks the app, check the download source and run the signature and Gatekeeper checks below before proceeding. Keep quarantine attributes intact; do not bypass a failed verification. See the [tracked release verification procedure](https://github.com/parlant/harness/blob/main/docs/releasing.md) for signing and notarization checks.
 
 ## Set up workspace access
 
@@ -84,7 +85,7 @@ When you open `/Applications/H.app`, macOS launches the compiled Swift executabl
 
 1. **Data directory preparation**: `HApp` resolves `H_DATA_DIR` (defaulting to `~/.local/share/h`) and creates it with owner-only `0700` permissions if absent.
 2. **External daemon detection**: `HApp` reads `~/.local/share/h/daemon.json` and checks whether the recorded PID is alive. When a LaunchAgent or terminal daemon is already serving that store, `H.app` attaches to it (`Status: Running (external daemon)`) rather than spawning a conflicting VM.
-3. **Managed daemon startup**: When no daemon is active, `H.app` launches `Contents/Resources/harness/bin/h-daemon --data-dir ~/.local/share/h`, routes output to `~/.local/share/h/h-daemon.log` (`0600`), waits for readiness, and opens `http://127.0.0.1:4200/inbox` in your default browser.
+3. **Managed daemon startup**: When no daemon is active, `H.app` launches `Contents/Resources/harness/bin/h-daemon --data-dir ~/.local/share/h`, routes output to `~/.local/share/h/h-daemon.log` (`0600`), waits for readiness, and opens a short-lived sign-in link in your default browser that leads to `http://127.0.0.1:4200/inbox`.
 
 Inspect the full launcher implementation in [`packaging/macos/HApp.swift`](https://github.com/parlant/harness/blob/main/packaging/macos/HApp.swift) and the bundle metadata in [`packaging/macos/Info.plist.in`](https://github.com/parlant/harness/blob/main/packaging/macos/Info.plist.in).
 
@@ -124,6 +125,8 @@ ssh-keygen -Y verify -f release-signers \
   -s SHA256SUMS.sig < SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
 codesign --verify --deep --strict --verbose=2 /Applications/H.app
+spctl --assess --type execute --verbose=2 /Applications/H.app
+xcrun stapler validate /Applications/H.app
 ```
 
 To uninstall `H.app`, choose **Stop Daemon & Quit H** (`⌘Q`) in the menu bar, move `/Applications/H.app` to the Trash, and remove the `hi` and `hi-import` symlinks from your `PATH` bin directory. Your session history and credentials remain in `~/.local/share/h` until you delete that directory explicitly.

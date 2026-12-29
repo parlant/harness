@@ -27,7 +27,9 @@ mix archive.install https://gitlab.com/parlant-co/harness/-/releases/v0.10.0/dow
 mix h.setup --service
 ```
 
-- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/v0.10.0), drag `H.app` to `/Applications`, and launch it. `H.app` starts its embedded daemon on `~/.local/share/h`, opens `http://127.0.0.1:4200/inbox`, and provides menu-bar commands to copy the owner sign-in token, link `hi` into a writable directory on `PATH`, or drain and restart the daemon.
+- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/v0.10.0), drag `H.app` to `/Applications`, and launch it. Production macOS releases are Developer ID-signed, notarized, and stapled; keep Gatekeeper checks enabled. `H.app` starts or attaches to the daemon on `~/.local/share/h` and opens the browser with a short-lived, single-use sign-in link. If you reach the login screen, choose **Open H Web UI** again or use **Copy Owner Sign-In Token** as a fallback. The menu also links `hi` onto `PATH` and drains and restarts the daemon.
+
+If macOS blocks a downloaded app, verify its source, signature, and notarization before proceeding. Follow the [macOS install and verification guide](https://hiness.app/bundle/#install-and-verify-happ-on-macos); leave quarantine attributes intact.
 
 To verify a release archive manually before extracting, check `SHA256SUMS.sig` against [`packaging/keys/release-signers`](https://github.com/parlant/harness/blob/main/packaging/keys/release-signers):
 
@@ -53,6 +55,24 @@ hi daemon start
 Keep `hi daemon start` running in its terminal. Open a second terminal, add the bundle's absolute `dist/harness/bin` directory to `PATH`, and run `hi daemon status` to confirm the client reaches the daemon. Open `http://127.0.0.1:4200/inbox` in your browser and sign in with the token stored in `${H_DATA_DIR:-$HOME/.local/share/h}/auth.token`.
 
 To install your source build into `~/.local/opt/harness/current` for daily use, follow [manage the daemon](/docs/daemon/).
+
+## Try Code Mode from the source candidate
+
+**0.11.0 source candidate; native publication pending.** Keep the verified 0.10.0 downloads above for the published release. Existing sessions retain their harness; create a new session to opt in.
+
+Build the optional `hi-code-mode` runner using the [native build instructions](https://github.com/parlant/harness/blob/main/native/code_mode/README.md), then set its absolute path in the daemon's environment before starting the daemon:
+
+```sh
+export H_CODE_MODE_RUNNER=/absolute/path/to/hi-code-mode
+```
+
+Choose **Code Mode** in the web **New session** harness picker, or run:
+
+```sh
+hi --harness code_mode
+```
+
+Ask for an authorized tool lookup to check `discover` without running WASM. Execution through `code` requires the live v2 runner; an absent or incompatible runner reports an error, with no Node or Elixir fallback. Read the [live API contract](https://github.com/parlant/harness/blob/main/docs/architecture/code-mode.md) and [interruption boundary](/docs/security/#run-code-mode-with-delegated-tool-authority) before asking it to change files or run commands.
 
 ## Develop from source instead
 

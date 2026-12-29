@@ -28,14 +28,15 @@ Run `/cwd` in `hi` to check the session's bound workspace path. If a checkout ha
 
 ## Keep the inbox useful
 
-Run `hi inbox` or open the web inbox to see workspace summaries without waking dormant sessions. The catalog distinguishes four runtime states:
+Run `hi inbox` or open the web inbox to see workspace summaries without waking dormant sessions. The following branch controls describe the **0.11.0 source candidate; native publication is pending**. Published downloads remain on 0.10.0.
 
-- `running`: a model turn or tool call is actively executing.
-- `retrying`: a retryable provider error occurred and H has already armed a backoff timer for the next attempt.
-- `failed`: a turn stopped on an error that requires your action.
-- `idle`: no generation is active.
+Each branch has its own title, archive flag, status, and read flag in the catalog. A session can need attention for one branch while another runs or retries. `retrying` means active provider backoff with a scheduled next attempt; inspect `error` for a stopped run and `sleeping` for parked work. Marking a branch read clears its attention flag while preserving its failure reason and history.
 
-H tracks `needs_attention` as a separate triage flag so you can clear items you have reviewed (`/attention off`) without stopping active work. In `hi inbox`, press `Tab` to jump between attention rows, `Space` to toggle the attention flag, `Enter` to open the selected session, and `a` to switch between **Inbox** and **All**.
+Open a branch row in web **Inbox** to go directly there. Use its pencil control to name it and **Branch actions** to choose **Done**, **Attention**, **Archive**, or **Unarchive**. Session-level **Done** clears all branch attention flags. **Next** prefers an actionable error branch. Counts remain per session.
+
+In `hi inbox`, press `Tab` to jump between attention sessions, `Space` to toggle whole-session attention, and `a` to switch between **Inbox** and **All**. Press `b` to cycle the selected session's branches, then `Enter` to open that branch. Use uppercase `N` to name it, `R` to mark it read, `M` to toggle attention, or `Z` to archive or restore it.
+
+Opening a session without an explicit branch resumes the unarchived branch with the newest committed entry or fork, falling back to the newest branch when all are archived. Client visits do not change this choice or retarget an already-open branch. Archiving a branch removes it from default resume selection while preserving its history and explicit links. Stop its active work before archiving; a new run on it restores it.
 
 Inside a session, run `/abort` to stop the active generation on the current branch, or `/stop` to stop work across **all** branches in the session. Run `/archive` to unload an idle session from the active inbox while keeping its history in **All** (`/archive force` stops active work first). You can resume any native archived session by sending a new prompt, whereas [imported pi archives](/docs/guides/import/) remain read-only for reference.
 
@@ -49,4 +50,4 @@ Mutating coding tools (`write`, `edit`, and `bash`) acquire a workspace writer l
 
 When two sessions need to edit files in parallel, give each session its own [Git worktree](/docs/guides/subagents/#run-parallel-edits-in-separate-worktrees).
 
-[Session and workspace protocol specification](https://github.com/parlant/harness/blob/main/docs/protocol.md)
+[Session, branch triage, and workspace protocol specification](https://github.com/parlant/harness/blob/main/docs/protocol.md)

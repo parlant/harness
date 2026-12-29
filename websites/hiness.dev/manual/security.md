@@ -12,7 +12,7 @@ H runs on your machine, executes host tools with your OS user's filesystem and s
 
 ## Protect the owner and the store
 
-- Guard `<data_dir>/auth.token` as full owner authority for the daemon. Anyone holding the token can start turns that execute host tools. Keep the token out of URLs, screenshots, issue reports, and transcripts. Every request over `<data_dir>/api.sock` and the HTTP listener requires authentication.
+- Guard `<data_dir>/auth.token` as full owner authority for the daemon. Anyone holding the token can start turns that execute host tools. Keep the token out of URLs, screenshots, issue reports, and transcripts. Use **Open H Web UI** in `H.app` for automatic browser sign-in through a short-lived, single-use code; keep that sign-in link private too. Use **Copy Owner Sign-In Token** only when manual login is needed. See the [H.app sign-in implementation](https://github.com/parlant/harness/blob/main/packaging/macos/HApp.swift). Every request over `<data_dir>/api.sock` and the HTTP listener requires authentication.
 - Keep `<data_dir>` owned by your OS account. H creates `<data_dir>/credentials/` with mode `0700` and credential files with mode `0600` so other local users cannot read them; processes running under your own OS user share the same account boundary.
 - Enter API keys only through the masked `/key set` prompt in `hi` or the write-only controls in `hiweb` **Account settings**. Keep secrets out of shell history and `extensions.json`. If a key leaks, revoke it with the provider and save a new one. When a Codex token expires, run `hi login` to issue a fresh grant.
 
@@ -27,6 +27,14 @@ When adding a custom endpoint in `openai-compatible.json`, give each service a d
 File reads, shell output, review comments, and composer attachments enter the session transcript and travel to the active model provider on subsequent turns. Check files, screenshots, and imported transcripts for secrets before attaching them or asking the agent to read them.
 
 The web file browser and bounded file API enforce workspace path checks, while host coding tools such as `bash`, `read`, `write`, and `edit` execute with your OS user's permissions. A workspace writer lease coordinates concurrent mutating tools inside H for a target directory; run untrusted repositories inside a dedicated OS account, container, or virtual machine when you need hard process isolation.
+
+## Run Code Mode with delegated tool authority
+
+**0.11.0 source candidate; native publication pending.** Opt into the `code_mode` harness for live async JavaScript tool calls. The guest has no ambient filesystem, network, package imports, or provider credentials. Current host grants govern each delegated call; authorized host tools still run with their existing permissions. Discovery describes available tools and grants no extra authority.
+
+Approval-required inner calls return `approval_required` before an effect; use the direct tool's approval UI. Contended mutations return `workspace_busy`; an inner call does not park a workspace waiter. The invocation has a 120-second runtime deadline, so use direct `wait_signal` and `subagent` controls for longer parked waits.
+
+Live calls have no per-call durable checkpoints or resumable JavaScript stack. Interrupted JavaScript is never automatically restarted. A tool effect may have happened even when its result was lost; inspect the external state before explicitly retrying unsafe work. Catching an error does not roll back earlier effects. Read the [Code Mode contract and limits](https://github.com/parlant/harness/blob/main/docs/architecture/code-mode.md) before enabling it.
 
 ## Review executable extensions before enabling them
 
