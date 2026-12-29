@@ -13,7 +13,8 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "websites"
 VERSION = "0.10.0"
-HEX_VERSION = VERSION
+# Native and Hex publication may complete at different times.
+HEX_VERSION = "0.10.0"
 SOURCE_REFERENCE_VERSION = "0.11.0"
 
 
