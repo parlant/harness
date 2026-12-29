@@ -151,7 +151,10 @@ defmodule H.Tools.DiscoverTest do
       %{"op" => "describe", "ids" => ["fs.read", "fs.write"], "limit" => 1}
     ]
 
-    assert {:ok, expected} = Catalogue.batch(requests, scope)
+    catalogue_requests =
+      List.replace_at(requests, 1, %{"op" => "namespace", "name" => "fs", "limit" => 1})
+
+    assert {:ok, expected} = Catalogue.batch(catalogue_requests, scope)
 
     assert {:ok, %{details: ^expected, content: [%{"text" => text}]}} =
              Discover.execute(%{"op" => "batch", "requests" => requests}, context)

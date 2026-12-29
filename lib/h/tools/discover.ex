@@ -186,7 +186,20 @@ defmodule H.Tools.Discover do
     Catalogue.describe(ids, scope, opts)
   end
 
-  defp dispatch(%{op: "batch", requests: requests}, scope), do: Catalogue.batch(requests, scope)
+  defp dispatch(%{op: "batch", requests: requests}, scope) do
+    # Catalogue's batch wire contract names the exact namespace with "name";
+    # the model-facing tool consistently uses "namespace" for both operations.
+    requests =
+      Enum.map(requests, fn
+        %{"op" => "namespace", "namespace" => name} = request ->
+          request |> Map.delete("namespace") |> Map.put("name", name)
+
+        request ->
+          request
+      end)
+
+    Catalogue.batch(requests, scope)
+  end
 
   defp dispatch(request, scope) do
     opts = request |> Map.take([:namespace, :cursor, :limit]) |> Map.to_list()
