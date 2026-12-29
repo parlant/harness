@@ -1827,7 +1827,7 @@ mod tests {
             write_json_response(
                 &mut s3,
                 "200 OK",
-                r#"{"session":{"session_id":"sess-1","cwd":"/tmp/proj","root_conversation_id":"1"},"conversations":[{"id":"1","owner":"ownerless"},{"id":"2","parent":{"conversation_id":"1","at":"5"},"owner":"ownerless"}],"tasks":[]}"#,
+                r#"{"session":{"session_id":"sess-1","cwd":"/tmp/proj","root_conversation_id":"1","branches":[{"id":"2","title":"Review fix","archived":true} ]},"conversations":[{"id":"1","owner":"ownerless"},{"id":"2","parent":{"conversation_id":"1","at":"5"},"owner":"ownerless"}],"tasks":[]}"#,
             );
 
             // 4. Environments
@@ -1874,6 +1874,8 @@ mod tests {
                 assert_eq!(items[0].0, "1");
                 assert!(items[0].1.starts_with("* #1"));
                 assert_eq!(items[1].0, "2");
+                assert!(items[1].1.contains("Review fix"));
+                assert!(items[1].1.contains("[archived]"));
                 assert!(items[1].1.contains("forked from #1 @ #5"));
             }
             other => panic!("unexpected: {other:?}"),
