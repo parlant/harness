@@ -33,12 +33,28 @@ static JSRuntime *rt;
 static JSContext *ctx;
 static JSValue bridge, next_fn, reply_fn;
 static unsigned jobs, unhandled;
+#define REJECTION_LIMIT 256
+static JSValue rejected_promises[REJECTION_LIMIT], rejected_reasons[REJECTION_LIMIT];
+static int rejection_overflow;
 
 static void rejection(JSContext *context, JSValueConst promise,
                       JSValueConst reason, JS_BOOL handled, void *opaque) {
-    (void)context; (void)promise; (void)reason; (void)opaque;
-    if (handled) { if (unhandled) unhandled--; }
-    else unhandled++;
+    (void)opaque;
+    if (handled) {
+        for (unsigned i = 0; i < unhandled; i++) {
+            if (JS_StrictEq(context, promise, rejected_promises[i])) {
+                JS_FreeValue(context, rejected_promises[i]);
+                JS_FreeValue(context, rejected_reasons[i]);
+                unhandled--;
+                rejected_promises[i] = rejected_promises[unhandled];
+                rejected_reasons[i] = rejected_reasons[unhandled];
+                break;
+            }
+        }
+    } else if (unhandled < REJECTION_LIMIT) {
+        rejected_promises[unhandled] = JS_DupValue(context, promise);
+        rejected_reasons[unhandled++] = JS_DupValue(context, reason);
+    } else rejection_overflow = 1;
 }
 
 __attribute__((export_name("run")))
@@ -92,7 +108,11 @@ int step(void) {
         if (++jobs > 10000) return 4;
         if (JS_ExecutePendingJob(rt, &job_ctx) < 0) return 3;
     }
-    JSValue result = JS_Call(ctx, next_fn, bridge, 0, NULL);
+    if (rejection_overflow) return 2;
+    JSValue args[2] = {JS_NewBool(ctx, unhandled != 0),
+                       unhandled ? JS_DupValue(ctx, rejected_reasons[0]) : JS_UNDEFINED};
+    JSValue result = JS_Call(ctx, next_fn, bridge, 2, args);
+    JS_FreeValue(ctx, args[1]);
     if (JS_IsException(result)) return 3;
     if (JS_IsUndefined(result)) return 7;
     if (JS_IsNull(result)) return 4;
@@ -105,10 +125,5 @@ int step(void) {
     JS_FreeCString(ctx, text);
     JS_FreeValue(ctx, result);
     if (size >= 8 && memcmp(output, "{\"call\":", 8) == 0) return 6;
-    if (unhandled) {
-        const char *failure = "{\"ok\":false,\"error\":{\"code\":\"javascript_error\",\"message\":\"Code Mode javascript_error\"}}";
-        output_length = (uint32_t)strlen(failure);
-        memcpy(output, failure, output_length);
-    }
     return 0;
 }

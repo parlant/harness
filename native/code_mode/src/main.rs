@@ -305,8 +305,14 @@ fn validate_response(value: &Value) -> Result<(), Failure> {
                 .and_then(Value::as_object)
                 .ok_or(Failure::InvalidResult)?;
             if error.len() == 2
-                && error.get("code").is_some_and(Value::is_string)
-                && error.get("message").is_some_and(Value::is_string)
+                && error
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() <= 80)
+                && error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() <= 8192)
             {
                 Ok(())
             } else {
@@ -471,6 +477,18 @@ mod tests {
             validate(&serde_json::to_vec(&request).unwrap()),
             Err(Failure::SourceLimit)
         ));
+    }
+
+    #[test]
+    fn public_error_byte_limits() {
+        let error = |code: String, message: String| {
+            json!({
+                "ok": false, "error": {"code": code, "message": message}
+            })
+        };
+        assert!(validate_response(&error("c".repeat(80), "m".repeat(8192))).is_ok());
+        assert!(validate_response(&error("c".repeat(81), "message".into())).is_err());
+        assert!(validate_response(&error("code".into(), "☃".repeat(2731))).is_err());
     }
 
     #[test]

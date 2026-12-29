@@ -4,6 +4,10 @@
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const stringify = JSON.stringify;
   const descriptors = Object.getOwnPropertyDescriptors;
+  const descriptor = Object.getOwnPropertyDescriptor;
+  const defineProperty = Object.defineProperty;
+  const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+  const slice = Function.prototype.call.bind(String.prototype.slice);
   const keys = Object.keys;
   const symbols = Object.getOwnPropertySymbols;
   const prototype = Object.getPrototypeOf;
@@ -72,6 +76,44 @@
     return visit(value, 0);
   }
   const fail = code => '{"ok":false,"error":{"code":"' + code + '","message":"Code Mode ' + code + '"}}';
+  // Only primitive strings or own data properties are public diagnostics. Never
+  // read stack/cause, invoke accessors, coerce objects, or traverse prototypes.
+  // Proxy descriptor traps remain guest-bounded and run with the bridge closed.
+  function bounded(text, limit) {
+    let out = "", bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = charCodeAt(text, i);
+      let piece = text[i], size;
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = charCodeAt(text, i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          piece = slice(text, i, i + 2); i++; size = 4;
+        } else { piece = "\ufffd"; size = 3; }
+      } else if (c >= 0xdc00 && c <= 0xdfff) { piece = "\ufffd"; size = 3; }
+      else size = c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+      if (bytes + size > limit) break;
+      out += piece; bytes += size;
+    }
+    return out;
+  }
+  function ownString(value, key) {
+    try {
+      const d = descriptor(value, key);
+      if (d && hasOwn(d, "value") && typeof d.value === "string") return d.value;
+    } catch (_) {}
+    return undefined;
+  }
+  function diagnostic(reason, fallback) {
+    let code = fallback, message = "Code Mode " + fallback;
+    if (typeof reason === "string") message = reason;
+    else if (reason !== null && (typeof reason === "object" || typeof reason === "function")) {
+      const c = ownString(reason, "code"), m = ownString(reason, "message");
+      if (c !== undefined && c.length) code = c;
+      if (m !== undefined) message = m;
+    }
+    return '{"ok":false,"error":{"code":' + stringify(bounded(code, 80)) +
+      ',"message":' + stringify(bounded(message, 8192)) + '}}';
+  }
   return function (request) {
     const allowed = new SetCtor(request.capabilities);
     const queue = [];
@@ -80,7 +122,9 @@
     let outcome;
     function error(code, message) {
       const e = new ErrorCtor(message);
-      e.code = code;
+      const d = create(null);
+      d.value = code; d.enumerable = true; d.configurable = true; d.writable = true;
+      defineProperty(e, "code", d);
       return e;
     }
     function call(name, args) {
@@ -94,6 +138,9 @@
           if (args === null || typeof args !== "object" || isArray(args)) throw null;
           encoded = encode(args);
         } catch (_) { return reject(error("invalid_arguments", "Arguments must be a JSON object")); }
+        // Proxy traps during encode can reenter call(), consuming the remaining
+        // budget. Recheck before allocating a resolver/queue entry or ID.
+        if (total >= 256) return reject(error("call_limit", "Call limit exceeded"));
         // Snapshot arguments at invocation, not when a queued call is dispatched.
         const id = ++total;
         pending[id] = {resolve, reject};
@@ -101,6 +148,7 @@
         push(queue, '{"call":' + id + ',"function":' + stringify(name) + ',"arguments":' + encoded + '}');
       });
     }
+    const namespaceNodes = [];
     const tools = create(null);
     tools.call = call;
     // Namespace nodes are callable too, so both a.b and a.b.c can be IDs.
@@ -120,31 +168,29 @@
           delete fn.name;
           delete fn.length;
           node[part] = fn;
+          push(namespaceNodes, fn);
         }
         node = node[part];
       }
     }
-    // Freeze only our namespace properties; generic call remains available for
-    // unusual IDs that cannot be represented using property access.
-    function seal(node) {
-      const names = keys(node);
-      for (let i = 0; i < names.length; i++) seal(node[names[i]]);
-      freeze(node);
-    }
-    seal(tools);
+    // Freeze exactly the nodes we created, not recursively reachable functions
+    // or generic Function.prototype/Object.prototype objects.
+    for (let i = 0; i < namespaceNodes.length; i++) freeze(namespaceNodes[i]);
+    freeze(call);
+    freeze(tools);
     const api = query => call("$discover", query);
     let fn;
     try { fn = new AsyncFunction("input", "tools", "api", '"use strict";\n' + request.source); }
-    catch (_) { outcome = {failure: "syntax_error"}; }
+    catch (reason) { outcome = {failure: "syntax_error", reason}; }
     if (fn) {
       // Captured async wrapper awaits genuine promises, including host replies.
       (async () => {
         try { outcome = {failure: null, value: await fn(request.input, tools, api)}; }
-        catch (_) { outcome = {failure: "javascript_error"}; }
+        catch (reason) { outcome = {failure: "javascript_error", reason}; }
       })();
     }
     return {
-      next() {
+      next(hasUnhandled, unhandledReason) {
         if (queue.length && active < 32) {
           active++;
           return shift(queue);
@@ -152,7 +198,8 @@
         if (outstanding) return undefined;
         if (!outcome) return null;
         closed = true;
-        if (outcome.failure) return fail(outcome.failure);
+        if (outcome.failure) return diagnostic(outcome.reason, outcome.failure);
+        if (hasUnhandled) return diagnostic(unhandledReason, "javascript_error");
         try { return '{"ok":true,"value":' + encode(outcome.value) + '}'; }
         catch (_) { return fail("invalid_result"); }
       },

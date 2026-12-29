@@ -168,7 +168,7 @@ return {entries, reviewed: false};
 - Returning or throwing with pending host calls **drains them**, including
   promise continuations and queued calls, before final output. `Promise.all`
   rejecting does not cancel its siblings. Unhandled rejections fail final output
-  with `javascript_error`. There is no effect dispatch after final output.
+  with the safe public rejection diagnostic. There is no effect dispatch after final output.
   A promise with neither jobs nor host calls capable of settling it fails with
   `pending_promise`; CPU/job/deadline limits terminate nonsettling work.
 
@@ -194,6 +194,30 @@ Captured intrinsics resist global mutation. Proxy traps may execute during
 inspection but remain guest-bounded; final serialization closes the call bridge
 before inspection. Invalid Unicode surrogates cannot pass native JSON parsing.
 Numbers use ordinary binary64 semantics; use strings for exact large integers.
+
+### Public error diagnostics
+
+Uncaught host errors retain their own string `code` and `message`. Ordinary
+`Error("reason")`, syntax errors and thrown strings retain their message, with
+`javascript_error` (or `syntax_error`) as the fallback code. Detached unhandled
+rejections are tracked by promise identity, so later-handled errors cannot mask
+another unhandled diagnostic. Tracking is bounded to 256 simultaneous unhandled
+rejections; overflow fails with `guest_limit`.
+
+Final error codes/messages are bounded to **80/8192 UTF-8 bytes**, without splitting
+Unicode scalar values; lone surrogates become U+FFFD. Inspection uses only own
+string-valued data descriptors or primitive thrown strings. It never reads
+inherited diagnostics, getters, `stack`/`cause`, `toString` or `toJSON`. Proxy
+reflection traps remain fuel-bounded, are caught on failure, and execute only
+after the bridge closes, so error inspection cannot dispatch effects. Diagnostics
+are explicitly public, not a secret-redaction mechanism: host callbacks must
+supply public-safe messages without credentials or other sensitive material.
+
+Namespace freezing iterates only explicitly created nodes and the generic call
+function; it does not traverse or freeze generic function/object prototypes.
+The 256-call budget is checked again after argument inspection, because proxy
+traps may reenter the bridge and consume remaining slots during serialization.
+Thus reentrant calls cannot grow the resolver table or queue past the total cap.
 
 ## Resource and authority boundaries
 
@@ -230,7 +254,7 @@ claimed. No continuation persistence, recovery or automatic replay exists.
 
 ## Evidence
 
-On macOS arm64, four Cargo tests, warning-free Clippy and formatting passed.
+On macOS arm64, five Cargo tests, warning-free Clippy and formatting passed.
 The black-box suite exercises real dynamic host-result branches, discovery,
 catchable structured errors, out-of-order replies, the 32/256 limits, unawaited
 calls/continuations, `Promise.all` rejection draining, hostile global mutation,

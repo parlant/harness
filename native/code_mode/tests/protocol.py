@@ -114,7 +114,7 @@ class RunnerTests(unittest.TestCase):
         def fail(call):
             return {"call":call["call"], "ok":False, "error":{"code":"oops", "message":"no"}}
         self.assert_error(execute("tools.fs.read({}); return 1;", capabilities=["fs.read"], host=fail),
-                          "javascript_error")
+                          "oops")
 
     def test_snapshot_and_final_serialization_cannot_dispatch(self):
         calls = []
@@ -150,7 +150,7 @@ class RunnerTests(unittest.TestCase):
             if catch:
                 self.assertEqual(result, {"ok":True, "value":"denied"})
             else:
-                self.assert_error(result, "javascript_error")
+                self.assert_error(result, "denied")
             self.assertEqual([c["call"] for c in calls], list(range(1,65)))
 
     def test_bridge_handles_and_intrinsics_are_private(self):
@@ -258,6 +258,75 @@ class RunnerTests(unittest.TestCase):
             self.assert_error(json.loads(p.stdout.readline()), "timeout")
             self.assertEqual(p.wait(timeout=2), 0)
             self.assertEqual(p.stdout.read(), b"")
+
+    def test_public_error_diagnostics(self):
+        for source, code, message in [
+            ("throw new Error('missing required path');", "javascript_error", "missing required path"),
+            ("throw 'please supply a query';", "javascript_error", "please supply a query"),
+            ("throw {code:'bad_path',message:'Use a relative path',stack:'private',cause:'private'};",
+             "bad_path", "Use a relative path"),
+            ("throw {code:'x'.repeat(100),message:'☃'.repeat(4000)};", "x"*80, "☃"*2730),
+            ("throw '😀'.repeat(3000);", "javascript_error", "😀"*2048),
+            ("throw '\\ud800';", "javascript_error", "�"),
+        ]:
+            self.assertEqual(execute(source), {"ok":False,"error":{"code":code,"message":message}})
+        for source in ["return await tools.fs.read({});", "tools.fs.read({}); return 1;"]:
+            self.assertEqual(execute(source, capabilities=["fs.read"], host=lambda c: {
+                "call":c["call"], "ok":False, "error":{"code":"missing_file", "message":"Check input.path"}}),
+                {"ok":False,"error":{"code":"missing_file", "message":"Check input.path"}})
+        self.assertNotEqual(execute("return (;")["error"]["message"], "Code Mode syntax_error")
+        self.assertEqual(execute("return await tools.fs.read({});", capabilities=["fs.read"], host=lambda c: {
+            "call":c["call"], "ok":False, "error":{"code":"z"*100,"message":"m"*9000}}),
+            {"ok":False,"error":{"code":"z"*80,"message":"m"*8192}})
+        # A handled rejection must not mask a different unhandled diagnostic.
+        self.assertEqual(execute("const p=Promise.reject('handled'); Promise.reject('unhandled'); p.catch(()=>{}); return 1;")["error"]["message"],
+                         "unhandled")
+
+    def test_hostile_error_inspection_never_coerces_or_emits(self):
+        sources = [
+            "throw {get code(){throw 'getter'},get message(){throw 'getter'},toString(){throw 'coerce'},toJSON(){throw 'serialize'}};",
+            "throw Object.create({code:'inherited',message:'inherited'});",
+            "throw {code:{toString(){throw 'coerce'}}, message:{toString(){throw 'coerce'}}};",
+            "throw new Proxy({}, {getOwnPropertyDescriptor(){throw 'trap'}});",
+            "throw new Proxy({}, {getOwnPropertyDescriptor(){tools.fs.read({}).catch(()=>{}); return undefined}});",
+        ]
+        for source in sources:
+            self.assertEqual(execute(source, capabilities=["fs.read"]),
+                             {"ok":False,"error":{"code":"javascript_error","message":"Code Mode javascript_error"}})
+        self.assertEqual(execute("throw {get code(){throw 'getter invoked'}, message:'own data'};")["error"],
+                         {"code":"javascript_error","message":"own data"})
+        self.assertEqual(execute("Object.defineProperty(Error.prototype,'code',{set(){throw Error('setter invoked')}}); return await tools.fs.read({});",
+                                capabilities=["fs.read"], host=lambda c: {"call":c["call"],"ok":False,
+                                "error":{"code":"real_code","message":"real message"}})["error"],
+                         {"code":"real_code","message":"real message"})
+        self.assertEqual(execute("Object.getOwnPropertyDescriptor=()=>({value:'fake'}); String.prototype.slice=()=> 'fake'; JSON.stringify=()=> 'fake'; throw Error('real');")["error"]["message"], "real")
+
+    def test_burst_limit_reentrancy_and_namespace_freezing(self):
+        calls = []
+        def host(call):
+            calls.append(call)
+            return success(call, None)
+        result = execute("""
+          const pending = [];
+          let inspected = false;
+          const args = new Proxy({}, {ownKeys() {
+            if (inspected) return [];
+            inspected = true;
+            for(let i=0;i<257;i++) pending.push(tools.fs.read({}).catch(e=>e.code));
+            return [];
+          }});
+          let code;
+          try { await tools.fs.read(args); } catch(e) { code=e.code; }
+          const values = await Promise.all(pending);
+          return {code, rejected:values.filter(x=>x==='call_limit').length};
+        """, capabilities=["fs.read"], host=host)
+        self.assertEqual(result, {"ok":True,"value":{"code":"call_limit","rejected":1}})
+        self.assertEqual([c["call"] for c in calls], list(range(1,257)))
+        self.assertEqual(execute("""
+          return [Object.isFrozen(tools), Object.isFrozen(tools.fs), Object.isFrozen(tools.fs.read),
+                  Object.isFrozen(tools.call), Object.isFrozen(Function.prototype),
+                  Object.isFrozen(Object.prototype), Object.getPrototypeOf(tools.fs)===null];
+        """, capabilities=["fs.read"])["value"], [True,True,True,True,False,False,True])
 
     def test_syntax_and_rejection(self):
         self.assert_error(execute("return (;"), "syntax_error")
