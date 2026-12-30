@@ -339,6 +339,8 @@ defmodule H.GenerationRecoveryTest do
                Daemon.subscribe_conversation("s-429", "1", self(), nil, opts)
 
       refute JSON.decode!(bin)["docs"]["live"]["generation"]
+      assert JSON.decode!(bin)["docs"]["usage"]["unaccounted_attempt_count"] == 2
+      assert JSON.decode!(bin)["docs"]["usage"]["coverage_incomplete"]
       assert length(Fake.requests(fake)) == 3
     end
 
@@ -411,6 +413,14 @@ defmodule H.GenerationRecoveryTest do
       assert failure["message"] =~ error.message
       assert failure["message"] =~ "Automatic retries exhausted"
       assert failure["retry_count"] == 2
+
+      assert {:ok, {:snapshot, _, usage_bin}} =
+               Daemon.subscribe_conversation("s-exhaust", "1", self(), nil, opts)
+
+      usage = JSON.decode!(usage_bin)["docs"]["usage"]
+      assert usage["unaccounted_attempt_count"] == 3
+      assert usage["input_tokens"] == 0
+      assert usage["coverage_incomplete"]
 
       assert {:ok, %{session: %{active: false, attention: "error", needs_attention: true}}} =
                Daemon.get_session_detail("s-exhaust", opts)

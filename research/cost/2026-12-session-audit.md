@@ -520,7 +520,43 @@ measured opportunity is reducing unnecessary retained/replayed tool evidence;
 the most concrete correctness/performance bug is image-compaction sizing; the
 most urgent trust issue is incomplete pricing presented without enough context.
 
-## 8. External research and provenance
+## 8. P0 implementation update (after the audit cutoff)
+
+The measurements above describe the **pre-change** corpus and must not be reinterpreted
+as a post-change benchmark. The core conversation `usage` document now keeps cache-read
+and cache-write counters together with *known-counter coverage*, accepted-response
+pricing provenance (separate USD model-priced estimate and provider-reported subtotals),
+missing/incomplete response usage, and a count of failed/cancelled/retried attempts
+whose usage was not reconciled. Cache reads remain included in input; they are not
+added to it. Missing normalized usage counters and unknown cache-counter coverage are
+flagged as incomplete rather than interpreted as reported zero. A legacy document
+without these fields has **unknown** coverage.
+The web session sidebar labels these as cumulative *conversation* totals and says
+current-run usage is unavailable. The monetary budget remains a boundary check on
+recorded cost, **not** a guaranteed spending ceiling: unknown pricing, interrupted
+attempts, subscription billing and descendant sessions are not reserved against it.
+The settings UI and cost-limit failure now warn accordingly.
+
+Automatic compaction now budgets opaque image payloads separately from base64 text,
+uses that same sizing allowance for retained-tail selection, and projects a proposed
+post-cut request before summarizing. Oversized requests without a useful cut fail with
+`compaction_no_progress` **without a provider dispatch**. Summaries explicitly state
+that image contents were omitted rather than claiming visual understanding. Synthetic
+image/tool-pairing tests use the production 20,000-character retention default and
+no-progress tests cover repeated rounds and coordinator reopening. The allowance is
+**not a provider vision tokenizer** and cannot yield exact image tokens or prices.
+
+**Not implemented by this P0:** provider-invoice reconciliation or exact per-attempt
+usage when a provider omits it; an authoritative current-context token count; a
+priced or quota-equivalent charge for subscription inference; centrally aggregated
+family/worktree/instance/provider ledgers or monetary reservations; and dispatch-time
+model/pricing provenance. The attempt counter signals incomplete accounting without
+inventing tokens, and counts only observed settled failures (recovery of an interrupted
+VM is not an invoice). The optional analytics extension remains an investigative
+projection, not the source of truth. These gaps must be closed before calling a
+per-provider or per-directory total an exact bill.
+
+## 9. External research and provenance
 
 Primary provider documentation was fetched read-only on **2026-12-30**:
 

@@ -81,7 +81,20 @@ defmodule H.Document do
       "input_tokens" => 0,
       "output_tokens" => 0,
       "total_tokens" => 0,
-      "cost" => 0.0
+      "cost" => 0.0,
+      "cache_read_tokens" => 0,
+      "cache_write_tokens" => 0,
+      "cache_read_known_count" => 0,
+      "cache_write_known_count" => 0,
+      "priced_count" => 0,
+      "reported_count" => 0,
+      "priced_cost" => 0.0,
+      "reported_cost" => 0.0,
+      "unknown_price_count" => 0,
+      "missing_usage_count" => 0,
+      "usage_count" => 0,
+      "unaccounted_attempt_count" => 0,
+      "coverage_incomplete" => false
     }
   end
 
@@ -201,13 +214,108 @@ defmodule H.Document do
         in_tok + out_tok
       )
 
-    cost = float_field(turn_usage, ["cost", :cost, "total_cost", :total_cost], 0.0)
+    pricing = Map.get(turn_usage, "pricing") || Map.get(turn_usage, :pricing) || %{}
+    status = Map.get(pricing, "status") || Map.get(pricing, :status)
+    currency = Map.get(pricing, "currency") || Map.get(pricing, :currency)
+
+    priced? =
+      status in ["priced", :priced, "reported", :reported] and currency == "USD" and
+        valid_amount?(Map.get(pricing, "total") || Map.get(pricing, :total))
+
+    reported? =
+      priced? and
+        (status in ["reported", :reported] or
+           provider_cost_reported?(turn_usage))
+
+    missing? =
+      map_size(turn_usage) == 0 or
+        (not valid_counter?(turn_usage, ["input_tokens", :input_tokens, "input", :input]) and
+           not valid_counter?(turn_usage, ["output_tokens", :output_tokens, "output", :output])) or
+        Map.get(turn_usage, "billing_usage_complete") == false or
+        Map.get(turn_usage, :billing_usage_complete) == false or
+        missing_reported_usage?(turn_usage)
+
+    # The original cost subtotal remains for backwards-compatible run budgets;
+    # only priced/reported USD amounts enter the separately labelled display.
+    cost =
+      if priced? do
+        float_field(
+          pricing,
+          ["total", :total],
+          float_field(turn_usage, ["cost", :cost, "total_cost", :total_cost], 0.0)
+        )
+      else
+        float_field(turn_usage, ["cost", :cost, "total_cost", :total_cost], 0.0)
+      end
+
+    read =
+      num_field(
+        turn_usage,
+        ["cache_read_tokens", :cache_read_tokens, "cached_tokens", :cached_tokens],
+        0
+      )
+
+    write =
+      num_field(
+        turn_usage,
+        [
+          "cache_write_tokens",
+          :cache_write_tokens,
+          "cache_creation_tokens",
+          :cache_creation_tokens
+        ],
+        0
+      )
+
+    reported =
+      Map.get(turn_usage, "usage_reported") || Map.get(turn_usage, :usage_reported) || %{}
+
+    read_known? =
+      cache_counter_known?(reported, "cache_read", :cache_read, turn_usage, [
+        "cache_read_tokens",
+        :cache_read_tokens,
+        "cached_tokens",
+        :cached_tokens
+      ])
+
+    write_known? =
+      cache_counter_known?(reported, "cache_write", :cache_write, turn_usage, [
+        "cache_write_tokens",
+        :cache_write_tokens,
+        "cache_creation_tokens",
+        :cache_creation_tokens
+      ])
 
     next_usage = %{
       "input_tokens" => (usage_doc["input_tokens"] || 0) + in_tok,
       "output_tokens" => (usage_doc["output_tokens"] || 0) + out_tok,
       "total_tokens" => (usage_doc["total_tokens"] || 0) + total_tok,
-      "cost" => Float.round((usage_doc["cost"] || 0.0) * 1.0 + cost, 8)
+      "cost" => Float.round((usage_doc["cost"] || 0.0) * 1.0 + cost, 8),
+      "cache_read_tokens" => (usage_doc["cache_read_tokens"] || 0) + read,
+      "cache_write_tokens" => (usage_doc["cache_write_tokens"] || 0) + write,
+      "cache_read_known_count" =>
+        (usage_doc["cache_read_known_count"] || 0) + if(read_known?, do: 1, else: 0),
+      "cache_write_known_count" =>
+        (usage_doc["cache_write_known_count"] || 0) + if(write_known?, do: 1, else: 0),
+      "priced_count" =>
+        (usage_doc["priced_count"] || 0) + if(priced? and not reported?, do: 1, else: 0),
+      "reported_count" => (usage_doc["reported_count"] || 0) + if(reported?, do: 1, else: 0),
+      "priced_cost" =>
+        Float.round(
+          (usage_doc["priced_cost"] || 0.0) + if(priced? and not reported?, do: cost, else: 0.0),
+          8
+        ),
+      "reported_cost" =>
+        Float.round((usage_doc["reported_cost"] || 0.0) + if(reported?, do: cost, else: 0.0), 8),
+      "unknown_price_count" =>
+        (usage_doc["unknown_price_count"] || 0) + if(not priced? and not missing?, do: 1, else: 0),
+      "missing_usage_count" =>
+        (usage_doc["missing_usage_count"] || 0) + if(missing?, do: 1, else: 0),
+      "usage_count" => (usage_doc["usage_count"] || 0) + 1,
+      "unaccounted_attempt_count" => usage_doc["unaccounted_attempt_count"] || 0,
+      "coverage_incomplete" =>
+        Map.get(usage_doc, "coverage_incomplete", true) or not priced? or missing? or
+          not read_known? or not write_known?
     }
 
     if next_usage == usage_doc do
@@ -215,6 +323,20 @@ defmodule H.Document do
     else
       {next_usage, [["replace", next_usage]]}
     end
+  end
+
+  @doc """
+  Marks an interrupted or failed provider attempt whose usage cannot be reconciled
+  with the accepted-response ledger. Does not fabricate tokens or a charge.
+  """
+  @spec mark_unaccounted_attempt(map()) :: {map(), [op()]}
+  def mark_unaccounted_attempt(usage_doc) when is_map(usage_doc) do
+    next =
+      usage_doc
+      |> Map.put("coverage_incomplete", true)
+      |> Map.update("unaccounted_attempt_count", 1, &(&1 + 1))
+
+    {next, [["replace", next]]}
   end
 
   @doc """
@@ -371,6 +493,40 @@ defmodule H.Document do
   end
 
   defp parse_index(_), do: :error
+
+  defp provider_cost_reported?(usage) do
+    provider_cost = Map.get(usage, "provider_cost") || Map.get(usage, :provider_cost) || %{}
+    valid_amount?(Map.get(provider_cost, "cost") || Map.get(provider_cost, :cost))
+  end
+
+  defp missing_reported_usage?(usage) do
+    reported = Map.get(usage, "usage_reported") || Map.get(usage, :usage_reported) || %{}
+
+    Enum.any?([{:input, "input"}, {:output, "output"}], fn {atom_key, key} ->
+      Map.get(reported, key, Map.get(reported, atom_key)) == false
+    end)
+  end
+
+  defp cache_counter_known?(reported, key, atom_key, usage, keys) do
+    flag = Map.get(reported, key, Map.get(reported, atom_key))
+
+    if map_size(reported) > 0 do
+      flag == true and valid_counter?(usage, keys)
+    else
+      valid_counter?(usage, keys)
+    end
+  end
+
+  defp valid_amount?(value), do: is_number(value) and value >= 0
+
+  defp valid_counter?(map, keys) do
+    Enum.any?(keys, fn key ->
+      case Map.fetch(map, key) do
+        {:ok, value} when is_integer(value) and value >= 0 -> true
+        _ -> false
+      end
+    end)
+  end
 
   defp num_field(map, keys, default) do
     Enum.find_value(keys, default, fn k ->

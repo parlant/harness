@@ -165,8 +165,9 @@ defmodule HWeb.SessionLive.DialogComponents do
             <span class="mono" id="current-run-budget">{@budget_summary}</span>
           </div>
           <p :if={@monetary_budget?} id="monetary-budget-warning" class="muted">
-            Monetary budget is based on reported, priced usage. Missing usage or unknown prices
-            mean the cost limit is not guaranteed to prevent charges.
+            Monetary budget checks recorded cost at turn boundaries, including model-priced
+            estimates where available. Missing usage or unknown prices mean the limit is not
+            guaranteed to prevent charges; subscription and child-session usage are not reserved.
           </p>
           <.form
             for={@budget_form}

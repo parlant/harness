@@ -1551,6 +1551,12 @@ defmodule HWeb.SessionLiveTest do
       "input_tokens" => 10,
       "output_tokens" => 5,
       "cost" => 0.125,
+      "priced_cost" => 0.1,
+      "reported_cost" => 0.025,
+      "usage_count" => 4,
+      "unaccounted_attempt_count" => 0,
+      "cache_read_known_count" => 3,
+      "cache_write_known_count" => 2,
       "cache_read_tokens" => 8,
       "cache_write_tokens" => 3,
       "priced_count" => 1,
@@ -1563,9 +1569,19 @@ defmodule HWeb.SessionLiveTest do
     json = JSON.encode!(%{seq: 2, appended_entries: [], doc_ops: %{usage: [["replace", usage]]}})
     send(view.pid, {:commit_frame, 2, json})
 
-    assert has_element?(view, "#hdr-cost", "$0.1250 USD")
-    assert has_element?(view, "#hdr-cache", "8 read / 3 write")
-    assert has_element?(view, "#hdr-coverage", "Incomplete price/usage coverage")
+    assert has_element?(
+             view,
+             "#hdr-cost",
+             "$0.1000 model-priced estimate / $0.0250 provider-reported"
+           )
+
+    assert has_element?(view, "#hdr-cache", "8 read (3/4 known) / 3 write (2/4 known)")
+
+    assert has_element?(
+             view,
+             "#hdr-coverage",
+             "Incomplete accepted-response price/usage coverage"
+           )
   end
 
   test "stock SessionLive does not render #session-metrics-chart without the turn_metrics extension",

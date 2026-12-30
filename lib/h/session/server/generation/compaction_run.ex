@@ -164,8 +164,18 @@ defmodule H.Session.Server.Generation.CompactionRun do
         cid = comp_task.checkpoint["conversation_id"]
 
         case comp_res do
-          {:ok, result} -> stage_compaction_success(comp_task, cid, result, state, now)
-          {:error, err} -> stage_compaction_error(comp_task, cid, err, state, now)
+          {:ok, result} ->
+            stage_compaction_success(comp_task, cid, result, state, now)
+
+          {:error, err} ->
+            {:batch, staged, state} = stage_compaction_error(comp_task, cid, err, state, now)
+
+            if is_integer(comp_task.checkpoint["attempt_id"]) do
+              {staged, state} = Retry.mark_unaccounted_attempt(staged, state, cid)
+              {:batch, staged, state}
+            else
+              {:batch, staged, state}
+            end
         end
     end
   end

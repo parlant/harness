@@ -52,7 +52,8 @@ defmodule H.Session.Server.Generation.Budget do
               "Run paused: turn budget (#{turns}/#{max_turns}) reached. Send continue to resume."
 
             "max_cost_usd" ->
-              "Run paused: cost budget ($#{run_cost}/$#{max_cost}) reached. Send continue to resume."
+              "Run paused: recorded cost budget ($#{run_cost}/$#{max_cost}) reached. " <>
+                "This is not a guaranteed monetary ceiling: unpriced or interrupted attempts may be missing. Send continue to resume."
 
             "max_elapsed_ms" ->
               "Run paused: time budget (#{elapsed_ms}ms/#{max_elapsed}ms) reached. Send continue to resume."

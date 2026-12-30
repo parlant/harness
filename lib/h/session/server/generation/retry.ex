@@ -7,6 +7,28 @@ defmodule H.Session.Server.Generation.Retry do
   @max_retry_backoff_ms 60_000
   @wait_topic_regex ~r/\A[a-z0-9:._-]+\z/
 
+  @spec mark_unaccounted_attempt(StagedBatch.t(), map(), pos_integer()) ::
+          {StagedBatch.t(), map()}
+  def mark_unaccounted_attempt(staged, state, cid) do
+    {usage, ops} = Document.mark_unaccounted_attempt(state.docs[cid]["usage"])
+    state = State.put_doc(state, cid, "usage", usage)
+    event = Map.fetch!(staged.conv_events, cid)
+
+    staged = %{
+      staged
+      | writes:
+          staged.writes ++
+            [{:put_doc, {:conversation, cid, "usage"}, Document.wrap("usage", usage)}],
+        conv_events:
+          Map.put(staged.conv_events, cid, %{
+            event
+            | doc_ops: Map.put(event.doc_ops, "usage", ops)
+          })
+    }
+
+    {staged, state}
+  end
+
   @spec valid_wait_topic?(term()) :: boolean()
   def valid_wait_topic?(topic) when is_binary(topic) do
     byte_size(topic) in 1..80 and Regex.match?(@wait_topic_regex, topic)

@@ -2160,6 +2160,13 @@ defmodule H.CompactionIntegrationTest do
       assert retry["code"] == "http_429"
       assert retry["message"] == "Monthly spending cap reached"
 
+      {:ok, {:snapshot, _, coverage_bin}} =
+        Daemon.subscribe_conversation("s-retry", "1", self(), nil, opts)
+
+      usage = JSON.decode!(coverage_bin)["docs"]["usage"]
+      assert usage["unaccounted_attempt_count"] == 1
+      assert usage["coverage_incomplete"]
+
       assert {:ok, %{session: %{active: true, attention: "retrying"}}} =
                Daemon.get_session_detail("s-retry", opts)
 
@@ -2174,6 +2181,11 @@ defmodule H.CompactionIntegrationTest do
 
       assert List.last(items).kind == "compaction"
       assert List.last(items).data["summary"] == "Recovered after retry"
+
+      {:ok, {:snapshot, _, settled_bin}} =
+        Daemon.subscribe_conversation("s-retry", "1", self(), nil, opts)
+
+      assert JSON.decode!(settled_bin)["docs"]["usage"]["unaccounted_attempt_count"] == 1
     end
 
     test "clean shutdown mid-compaction resumes on reopen and commits single marker" do

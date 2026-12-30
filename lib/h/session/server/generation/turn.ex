@@ -104,10 +104,21 @@ defmodule H.Session.Server.Generation.Turn do
             )
 
           {:cancelled, partial} ->
-            stage_generation_cancelled(gen_task, cid, partial, state, now)
+            {:batch, staged, state} =
+              stage_generation_cancelled(gen_task, cid, partial, state, now)
+
+            {staged, state} = Retry.mark_unaccounted_attempt(staged, state, cid)
+            {:batch, staged, state}
 
           {:error, err} ->
-            stage_generation_error(gen_task, cid, err, state, now)
+            {:batch, staged, state} = stage_generation_error(gen_task, cid, err, state, now)
+
+            if is_integer(gen_task.checkpoint["attempt_id"]) do
+              {staged, state} = Retry.mark_unaccounted_attempt(staged, state, cid)
+              {:batch, staged, state}
+            else
+              {:batch, staged, state}
+            end
         end
     end
   end

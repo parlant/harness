@@ -88,12 +88,15 @@ defmodule H.DocumentTest do
           cost: 0.0025
         })
 
-      assert usage1 == %{
+      assert Map.take(usage1, ~w(input_tokens output_tokens total_tokens cost)) == %{
                "input_tokens" => 100,
                "output_tokens" => 40,
                "total_tokens" => 140,
                "cost" => 0.0025
              }
+
+      assert usage1["unknown_price_count"] == 1
+      assert usage1["coverage_incomplete"]
 
       assert ops1 == [["replace", usage1]]
 
@@ -105,12 +108,133 @@ defmodule H.DocumentTest do
           "cost" => 0.001
         })
 
-      assert usage2 == %{
+      assert Map.take(usage2, ~w(input_tokens output_tokens total_tokens cost)) == %{
                "input_tokens" => 150,
                "output_tokens" => 50,
                "total_tokens" => 200,
                "cost" => 0.0035
              }
+
+      assert usage2["unknown_price_count"] == 2
+    end
+
+    test "flags failed attempts separately without inventing billed tokens or dollars" do
+      initial = Document.initial("usage")
+      {flagged, ops} = Document.mark_unaccounted_attempt(initial)
+      assert flagged["unaccounted_attempt_count"] == 1
+      assert flagged["coverage_incomplete"]
+      assert flagged["input_tokens"] == 0
+      assert flagged["cost"] == 0.0
+      assert ops == [["replace", flagged]]
+      {again, _} = Document.mark_unaccounted_attempt(flagged)
+      assert again["unaccounted_attempt_count"] == 2
+    end
+
+    test "preserves reported cache and pricing coverage without adding cache to input" do
+      initial = Document.initial("usage")
+
+      {priced, _} =
+        Document.accumulate_usage(initial, %{
+          input_tokens: 100,
+          output_tokens: 5,
+          cache_read_tokens: 80,
+          cache_write_tokens: 10,
+          input_includes_cached: true,
+          usage_reported: %{cache_read: true, cache_write: true},
+          pricing: %{status: :priced, currency: "USD", total: 0.02}
+        })
+
+      assert priced["input_tokens"] == 100
+      assert priced["cache_read_tokens"] == 80
+      assert priced["cache_write_tokens"] == 10
+      assert priced["cache_read_known_count"] == 1
+      assert priced["priced_count"] == 1
+      assert priced["priced_cost"] == 0.02
+      assert priced["reported_cost"] == 0.0
+      refute priced["coverage_incomplete"]
+
+      {reported, _} =
+        Document.accumulate_usage(priced, %{
+          input_tokens: 20,
+          cache_read_tokens: 0,
+          pricing: %{status: :reported, currency: "USD", total: 0.0}
+        })
+
+      assert reported["reported_count"] == 1
+      assert reported["reported_cost"] == 0.0
+      assert reported["cache_read_known_count"] == 2
+      assert reported["cache_write_known_count"] == 1
+      assert reported["input_tokens"] == 120
+      assert reported["cost"] == 0.02
+      assert reported["coverage_incomplete"]
+
+      {flagged, _} = Document.mark_unaccounted_attempt(reported)
+
+      {after_failure, _} =
+        Document.accumulate_usage(flagged, %{
+          input_tokens: 3,
+          output_tokens: 2,
+          usage_reported: %{input: true, output: true, cache_read: false},
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          pricing: %{status: :priced, currency: "USD", total: 0.01}
+        })
+
+      assert after_failure["unaccounted_attempt_count"] == 1
+      assert after_failure["cache_read_known_count"] == 2
+      assert after_failure["cache_write_known_count"] == 1
+      assert after_failure["coverage_incomplete"]
+
+      {missing, _} = Document.accumulate_usage(after_failure, %{})
+      assert missing["missing_usage_count"] == 1
+      assert missing["coverage_incomplete"]
+      assert missing["usage_count"] == 4
+
+      {legacy, _} =
+        Document.accumulate_usage(%{"input_tokens" => 10, "cost" => 1.0}, %{
+          input_tokens: 10,
+          pricing: %{status: :priced, currency: "USD", total: 0.1}
+        })
+
+      assert legacy["coverage_incomplete"]
+      assert legacy["cost"] == 1.1
+    end
+
+    test "normalized omitted counters remain missing even when normalization fills zero" do
+      {usage, _} =
+        Document.accumulate_usage(Document.initial("usage"), %{
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          usage_reported: %{input: false, output: false},
+          pricing: %{status: :unknown}
+        })
+
+      assert usage["missing_usage_count"] == 1
+      assert usage["cache_read_known_count"] == 0
+      assert usage["cache_write_known_count"] == 0
+      assert usage["coverage_incomplete"]
+    end
+
+    test "non-USD and invalid pricing never enter priced USD subtotals" do
+      {usage, _} =
+        Document.accumulate_usage(Document.initial("usage"), %{
+          input_tokens: 5,
+          output_tokens: 2,
+          pricing: %{status: :priced, currency: "EUR", total: 0.2}
+        })
+
+      {usage, _} =
+        Document.accumulate_usage(usage, %{
+          input_tokens: 5,
+          output_tokens: 2,
+          pricing: %{status: :priced, currency: "USD", total: -0.2}
+        })
+
+      assert usage["priced_cost"] == 0.0
+      assert usage["unknown_price_count"] == 2
+      assert usage["coverage_incomplete"]
     end
   end
 
