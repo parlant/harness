@@ -1,14 +1,14 @@
-# `hi` Release Trial, Compatibility & Cutover Log
+# `hi` historical trial and cutover log
 
-Status: **Automated trial gates passed at `7a4d71c`; pi remains the fallback.** See the [current build ledger](build.md) for final verification. Tables in sections 1–2 record the earlier `e9da729` baseline, not the limits of the current build.
+**Scope:** this is the historical `e9da729`/`7a4d71c` trial record, not a 0.11.0 acceptance report. Published 0.11.0 is audited at `4cebf8a` in the [current implementation ledger](build.md). Sections 1–3 preserve old measurements and the old resource inventory; section 4 gives current reproduction commands; sections 5–6 distinguish unrecorded human sign-off from features that have since shipped. Keep pi available when evaluating your own cutover.
 
-This document records isolated install/smoke verification, measured differences against pinned `pi` (`~/Projects/JavaScript/pi` at `d15b2cf43`), a metadata-only inventory of local skills/templates/scripts, exact run/rollback commands, the workweek fallback log, and remaining cutover blockers.
+This document records isolated install/smoke verification, measured differences against pinned `pi` (`~/Projects/JavaScript/pi` at `d15b2cf43`), a metadata-only inventory of local skills/templates/scripts, isolated trial commands, the workweek fallback log, and remaining personal cutover decisions.
 
-All automated checks in this trial used disposable `H_DATA_DIR` / `HOME` sandboxes under `/tmp`, fake providers (`FakeDaemon` and `H.Provider.Fake`), and disposable working directories. Real `~/.pi` stores, real user projects, and paid LLM endpoints were never touched.
+All recorded automated checks in this historical trial used disposable `H_DATA_DIR` / `HOME` sandboxes under `/tmp`, fake providers (`FakeDaemon` and `H.Provider.Fake`), and disposable working directories. Real `~/.pi` stores, real user projects, and paid LLM endpoints were never touched.
 
 ---
 
-## 1. Test Matrix & Measured Verification Results
+## 1. Historical test matrix and measured results
 
 Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` pin `d15b2cf43367f757832e8257ee5ebac76fce5d69` (`@earendil-works/pi-coding-agent` `1.3.0`, Node `v26.13.1`, Rust `1.100.0`, Elixir `1.20.5` / OTP `29`).
 
@@ -23,7 +23,9 @@ Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` 
 
 ---
 
-## 2. Measured Differences: `pi` (`d15b2cf43`) vs `h` / `hi`
+## 2. Historical differences: `pi` (`d15b2cf43`) vs `h` / `hi`
+
+The `h` binary, footprint, command inventory, and missing-feature observations below belong to `e9da729`. Current Cargo builds install `hi` and the internal `hi-exec` helper, not the old `h` client; full bundles also contain the daemon/VM/web assets, importer, MCP wrapper, Code Mode runner, and optional extensions. These old client-only sizes are not full-bundle sizes. The positional-prompt help bug has been fixed.
 
 ### Packaging, Footprint & Startup
 
@@ -49,7 +51,7 @@ Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` 
 
 | Area | `pi` (`d15b2cf43`) | `hi` (`e9da729`) |
 |---|---|---|
-| Built-in slash commands | **20** built-ins (`/settings`, `/model`, `/thinking`, `/scoped-models`, `/login`, `/logout`, `/llama`, `/new`, `/resume`, `/name`, `/session`, `/tree`, `/fork`, `/clone`, `/compact`, `/import`, `/copy`, `/export`, `/share`, `/bug`, `/trust`, `/reload`, `/hotkeys`, `/changelog`, `/quit`) + dynamic `/skill:name`, template, and extension commands | **25** built-in palette items (`/resume`, `/new`, `/tree`, `/fork`, `/earlier`, `/latest`, `/model`, `/thinking`, `/attach`, `/steer`, `/follow-up`, `/dequeue`, `/abort`, `/continue`, `/tools`, `/thoughts`, `/edit`, `/envs`, `/search`, `/status`, `/hotkeys`, `/reload`, `/copy`, `/export`, `/quit`) plus `/conv`, `/retry`, `/discard-retry` |
+| Built-in slash commands | Built-ins listed in the original comparison (`/settings`, `/model`, `/thinking`, `/scoped-models`, `/login`, `/logout`, `/llama`, `/new`, `/resume`, `/name`, `/session`, `/tree`, `/fork`, `/clone`, `/compact`, `/import`, `/copy`, `/export`, `/share`, `/bug`, `/trust`, `/reload`, `/hotkeys`, `/changelog`, `/quit`) + dynamic `/skill:name`, template, and extension commands | **25** built-in palette items (`/resume`, `/new`, `/tree`, `/fork`, `/earlier`, `/latest`, `/model`, `/thinking`, `/attach`, `/steer`, `/follow-up`, `/dequeue`, `/abort`, `/continue`, `/tools`, `/thoughts`, `/edit`, `/envs`, `/search`, `/status`, `/hotkeys`, `/reload`, `/copy`, `/export`, `/quit`) plus `/conv`, `/retry`, `/discard-retry` |
 | Keybindings config | `keybindings.json` (`APP_KEYBINDINGS` + TUI editor actions, `shift+tab` cycle thinking, `ctrl+p`/`shift+ctrl+p` cycle model, `ctrl+v` clipboard/image paste, `ctrl+s` save thinking, `ctrl+n` named session filter) | `<data_dir>/hi-keybindings.json` (`14` `ACTION_SPECS`: `escape`, `ctrl+c`, `ctrl+d`, `ctrl+g`, `ctrl+l`, `ctrl+o`, `ctrl+t`, `ctrl+x`, `alt+enter`, `alt+up`, `enter`, `/`, `ctrl+shift+f`, `ctrl+z`) |
 | Default coding tools | `read`, `bash`, `edit`, `write` (optional `grep`, `find`, `ls`, `codemode`, `tool_search`, MCP) | `H.Harness.Coding`: `read`, `write`, `edit`, `bash`, `search_history` with workspace leases (`{env_id, cwd}`) and safe (`read`, `search_history`) vs unsafe (`write`, `edit`, `bash`) crash replay policy |
 | File attachment (`@` / `Tab`) | Workspace `@` fuzzy search + `Tab` path completion + inline image paste | Client-local bounded `@` / `/attach` picker (`3.8 MiB` attachment budget inside `4 MB` daemon JSON cap); no env-wide daemon `@file` search yet |
@@ -58,13 +60,13 @@ Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` 
 
 ---
 
-## 3. Metadata-Only Inventory of Available Skills, Templates, Extensions & Scripts
+## 3. Historical metadata-only resource inventory
 
-**Important:** This inventory was collected read-only at metadata level (names, paths, frontmatter descriptions, and supporting script filenames only; no credentials, `auth.json`, or private session transcripts were read). **Presence in user directories does not imply every item is required for `hi` cutover**; H0/H4 sign-off must classify each item as *required*, *different/port*, or *optional/deferred*.
+**Important:** This inventory was collected for the original trial, not re-read during the 0.11.0 audit. It is not a current inventory of this machine. The original collection was read-only at metadata level (names, paths, frontmatter descriptions, and supporting script filenames only; no credentials, `auth.json`, or private session transcripts were read). **Presence in user directories does not imply every item is required for `hi` cutover**; the user's cutover review must classify each item as *required*, *different/port*, or *optional/deferred*.
 
 ### Prompt Templates (`~/.pi/agent/prompts/`, `~/.agents/prompts/`)
 
-- **0 templates found** (neither directory exists on this machine).
+- **0 templates found** (neither directory existed on the trial machine).
 
 ### User Skills (`~/.pi/agent/skills/` — 13 discovered)
 
@@ -104,7 +106,7 @@ Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` 
 ### User Extensions (`~/.pi/agent/extensions/` — 10 discovered)
 
 - `auto-profile.ts`, `empty-response-guard.ts`, `google-token-exchange.ts`, `multicodex.ts`, `notify.ts`, `openai-coding-agent.ts`, `pi-meta.ts`, `retry.ts`, `tmux-session.ts`, `touch-grass.ts`.
-- `hi` intentionally does **not** load TypeScript `pi` extensions (`docs/hi.md` parity category C). Any required behaviors (e.g., retry/guard, token exchange, model/profile routing, notifications) must live in H's daemon (`H.Credentials`, `H.Harness`, `H.Session.Server`) or be explicitly classified optional/deferred.
+- `hi` intentionally does **not** load TypeScript `pi` extensions (an intentional incompatibility in the [parity ledger](../hi.md)). Any required behaviors (e.g., retry/guard, token exchange, model/profile routing, notifications) must live in H's daemon (`H.Credentials`, `H.Harness`, `H.Session.Server`) or be explicitly classified optional/deferred.
 
 ### Scripts in Repo & Pinned Checkout
 
@@ -116,13 +118,16 @@ Verified at branch `hi-trial/migration` (base `e9da729`) against read-only `pi` 
 
 ---
 
-## 4. Exact Commands: Install, Start, Resume, Detach, Print, Smoke & Rollback
+## 4. Current commands for an isolated trial
+
+These commands are for a manual disposable integration trial, not unit-test setup. They do not install a service or update the normal H store. For a complete release installation, use [management](management.md); `cargo install` below builds only the terminal package.
 
 ### Clean Isolated Install (`hi`)
 
 ```sh
 SMOKE_ROOT="$(mktemp -d /tmp/hi-install.XXXXXX)"
-CARGO_TARGET_DIR=/tmp/hi-cargo cargo install --locked --path clients/tui --root "$SMOKE_ROOT"
+export CARGO_TARGET_DIR="$(mktemp -d /private/tmp/hi-trial-cargo.XXXXXX)"
+cargo install --locked --path clients/tui --root "$SMOKE_ROOT"
 export PATH="$SMOKE_ROOT/bin:$PATH"
 hi --version
 ```
@@ -132,19 +137,25 @@ hi --version
 Keep `H_DATA_DIR` short on macOS so `<H_DATA_DIR>/api.sock` stays within the 104-byte Unix `sun_path` limit, and use `MIX_BUILD_PATH=/private/tmp/<unique>` per `AGENTS.md`:
 
 ```sh
+unset H_DAEMON_URL  # do not reuse a URL override from another daemon
 export H_DATA_DIR="$(mktemp -d /tmp/hdata.XXXXXX)"
-WORKDIR="$(mktemp -d /tmp/hwork.XXXXXX)"
-MIX_BUILD_PATH=/private/tmp/h-smoke-mix mix run --no-halt -e '
-  {:ok, _} = Application.ensure_all_started(:harness)
-  {:ok, fake} = H.Provider.Fake.start_link(script: [
-    {:reply, [%{type: :text_delta, text: "Hello from H.Provider.Fake", metadata: %{}}],
-      %{content: [%{type: "text", text: "Hello from H.Provider.Fake"}], finish_reason: "stop"}}
-  ])
+export WORKDIR="$(mktemp -d /tmp/hwork.XXXXXX)"
+export MIX_BUILD_PATH="$(mktemp -d /private/tmp/h-trial-mix.XXXXXX)"
+mix run --no-start --no-halt -e '
+  reply = {:reply, [%{type: :text_delta, text: "Hello from H.Provider.Fake", metadata: %{}}],
+    %{content: [%{type: "text", text: "Hello from H.Provider.Fake"}], finish_reason: "stop"}}
+  {:ok, fake} = H.Provider.Fake.start_link(script: List.duplicate(reply, 8))
   {:ok, _} = H.serve(data_dir: System.fetch_env!("H_DATA_DIR"), port: 0,
-    provider: H.Provider.Fake, provider_config: %{server: fake})
+    no_extensions: true, provider: H.Provider.Fake, provider_config: %{server: fake})
   Process.sleep(:infinity)
 '
 ```
+
+The foreground command occupies its terminal. In a second terminal, set
+`H_DATA_DIR`, `WORKDIR`, and the temporary install `PATH` to the exact values
+from above, and unset `H_DAEMON_URL` there too. The fake has **eight** scripted turns, not an unlimited echo
+provider; exhausting them reports an unscripted-request failure. Stop only
+this trial process when finished.
 
 ### Print, Start, Resume, Regular Mode & Detach
 
@@ -158,10 +169,10 @@ MIX_BUILD_PATH=/private/tmp/h-smoke-mix mix run --no-halt -e '
 # Interactive regular scrollback mode (no alt-screen)
 (cd "$WORKDIR" && H_DATA_DIR="$H_DATA_DIR" hi --tui-mode regular)
 
-# Resume latest session (-c) or workspace session picker (-r) or by ID (-s)
+# Resume latest session (-c) or workspace picker (-r); set SESSION_ID before -s
 (cd "$WORKDIR" && H_DATA_DIR="$H_DATA_DIR" hi -c)
 (cd "$WORKDIR" && H_DATA_DIR="$H_DATA_DIR" hi -r)
-(cd "$WORKDIR" && H_DATA_DIR="$H_DATA_DIR" hi -s <SESSION_ID>)
+(cd "$WORKDIR" && H_DATA_DIR="$H_DATA_DIR" hi -s "$SESSION_ID")
 
 # Detach without aborting active work:
 #   /quit | Ctrl-D (empty buffer) | double Ctrl-C (within 2s) | PTY close
@@ -172,31 +183,37 @@ MIX_BUILD_PATH=/private/tmp/h-smoke-mix mix run --no-halt -e '
 
 ```sh
 # Standalone (cargo install + FakeDaemon PTY lifecycle + sentinel ~/.pi integrity check)
-python3 scripts/hi-release-smoke.py --fresh-target
+python3 -B scripts/hi-release-smoke.py --fresh-target
 
 # Also exercise real Elixir H.serve + H.Provider.Fake + H.Storage.File
-MIX_BUILD_PATH=/private/tmp/h-smoke-mix \
-PI_CLI_JS=~/Projects/JavaScript/pi/packages/coding-agent/dist/bundle/cli.js \
-python3 scripts/hi-release-smoke.py --with-elixir
+MIX_BUILD_PATH="$(mktemp -d /private/tmp/h-release-smoke-mix.XXXXXX)" \
+python3 -B scripts/hi-release-smoke.py --with-elixir
 ```
 
-### Rollback Procedure
+The script builds/installs into a sandbox and checks a generated sentinel pi
+store. `--with-elixir` also boots a disposable daemon integration fixture and
+requires already-fetched Mix dependencies. `PI_CLI_JS=/absolute/path/to/pi/cli.js`
+is optional and only measures the pinned CLI's version command in the sandbox;
+it is not needed for H acceptance. These are commands to run, not results from
+this documentation audit.
 
-H session history lives in `H_DATA_DIR` (default `~/.local/share/h`), not in pi's session store. To roll back from `hi`:
+### Return to pi after the trial
 
-1. Detach from `hi` (`/quit` or `Ctrl-D`) and stop any running `H.serve` / Phoenix process if no longer needed.
-2. Remove the installed `hi` binary directory or leave it off `PATH` (do **not** alias `pi` to `hi` during the trial).
+H session history lives in `H_DATA_DIR` (default `~/.local/share/h`), not in pi's session store. To end this isolated `hi` trial (not a release/storage downgrade):
+
+1. Detach from `hi` (`/quit` or `Ctrl-D`) and stop only the disposable daemon process you started, after checking its work is finished.
+2. Leave the temporary install directory off `PATH`, or remove only your trial install (do **not** alias `pi` to `hi` during the trial).
 3. Launch `pi` directly as before against its untouched `~/.pi/agent` store. **Never** pass `H_DATA_DIR` to `pi` or point `hi` at `~/.pi/agent`.
 
 ---
 
-## 5. Workweek Fallback Log (H5 Cutover Gate)
+## 5. Historical workweek fallback log
 
-Per `docs/roadmap.md` (H5), `hi` cannot be recommended as the default until required H0 journeys run on the user's actual terminal for a full working week without falling back to `pi`.
+The original trial proposed a full working week of required journeys on the user's actual terminal without unlogged fallbacks to pi. This is a historical personal cutover checklist, not a current release gate or roadmap commitment. Published release status and completion of that workflow trial are separate claims.
 
-**Current Gate Progress:** `0 / 5` live workweek days completed (isolated pre-cutover smoke verified; live workweek trial pending).
+**Recorded progress:** no live workweek days are filled in below (`0 / 5` recorded). The audit cannot infer whether a user has since completed the trial elsewhere. Day 0 is historical automated evidence, not a new 0.11.0 run.
 
-| Date / Day | Surface / Session | H0 Journey / Ledger Row | Fallback Trigger | Fell Back to `pi`? | Exact Command / Workaround | Disposition / Tracking |
+| Date / Day | Surface / Session | Required journey / ledger row | Fallback Trigger | Fell Back to `pi`? | Exact Command / Workaround | Disposition / Tracking |
 |---|---|---|---|---|---|---|
 | Day 0 (pre-cutover smoke) | Disposable `FakeDaemon` + `H.serve` (`H.Provider.Fake`), `/tmp` sandboxes | Clean install, `-p`, start, `-c`/`-r`, `--tui-mode regular`, non-aborting `/quit` detach, rollback isolation | N/A (automated smoke) | No | `python3 scripts/hi-release-smoke.py --with-elixir` | Passed; sentinel `.pi` store unchanged |
 | Day 1 | _pending_ | | | | | |
@@ -207,12 +224,11 @@ Per `docs/roadmap.md` (H5), `hi` cannot be recommended as the default until requ
 
 ---
 
-## 6. Unresolved Requirements (Cutover Blockers)
+## 6. Remaining cutover decisions at 0.11.0
 
-1. **H5 live working-week validation:** Complete 5 real working days on the target terminal with zero unlogged fallbacks, terminal corruptions, or ambiguous writes.
-2. **H0 sign-off on local resources:** Classify which items in Section 3 (skills, scripts, `tmux-session`, `notify`, `auto-profile`, `multicodex`, `google-token-exchange`, `retry`, `empty-response-guard`) are required for cutover vs optional/deferred.
-3. **Resources:** `@` + Tab and `/file` use the session workspace; `/attach` is client-local. Dynamic pi `/skill:name`, templates and extension commands are not automatically ported.
-4. **History migration:** `/name`, predecessor fork-and-edit, user shell and manual compaction shipped. `/clone` and pi JSONL import did not. Start a new H session; keep old work in pi.
-5. **Auth / provider UX parity:** Missing interactive `/login` / `/logout`, `/model` capability details (context window / cost metadata), and `/scoped-models` cycling (`Shift+Tab` thinking cycle, `Ctrl+P` model cycle).
-6. **Terminal sign-off:** The [10k key-to-paint gate](performance.md) passed. Run the [manual checks](terminal.md) in your actual terminal and SSH path, including IME pre-edit, selection and modifier keys, before depending on them.
-7. **CLI / help / packaging polish:** Fix `hi --help` positional `[PROMPT]...` description (claims headless print mode even though TTY `hi "msg"` starts the interactive TUI), drop or gate unused `--tui-mode` from `h --help`, reconcile `-v` vs `-V` and piped-stdin `-p` expectations if scripts require them, and package locked release binaries for macOS/Linux.
+1. **Human evidence:** fill in actual workweek/fallback results and the [terminal matrix](terminal.md), including IME preedit, native selection, clipboard permissions, and the real SSH/tmux path. The [10k trace](performance.md) is a historical fake-daemon measurement, not new terminal sign-off.
+2. **Required resources:** classify the historical inventory in section 3 as required, ported/different, or optional. H does not load pi TypeScript extensions or automatically discover `/skill:name`. User Markdown `/prompt:name` templates and trusted daemon packages now exist; they are not a pi ABI.
+3. **History:** pi JSONL **import now ships** as read-only archives with native continuation via a workspace fork. See [import semantics](import.md), including source-line bounds, omitted opaque extension state, and context compatibility. `/clone` remains absent; keep source pi files and validate representative branches in a disposable store before migrating important work.
+4. **Provider/UI differences:** login/logout/account and masked API-key management now ship. Status templates expose catalog context capacity and reported usage, but unreported cost remains unavailable-or-zero; no scoped model-cycle list or automatic provider-specific thinking-level picker is implemented.
+5. **Script compatibility:** the positional-prompt help bug is fixed; the old `h` binary is no longer a shipped client. `-V` remains the version short flag, and `-p` still takes an argument rather than reading piped stdin. Audit scripts against `hi --help` and the [wire protocol](../protocol.md), not pi RPC assumptions.
+6. **Packaging vs acceptance:** signed macOS/Linux bundles, installer/service management, optional extensions, and Code Mode are released. See [management](management.md) for current commands and boundaries. This does not retroactively turn the historical test counts, binary sizes, or working-week log into 0.11.0 measurements.

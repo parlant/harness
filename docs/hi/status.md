@@ -1,6 +1,6 @@
 # `hi` status lines
 
-Status lines are ordered, plain-text rows below the editor in both fullscreen and regular mode. They are local to `hi`; changing them does not change the session or another client.
+Status lines are ordered, plain-text rows below the editor in both fullscreen and regular mode. They are local to `hi`; changing them does not change the session or another client. Fields and examples below follow 0.11.0 (`4cebf8a`).
 
 ## Configure and reload
 
@@ -21,9 +21,9 @@ Create `<data_dir>/hi.json`, where `data_dir` is selected by `--data-dir`, `H_DA
 - `status_lines` replaces the entire inherited list. Today the inherited list is the built-in footer; there is no workspace or site-config discovery. Omit the key (or set it to `null`) to inherit. Set it to `[]` to have no base lines.
 - `status_lines_append` is an optional array of strings added after either the inherited or replacement list. For example, `{"status_lines_append": ["{{ env_id }} · {{ cwd }}"]}` keeps the default and adds one line.
 - Whitespace-only output takes up no row. Lines do not wrap: they are clipped to terminal width. There is no fixed row count. If not all rows fit, the first ones take priority; put the most important lines first. The editor and its focused picker have priority over extra status rows. Terminal control characters are escaped, including ones in substituted values.
-- Save the file and run `/reload`. `hi` reloads this file and the existing `hi-keybindings.json` together. Malformed JSON, bad template syntax, unknown fields, or a keybinding conflict leave both previous settings active. Templates are also checked against current state before applying; a state-dependent error that first occurs later is shown on the affected row without taking down the UI. A failed reload opens an error picker even if the footer is empty. Include `{{ note }}` if you want normal client feedback (including successful reloads and command results) in the footer.
+- Save the file and run `/reload`. `hi` validates this file, the selected theme, and `hi-keybindings.json` as one candidate. Malformed JSON, bad template syntax, unknown fields, invalid themes, or a keybinding conflict leave the previous settings active. Prompt discovery is separate and happens even if that settings reload fails. Each row has a 16 KiB output cap and a template evaluation fuel limit. Templates are also checked against current state before applying; a state-dependent error that first occurs later is shown on the affected row without taking down the UI. A failed reload opens an error picker even if the footer is empty. Include `{{ note }}` if you want normal client feedback (including successful reloads and command results) in the footer.
 
-Only these user config files are read. Templates can't read files, invoke a shell, call the daemon, or look up credentials. They receive the fields below, not the raw transcript, draft, or protocol documents.
+Status configuration comes only from the user data directory, not workspace/site discovery. `hi` also supports user theme and prompt files (see [local resources](management.md#local-themes-and-prompt-templates)). Templates themselves can't read files, invoke a shell, call the daemon, or look up credentials. They receive the fields below, not the raw transcript, draft, or protocol documents.
 
 ## Two-line workspace and context footer
 
@@ -95,15 +95,17 @@ Unavailable fields print as empty; the labels around them don't disappear automa
 | Group | Fields |
 | --- | --- |
 | Client feedback | `note`, `connection` (`online`/`offline`), `online` (boolean), `seq` (latest committed sequence, absent before a snapshot), `pending` (local command in flight) |
-| Session and workspace | `session_id`, `conversation_id`, `session_title`, `session_status` (catalog status, e.g. `ok` or `quarantined`), `cwd` (session directory, not the `hi` process directory), `cwd_short`, `git_branch`, `env_id`, `harness_id`, `theme` |
+| Session and workspace | `session_id`, `conversation_id`, `session_title`, `session_status` (catalog status, e.g. `ok` or `quarantined`), `cwd` (session directory, not the `hi` process directory), `cwd_short`, `git_branch`, `env_id`, `harness_id`, `theme`, `cwd_exists` (boolean), `needs_attention` (boolean) |
 | Model | `model` (full configured ID), `provider` (prefix of `provider:model` or `provider/model`, absent if unqualified), `model_name` (model part of that ID), `thinking` (configured level), `context_window` (catalog capacity), `context_percent` (latest reply's reported usage as a percentage of that capacity) |
-| Live conversation | `activity` (`busy`, `paused`, or `idle`), `queued` (inbox count), `run_turns`, `compaction_status`, `compaction_failed`, `failure_reason`, `failure_code`, `failure_message` |
-| Usage | `has_usage`, `input_tokens`, `output_tokens`, `total_tokens`, `cost` (reported cumulative dollars; may be zero) |
+| Live conversation | `activity` (`busy`, `waiting`, `retrying`, `paused`, `idle`, or `archived`), `queued` (inbox count), `run_turns`, `compaction_status`, `compaction_failed`, `failure_reason`, `failure_code`, `failure_message` |
+| Usage | `has_usage`, `input_tokens`, `output_tokens`, `total_tokens`, `cost` (cumulative reported dollars, defaulting to zero when unavailable) |
 | Active user shell | `shell_active`, `shell_prefix` (`!` or `!!`), `shell_command`, `shell_preview` (24 characters of escaped command text), `shell_status` |
 | Editor and view | `width` (terminal columns), `attachments` (count), `fork_entry_id`, `fork_predecessor_id`, `retry_pending`, `historical` (viewing an earlier page), `show_tools`, `show_thinking` (display toggles) |
 | Extension status (`"extension_status": true`) | `extensions` (map of cached extension status namespaces, e.g. `extensions.account_pool.eligible_sources`; defaults to `{}`) |
 
-`activity`, model, thinking level, queue and usage follow the live conversation even while browsing earlier entries. `session_title`, `session_status`, and `harness_id` come from the session metadata `hi` last read on attach/create or a metadata-fetching switch. `/name` also refreshes or changes the local title; updates to catalog metadata from another client aren't streamed in the conversation feed. Use `activity`, not `session_status`, to distinguish an active turn from an idle one.
+`activity`, model, thinking level, queue and usage follow the live conversation even while browsing earlier entries. Session labels (`session_title`, `session_status`, `harness_id`, `cwd_exists`, and `needs_attention`) start from attach/create metadata and are refreshed by the separate catalog subscription; `/name` also updates the local title. They are not conversation-feed fields. Use `activity`, not `session_status`, for live conversation work. `retrying` is active backoff, not an operator error.
+
+`has_usage` is true when the reducer has nonzero token or cost usage; an absent/all-zero usage document yields false. Token fields and `cost` default to zero. In particular, `has_usage` does **not** prove cost was reported: the dollar example above can show `$0.00` for a provider that reports tokens but no cost. Treat that as unavailable-or-zero, not evidence of a free request.
 
 ## What the inherited lines show
 
@@ -120,4 +122,4 @@ usage, and draft indicators appear when relevant. At narrow widths, fields on
 the right can be clipped. Custom `status_lines` still replaces both rows.
 The built-in templates are in [`status.rs`](../../clients/tui/src/hi/status.rs).
 
-For cached data from optional daemon packages (`"extension_status": true` in `hi.json`), see [opt-in extension status projection](../extensions/clients.md#implemented-opt-in-extension-status-projection-get-sessionssidconversationscidextension-status). For possible local executable configuration, see [Dynamic configuration in `hi`](dynamic-config.md).
+For cached data from optional daemon packages (`"extension_status": true` in `hi.json`), see [opt-in extension status projection](../extensions/clients.md#implemented-opt-in-extension-status-projection-get-sessionssidconversationscidextension-status). For current reload behavior and the separate executable-config proposal, see [Local configuration and reload](dynamic-config.md).

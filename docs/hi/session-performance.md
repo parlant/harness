@@ -1,17 +1,11 @@
----
-layout: page
-lang: en
-permalink: /performance/
-title: Browsing 1,131 sessions in H
-description: "Measure inbox latency with 1,131 sessions and resident memory before and after 55 idle sessions unload."
----
+# Browsing 1,131 sessions in H
+
+**Historical performance study.** These measurements predate the 0.11.0 documentation audit (`4cebf8a`); they were not rerun for it. The catalog/import comparisons lack an exact source revision and their raw logs are not committed here. The separate generated idle-unload samples are committed and dated 2026-11-23, but also lack a source revision. Do not present either dataset as measured 0.11.0 performance. Current idle-unload behavior is checked against implementation/tests below.
+
 
 H is a local daemon for coding-agent sessions. Open the inbox in `hi` or `hiweb` to find a conversation while other sessions keep working. H lists the inbox from a catalog of summaries, so browsing it doesn't open every transcript.
 
 In a local benchmark with 1,131 catalog rows, fetching the full session list took 44 to 50 ms at p95 with the imported histories unopened. Opening 55 of those histories raised the daemon's resident memory (RSS) from about 128 MiB to about 520 MiB. The inbox and the open sessions put different loads on the daemon.
-
-* On this page
-{:toc}
 
 ## Browse the catalog without opening sessions
 
@@ -28,7 +22,7 @@ BEAM memory is the runtime's own allocation total. RSS is the resident memory re
 
 With all 55 histories open, the full list took 46 to 48 ms at p95. Requesting only unarchived summaries took about 4 to 5 ms at p95 across both 1,131-row cases. The full response weighed about 709 KiB; filtering it reduced the response to about 56 KiB. These are local API timings through receipt and JSON parsing. Browser rendering and terminal drawing have their own costs.
 
-[Inspect how H stores sessions and serves the catalog](/docs/architecture/#storage-and-recovery).
+[Inspect how H stores sessions and serves the catalog](../architecture.md#storage-and-recovery).
 
 ## Measure a local turn with a fake provider
 
@@ -45,7 +39,7 @@ The catalog grew, and the turn took longer even with the imported sessions unope
 
 ## Reclaim memory after five quiet minutes
 
-H unloads idle local file-backed sessions after five minutes without requests or unfinished work. Their history stays on disk and their summaries stay in the inbox. Open a session or send it a command to load it again. An open event stream can receive updates from the reopened session on the same connection. Queued work, tool or model calls, and sleeping retries keep a session loaded.
+H unloads eligible daemon-managed file-backed sessions in the standard local `host` environment after five minutes without requests or unfinished work. Directly started session servers, memory-backed stores, and custom/remote execution environments are excluded; embedded callers can disable the timeout with `idle_session_timeout_ms: :infinity`. Their history stays on disk and their summaries stay in the inbox. Open a session or send it a command to load it again. An open event stream can receive updates from the reopened session on the same connection. Queued work, tool or model calls, and sleeping retries keep a session loaded.
 
 A separate run measured automatic unloading with 55 generated histories and 201.5 MiB of commit logs. The sessions all unloaded within 58 ms of reaching five minutes of inactivity in that run, measured by the arrival of coordinator exit notifications.
 
@@ -100,23 +94,20 @@ An offline probe opened the 55 native stores read-only. Their commit logs totale
 
 ---
 
-## Repository handoff (omit from the website)
+## Provenance and reproduction limits
 
-- Suggested destination: `/performance/`. Copy everything above this divider into the redesigned site's article layout and include the route in the sitemap and both LLM indexes. Publish with a release that includes automatic unloading; point to the exact source revision when available.
-- Features, under **Responsive, synchronized clients**: [See how H browses 1,131 sessions](/performance/).
-- Home selling point, under **Lean core**: [Compare memory with sessions open and unopened](/performance/#browse-the-catalog-without-opening-sessions).
-- Idle memory: [See what H reclaims after five quiet minutes](/performance/#reclaim-memory-after-five-quiet-minutes).
-- Source notes: use the three completed repeats per case in `bench-v2.log` and the matching result summaries. The earlier pilot is excluded; its driver hit a race while reading a result file. The repeat harness published result files by atomic rename. The separate spot checks are from `live.log`, `live-sse.log`, and `context.json`. The live daemon sampled 1,274 to 1,281 MiB RSS during the HTTP spot check; it ran a different workload from the isolated release probe. The saved output does not pin the exact release revision, hardware model, or runtime version. Use a version-pinned release and a generated fixture for the next public reproduction.
-- Post-feature acceptance output: `default/result.json` and `short/result.json` (fixture manifests and per-session samples in the isolated benchmark output). The benchmark itself tested PubSub continuity; the Phoenix-independent HTTP/SSE integration test and the running, retrying, workspace-wait and subagent lifecycle tests cover behavior separately.
+- The original catalog study used three completed repeats per case in `bench-v2.log` and matching result summaries. These logs are named for historical provenance; they are not repository links or available reproduction fixtures. The earlier pilot is excluded; its driver hit a race while reading a result file. The repeat harness published result files by atomic rename. The separate spot checks are from `live.log`, `live-sse.log`, and `context.json`. The live daemon sampled 1,274 to 1,281 MiB RSS during the HTTP spot check; it ran a different workload from the isolated release probe. The saved output does not pin the exact release revision, hardware model, or runtime version. Use a version-pinned release and a generated fixture for the next public reproduction.
+- The generated idle-unload outputs are committed as [default.json](benchmarks/idle-unload/default.json) and [short.json](benchmarks/idle-unload/short.json), including per-session samples. The broader isolated output directories and fixture manifests are not committed. The benchmark itself tested PubSub continuity; [idle-unload tests](../../test/h/session_idle_unload_test.exs) cover HTTP/SSE continuity and running, retrying, workspace-wait and subagent lifecycles separately. Eligibility is implemented in [H.Session.Server.Idle](../../lib/h/session/server/idle.ex).
 
 ### Reproduce automatic unloading
 
-Run the [synthetic probe](../../scripts/benchmarks/idle_unload.exs) from the repository root on macOS. It starts only the session runtime and catalog in a disposable directory. Use a fresh directory for each policy.
+Run the [synthetic probe](../../scripts/benchmarks/idle_unload.exs) from the repository root on macOS. It starts only the session runtime and catalog in a disposable directory. Use a fresh directory for each policy and record the source revision with the results. This reproduces the generated idle-unload workload, not the 1,131-row imported catalog or live-store probes.
 
 ```sh
 export MIX_BUILD_PATH="$(mktemp -d /private/tmp/h-idle-build.XXXXXX)"
 run="$(mktemp -d /private/tmp/h-idle-bench.XXXXXX)"
 mix run --no-start scripts/benchmarks/idle_unload.exs seed "$run"
+git rev-parse HEAD > "$run/revision.txt"
 mix run --no-start scripts/benchmarks/idle_unload.exs measure "$run" default
 ```
 

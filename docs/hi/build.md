@@ -1,50 +1,52 @@
-# hi build sequence
+# hi implementation ledger
 
-Target: pinned pi coding-agent and pi-tui in [the parity ledger](../hi.md). Harness selection, third-party backends, tool hosting and their packaging are deferred. They are **not** prerequisites for terminal cutover. No changes in the reference checkout.
+**Current baseline: published 0.11.0, source `4cebf8a`.** This is a documentation audit against implementation and test cases, not a new runtime-suite result. The original parallel build sequence and module sketches are superseded by the code. See the [parity ledger](../hi.md) for remaining differences from pinned pi and [management](management.md) for installation.
 
-1. **Freeze interfaces and isolate work.** Preserve headless `-p` print compatibility. One feature branch, one worktree per lane, private Cargo/Mix build outputs. Only integration owns Cargo manifests, module declarations, CLI wiring and docs. Assign a separate interactive pi window per lane; pin `google-vertex/gemini-4-hydrogen:high` and request Priority PayGo in each before sending work.
-2. **Parallel foundation.** Editor (Unicode readline actions); terminal (mode guard/layout/scroll); cards (transcript presentation); stream (cancellable reconnection); selectors (focused pickers and dispatch); acceptance (PTY scripted fake-daemon journeys). Each lane checks the original pi behavior and tests the corresponding H invariants. Integration owns the event loop combining them.
-3. **Reconcile, then parallelize daily workflows.** Review each commit before integrating. Run Cargo suite and real daemon/Phoenix sync, then exercise editing during stream, steer vs follow-up, detach, resize, disconnect and fork. Layer regular mode, external editor, searchable history, settings/keybindings, environment file completion and attachments around the verified loop. Shared server operations (withdrawal, rename, user shell, compaction) require separate dependency-ordered changes and restart/conflict tests; never fake them in the UI.
-4. **Cutover audit.** Compare the ledger row by row against pi at the pin, classify implemented/partial/not shipped, port required user workflows and verify both terminal modes. Validate clean install, migration and rollback. Actual daily-driver trial and performance/terminal matrix are release gates, not unit-test results.
+## Implemented surface and evidence
 
-## Daily-driver trial candidate
+Paths link to the implementation and relevant test sources. Inline Rust tests live beside their modules; PTY and engine tests exercise different boundaries.
 
-Verified implementation at `7a4d71c`. `/name`, workspace `@` completion and `/file`, explicitly client-local `/attach`, predecessor `/fork` and after-entry `/branch` are integrated. Root-prompt editing offers a new session rather than appending after the old root. User shell (`!` / `!!`) and manual `/compact [instructions]` use guarded daemon commands with committed intent; neither runs in the TUI. Restart tests cover interrupted shell effects and a single committed compaction boundary. Raw history remains available after compaction.
-
-Release checks: 146 Rust tests, strict Clippy, 24 PTY tests, 375 engine tests (one live-provider exclusion), 12 Phoenix tests per terminal mode, and a fresh isolated install/print/resume/rollback smoke test. See [10k trace](performance.md), [terminal checks](terminal.md) and [trial commands and fallback log](trial.md). Real IME, native selection, the user's SSH path, required skills/scripts and a working week of actual use remain user gates. Keep pi installed; no history import or alias switch.
-
-## Historical reconciliation at the preview (before the trial candidate)
-
-Reference for this reconciliation: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `docs/usage.md`, `docs/keybindings.md` and `packages/tui/src/{tui-alt-screen,tui-main-screen}.ts` in the [pinned checkout](../hi.md). The language/runtime and packaging goals are not a reason to remove `h` or alias `pi` yet.
-
-| Reviewed behavior | Now on the feature branch | Limit / next group |
+| Area | Implemented | Evidence |
 |---|---|---|
-| Launch / detach | `cargo install --locked --path clients/tui` installs `hi`. `hi [-s ID\|-r\|-c]` on a TTY opens the editor. `--tui-mode regular` leaves terminal scrollback; `-p` remains plain output. Attach to existing daemon only. | Check installs and keyboard negotiation under Linux, SSH, tmux and real IMEs. No Windows port or daemon auto-start. |
-| Editor / view | Grapheme editing, history search, kill/yank, undo/redo, multiline and paste markers, external editor, focused pickers, tool/thinking expansion, fullscreen wheel, keyboard scroll. User-only application bindings in `<data_dir>/hi-keybindings.json`, `/hotkeys`, `/reload`. | Session-local editor history. Markdown/diff styling, not pi's full Markdown renderer. No full mouse-selection UI, image placement or theme engine. Verify latency and memory under long transcripts. |
-| Durable interaction | Enter sends `steer/start`, Alt-Enter sends `follow_up/start`. Esc interrupts the active conversation after dismissing overlays. `/quit`, Ctrl-D and lost PTY detach. `withdraw` atomically restores selected queued submissions or conflicts; Alt-Up requests queued items. Snapshot/replay subscription is cancellable, queue-bounded, with committed vs ephemeral state separate. | Reconnect and withdraw have isolated wire/storage tests. Test user workflows with multiple real attached terminals as well. An unsafe effect still has no exactly-once guarantee. |
-| Sign in | `/login` discovers opted-in Codex aliases on the daemon and shows a device code; Escape cancels. `/account` selects the stock account. | Managed login is local-only; no tokens in `hi`, no `/logout`. Automatic account selection requires the MultiCodex path package. [Setup](../providers.md#managed-device-login). |
-| Navigate and share | Session, conversation, model, and thinking pickers; `/fork`, `/earlier`, `/latest`, search of loaded messages, bounded client-local file completion/attachment, `/copy` and explicit local `/export`. `hi` and Phoenix operate on the same sessions. | Export is H JSONL/HTML, **not** a pi session importer. Attachments are explicitly client-local; not environment-wide `@file` discovery. `/tree` selects conversations, not pi's full entry tree editor. |
+| CLI and launch | TTY/fullscreen or regular mode, headless `-p`, workspace resume, explicit session/conversation, model/thinking/title/harness options, inbox and management subcommands, `hi-<name>` dispatch | [CLI](../../clients/tui/src/cli.rs), [management](../../clients/tui/src/manage.rs), [PTY tests](../../clients/tui/tests/test_hi_pty.py) |
+| Editor and terminal | Unicode editing, history search, paste markers, external editor, focused pickers, bounded stream delivery, terminal guard cleanup | [editor](../../clients/tui/src/hi/editor.rs), [screen](../../clients/tui/src/hi/screen.rs), [stream](../../clients/tui/src/hi/stream.rs), [terminal PTY tests](../../clients/tui/tests/test_hi_terminal_pty.py) |
+| Local resources | MiniJinja status rows, keybindings, built-in/custom JSON themes, Markdown prompt templates, regular-mode Kitty/iTerm2 images | [preferences](../../clients/tui/src/hi/preferences.rs), [status](../../clients/tui/src/hi/status.rs), [themes](../../clients/tui/src/hi/theme.rs), [prompts](../../clients/tui/src/hi/prompts.rs), [images](../../clients/tui/src/hi/images.rs), [cutover PTY cases](../../clients/tui/tests/test_r6_cutover.py) |
+| Workspace and history | Environment-scoped `@` + Tab and `/file`, distinct local `/attach`, `/name`, predecessor fork-and-edit, after-entry branch, turn-step `/tree`, `/branches`, `/cwd` session fork | [app and command tests](../../clients/tui/src/hi/app.rs), [effects and wire tests](../../clients/tui/src/hi/actions.rs), [tree](../../clients/tui/src/hi/tree.rs), [workspace tests](../../test/h/workspace_files_test.exs), [tree tests](../../test/h/session/tree_test.exs) |
+| Queue and control | Steer/follow-up, conditional withdrawal, conversation/task abort, session stop, approval policy/approve/deny, budget, workspace waits | [app](../../clients/tui/src/hi/app.rs), [withdraw tests](../../test/h/withdraw_test.exs), [budget/task-abort tests](../../test/h/run_budget_and_task_abort_test.exs), [approval/signal VM restart tests](../../test/h/approval_and_signals_vm_restart_test.exs) |
+| Long-running work | Daemon-owned `!`/`!!`, manual and automatic compaction, persisted provider retry deadlines; unsafe interrupted effects are not replayed | [shell integration/restart tests](../../test/h/user_shell_integration_test.exs), [compaction integration/restart tests](../../test/h/compaction_integration_test.exs), [generation](../../lib/h/session/server/generation.ex) |
+| Catalog and lifecycle | Live inbox, branch/session read and archive controls, parent/subsession navigation, idle unload for eligible local file sessions | [inbox](../../clients/tui/src/hi/inbox.rs), [inbox PTY tests](../../clients/tui/tests/test_hi_inbox_pty.py), [branch triage tests](../../test/h/branch_triage_test.exs), [idle-unload tests](../../test/h/session_idle_unload_test.exs) |
+| Accounts | Daemon-owned Codex login/logout, named account selection, masked API-key entry/removal | [management](../../clients/tui/src/manage.rs), [app](../../clients/tui/src/hi/app.rs), [account tests](../../test/h/accounts_test.exs), [removal tests](../../test/h/accounts_remove_test.exs) |
+| Migration and export | Local H JSONL/HTML export, pi read-only archive import, fork archive history into a native session without replay | [export](../../clients/tui/src/hi/export.rs), [importer](../../clients/import/src/main.rs), [pi parser tests](../../clients/import/src/pi.rs), [archive tests](../../test/h/archive_test.exs), [context tests](../../test/h/context_test.exs) |
+| Optional integrations | Registered harness selection including opt-in Code Mode; HTTPS JSON MCP CLI; trusted daemon packages and opt-in extension status | [Code Mode profile](../../lib/h/harness/code_mode.ex), [MCP tests](../../test/h/mcp_test.exs), [status tests](../../clients/tui/src/hi/status.rs), [bundle builder](../../scripts/build-bundle.sh) |
 
-**Original batch order at preview time** (see trial status above for what subsequently shipped):
+`hi` and Phoenix share daemon state, not a navigation cursor. Unit/PTY coverage does not establish real-terminal IME behavior, a working-week cutover, or exactly-once external execution. Root-prompt editing still offers a new session; branching does not rewind files. Export is not pi JSONL round-trip compatibility. The MCP CLI is not native model-tool registration.
 
-1. **UI-only, parallel:** large-session cache/perf regression with the 10k trace; real-terminal encoding/IME/selection matrix; refine Markdown, settings/theme and editor completion parity. Re-run the same PTY journeys with both render modes.
-2. **Workspace/session workflows:** environment-scoped file discovery/read with size and auth policy; edit/fork at the predecessor, labels and session naming. Give each shared operation explicit conflict/retry semantics; don't edit history from the display. Local attachment must remain a distinct gesture.
-3. **Durable long-session workflows, sequential at the coordinator:** user-shell `!`/`!!` with execution env, lease, cancellation and include/exclude-from-context; then compaction with persisted intent, recovery and visible cut. Don't run shell commands in the TUI or silently truncate the model's input. Test each across VM restart before enabling its shortcut.
-4. **Migration and release:** review users' required skills/templates/scripts, import/export compatibility, config migration and provider setup; record deliberate differences. Complete the measured performance and working-week cutover gates in the roadmap. Tool/harness packaging stays deferred.
+## Historical checkpoints
 
-**Repeat the checks:** root `mix test`; `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` in `clients/tui`; [Unix PTY suite](../../clients/tui/tests/README.md) with explicit `HI_BIN` and `HI_PTY_REQUIRE_BIN=1`. For actual UI-to-daemon-to-Phoenix synchronization, build `hi`, set absolute `HI_BIN`, and run `mix test --include native_client` in `clients/web`; set `HI_TEST_MODE=regular` to check the scrollback path. Test providers and stores are disposable.
+These results are retained for traceability, **not** current test counts or 0.11.0 performance claims:
 
-## First batch: module contracts
+- **`e9da729` trial baseline:** 127 Rust tests; 301 engine tests with one live-provider exclusion; 16 PTY tests; 12 Phoenix/native-sync tests in regular mode. Install/print/resume/detach/rollback and sentinel pi-store isolation are recorded in the [trial log](trial.md).
+- **`7a4d71c` daily-driver candidate:** `/name`, workspace completion, local attachments, predecessor `/fork`, after-entry `/branch`, daemon user shell, and manual compaction integrated. Recorded checks: 146 Rust tests, strict Clippy, 24 PTY tests, 375 engine tests with one live-provider exclusion, 12 Phoenix tests per terminal mode, and isolated install/print/resume/rollback smoke.
+- **`363fdd9` paged-streaming measurement:** both modes met the 50 ms key-to-decoded-cell target on the recorded 10k-entry fake-daemon trace. See [scope, values, and reproduction](performance.md); it is not a 0.11.0 rerun.
 
-Paths below are inside `clients/tui/src`. Modules use `crate::client`, `crate::protocol`, `crate::transcript`, `crate::render` for existing code. The coordinator wires `hi/mod.rs` and `cli.rs`; lanes should not add dependencies independently. Shared dependencies: Crossterm 0.28, Ratatui 0.29, unicode-segmentation 1, unicode-width 0.2 (resolve compatible lock).
+Later releases added the features listed above. Old statements that login/logout, themes, imports, approvals, or harness selection were missing must not be treated as current release blockers. No completed user workweek is recorded in [the fallback log](trial.md#5-historical-workweek-fallback-log); absence of a log is not evidence that nobody has used H.
 
-| Lane / owned files | Required Rust boundary |
-|---|---|
-| editor · `hi/editor.rs` | `Editor: Default`; `text(&self)->&str`, `cursor(&self)->usize` (UTF-8 byte boundary), `set(&mut self,&str)`, `key(&mut self,KeyEvent)->bool`, `paste(&mut self,&str)`, `submitted(&mut self)` records then clears. App owns submit, Esc, Ctrl-C, Ctrl-D when empty, Ctrl-G, Alt-Enter; editor handles Ctrl-J/Shift-Enter. |
-| terminal · `hi/screen.rs` | `Screen::open()->io::Result<Self>`; `draw(&mut self, rows:&[String], editor:&str, cursor:usize, status:&str, overlay:&[String])->io::Result<()>`; `scroll(&mut self, lines:i32)` positive toward older; `bottom(&mut self)`. Renderer handles wrapping, draft cursor placement, resize and safe terminal cleanup; app polls Crossterm. Inputs considered untrusted except renderer-owned spans. |
-| cards · `hi/cards.rs` | `rows(state:&TranscriptState, tools_expanded:bool, thinking_expanded:bool)->Vec<String>` sanitizes transcript/live/tool/queue/error data; no ANSI. Must use H's real storage/stream shapes. |
-| stream · `hi/stream.rs`, minimal additions to `client.rs`, `protocol.rs` for bounds | `Subscription::start(client:DaemonClient,sid:String,cid:String,from:Option<u64>)->Self`; `next(&self)->Option<Update>` nonblocking, `Update::{Frame(ServerFrame), Offline(String), Online}`. Drop cancels/unblocks. Reconnect from last delivered durable seq (never ephemeral); UI drops/restarts on reducer gap. |
-| selector · `hi/picker.rs` | `Picker::new(title:&str, choices:Vec<(String,String)>)->Self` (ID,label); `lines(&self)->Vec<String>`; `key(&mut self,KeyEvent)->Choice`, `Choice::{Stay,Cancel,Pick(String)}`. Searchable, keyboard-first, no focus escape to draft; reusable for model/session/branch/commands. |
-| pty · `clients/tui/tests/` | Unix PTY test(s) exercising actual `hi -s demo` against disposable fake daemon (UDS or loopback with temporary H_DATA_DIR). Check raw restore, edit during stream, detach/no abort, Enter `steer`, Alt-Enter `follow_up`; no paid model in tests. May use Python stdlib + documented invocation, no extra system dependencies besides Python. |
+## Repeat implementation checks
 
-The coordinator retains ownership of branch merges, process cleanup and release claims. A lane commit alone is not acceptance.
+Use disposable providers, workspaces, and stores. Never point these checks at an account store or paid model. From the repository root on macOS, choose private outputs:
+
+```sh
+export MIX_BUILD_PATH="$(mktemp -d /private/tmp/h-hi-check-mix.XXXXXX)"
+export CARGO_TARGET_DIR="$(mktemp -d /private/tmp/h-hi-check-cargo.XXXXXX)"
+
+mix test
+cargo test --locked --manifest-path clients/tui/Cargo.toml
+cargo clippy --locked --manifest-path clients/tui/Cargo.toml --all-targets -- -D warnings
+cargo build --locked --manifest-path clients/tui/Cargo.toml --bin hi
+HI_PTY_REQUIRE_BIN=1 HI_BIN="$CARGO_TARGET_DIR/debug/hi" \
+  python3 -B -m unittest discover -s clients/tui/tests -p 'test_*.py' -v
+```
+
+For UI-to-daemon-to-Phoenix synchronization, run `mix test --include native_client` **in `clients/web`**, with an absolute `HI_BIN` and a separate private `MIX_BUILD_PATH`. Repeat with `HI_TEST_MODE=regular`. Root tests default to `--no-start`; use the fake-provider smoke harness for integration, not full-app startup in a unit test. Source dependencies/build tools must already be available.
+
+For a documentation-only change, check links, examples, and diff scope instead of claiming a full runtime revalidation. Terminal acceptance still needs the [human matrix](terminal.md); migration and cutover need an explicit [resource/fallback review](trial.md).

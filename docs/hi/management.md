@@ -1,5 +1,7 @@
 # Local daemon management with `hi`
 
+Commands and source-build behavior below were audited against published 0.11.0 (`4cebf8a`). Installing or restarting a daemon affects its selected store; finish work and choose the intended data directory explicitly.
+
 `hi` has two entry points in the same binary: open or resume a conversation, or
 run a management command without creating a conversation. Use `-p` or `--` for a literal prompt beginning with a
 reserved management word. A management command can take `--data-dir` after its
@@ -7,7 +9,7 @@ first word, e.g. `hi account list --data-dir /path/to/store`.
 
 | Outside a session | In a session / web |
 |---|---|
-| `hi inbox [--tui-mode <fullscreen\|regular>] [--env ID]` | `/inbox` or `Alt+I` opens the live multi-session inbox grouped by workspace (`j`/`k` or arrows move, `Tab` cycles attention-needing sessions, `Space`/`m` toggles `needs_attention`, `s` stops active work, `x`/`X` archives & unloads or force-stops-and-archives, `a` toggles Inbox vs All sessions, `Enter` opens, `n` creates a session, `Ctrl+D` returns to the inbox from a session opened through it). Inside a session, `/attention [on\|off]`, `/stop`, `/archive [force]`, and `/cwd [path]` manage triage, lifecycle, and forking missing-directory or archived sessions into an existing directory. |
+| `hi inbox [--tui-mode <fullscreen\|regular>] [--env ID] [--subsessions]` | `/inbox` or `Alt+I` opens the live multi-session inbox grouped by workspace (`j`/`k` or arrows move, `Tab` cycles attention-needing sessions, `Space`/`m` toggles `needs_attention`, `s` stops active work, `x`/`X` archives & unloads or force-stops-and-archives, `a` toggles Inbox vs All sessions, `Enter` opens, `n` creates a session, `Ctrl+D` returns to the inbox from a session opened through it). Inside a session, `/attention [on\|off]`, `/stop`, `/archive [force\|off]`, and `/cwd [path]` manage triage, lifecycle, and forking missing-directory or archived sessions into an existing directory. |
 | `hi login [openai_codex [alias]]` | `/login [openai_codex [alias]]`, or sign in on Phoenix **Account settings**. |
 | `hi account list` | `/account` picker, or the accounts page. |
 | `hi account add <alias>` | `/account add <alias>`, or the add-alias form. |
@@ -18,9 +20,13 @@ first word, e.g. `hi account list --data-dir /path/to/store`.
 | `hi daemon status` | Authenticated liveness check; no session created. Exits nonzero and reports “not running” if the endpoint is missing or refuses the connection. |
 | `hi daemon start [--launcher PATH] [--no-extensions]` | Starts in the foreground. |
 | `hi daemon stop [--idle-only] [--timeout SECS]` / `hi daemon restart [...]` | Standalone only; cooperatively drains in-flight tools and open responses before stopping (pass `--idle-only` to refuse when busy; default 300s timeout automatically extends to cover longer running tool deadlines plus 30s commit grace unless `--timeout` is explicitly passed). |
+| `hi mcp …` / `hi-mcp …` | [HTTPS MCP bridge](mcp.md); not native model-tool registration. |
+| `hi import --harness pi` | [Read-only pi archives](import.md); select a branch, then `/cwd <path>` to continue in a native session. |
 | `hi -s ID --conversation CID` | `/restart-ui [path/to/hi]` reexecs into the same session and branch. |
 
-A local file-backed session unloads from memory after five quiet minutes and keeps its archive and attention settings. Opening it or sending it a command loads it again. An open stream does not keep an idle session resident and can still receive the next update. See the [session performance study](session-performance.md).
+An eligible daemon-managed file-backed session in the standard local `host` environment unloads from memory after five quiet minutes and keeps its archive and attention settings. Opening it or sending it a command loads it again. An open stream does not keep an idle session resident and can still receive the next update. Memory-backed stores, directly started session servers, and custom/remote environments are excluded. See the [session performance study](session-performance.md).
+
+In the inbox, `t` toggles subsessions, `b` cycles the selected session's branches, `N` names the selected branch, `M` toggles its attention flag, `R` marks it read, and `Z` toggles its archive flag. Branch triage is catalog metadata, not a history edit. `/archive off` restores a native archived session; imported pi archives stay read-only and need `/cwd <path>` to fork into a native session.
 
 For API-key profiles in the LaunchAgent, use `/key set <provider> <alias>`
 with its masked prompt or Phoenix **Account settings**. The daemon need not
@@ -32,6 +38,44 @@ a cancelled login leaves the alias, not a credential. No client can write raw
 credential JSON or a server-side file path. `extensions.json` stays an operator
 file because it enables trusted executable code. [Account setup](../providers.md#managed-device-login)
 explains how to keep using manual credentials or enable MultiCodex.
+
+## Local themes and prompt templates
+
+These are user-owned data, not executable pi extensions. `hi` reads them from
+its selected data directory (`--data-dir`, `H_DATA_DIR`, or `~/.local/share/h`),
+not the session workspace.
+
+- **Themes:** `/theme` lists `dark`, `light`, `ansi`, `plain`, and custom
+  `<data_dir>/themes/<name>.json` files. `/theme light` switches the current UI;
+  save `{"theme":"light"}` in `hi.json` to persist the choice. A custom theme
+  can start with `{"base":"dark","tool_ok":{"fg":"#00ff88"}}`. Names must
+  match `[a-z0-9][a-z0-9_-]{0,63}`; regular JSON files are limited to 64 KiB.
+  Invalid styles/names fail without replacing the active theme. `NO_COLOR`
+  selects `plain` only when no explicit theme was configured.
+- **Prompts:** place Markdown in `<data_dir>/prompts/<name>.md`, then use
+  `/reload` or `/prompts`. `/prompts` inserts a `/prompt:name` command for
+  review; `/prompt:review src/lib.rs` expands and submits it. `{{args}}` and
+  `$ARGUMENTS` substitute the trimmed argument text; without a placeholder,
+  arguments are appended after a blank line. There is no shell execution,
+  frontmatter interpretation, or recursive project discovery. Names match
+  `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; files must be regular, UTF-8, and at most
+  64 KiB. Invalid/oversized/symlinked prompt files are skipped.
+- **Reload:** status templates, keybindings, theme, and extension-status opt-in
+  are validated as one settings candidate; failure keeps those settings.
+  Prompt discovery runs separately even when that candidate fails.
+
+See [status templates](status.md), [theme implementation/tests](../../clients/tui/src/hi/theme.rs),
+and [prompt implementation/tests](../../clients/tui/src/hi/prompts.rs).
+
+## Shared run controls
+
+`/approval never`, `/approval mutating`, or `/approval bash,write` configures
+shared tool approval policy. `/approve [task_id]` and `/deny [task_id] [reason]`
+resolve a pending tool call. `/budget turns=20 cost=2 elapsed=300s` sets a run
+budget; `/budget off` clears it. `/abort` interrupts the conversation,
+`/abort 77 reason` targets task 77, and `/stop` stops work across the session.
+These are daemon commands, not local UI toggles. Limits and approvals do not
+make host shell execution a sandbox; consult [protocol v1](../protocol.md).
 
 ## Install for use in any project
 
@@ -69,11 +113,12 @@ To build, smoke-test, and install an upgrade from the checkout:
 mix h.local
 ```
 
-This runs `mix h.build --release` and then `mix h.install` only if the
-build and smoke test pass. It accepts `--service`, `--data-dir`, and
+This invokes the bundle builder (also used by `mix h.build --release`) and then
+`mix h.install` only if the build and smoke test pass. It does not run the full
+unit, integration, PTY, or human acceptance suites. It accepts `--service`, `--data-dir`, and
 `--bin-dir` as install options.
 
-`mix h.build --release` (also `mix h.bundle`) builds and tests a candidate, then atomically updates the
+`mix h.build --release` (also `mix h.bundle`) builds and smoke-tests a candidate, then atomically updates the
 `dist/harness` symlink. A failed build or smoke test leaves the previous
 candidate selected. If an older build left a real directory at `dist/harness`,
 move it aside once it is no longer in use. Older candidates remain under
@@ -85,8 +130,10 @@ Activation preflights startup configuration (`--check-config`), then cooperative
 drains the existing service (`hi daemon stop`, which finishes in-flight tools and
 open responses without starting new tools or turns), waits for launchd to confirm
 process exit, switches `current` atomically, and starts the registered service
-so active sessions automatically resume from their persisted checkpoints. The old bundle stays
-installed. The task prints the previous release ID for explicit rollback:
+so active sessions are recovered from their persisted checkpoints. Recovery
+follows the recorded provider/tool policy; it is not a guarantee that an
+interrupted unsafe effect or provider call will be replayed. The old bundle
+stays installed. The task prints the previous release ID for explicit rollback:
 `mix h.install --activate <id>`. A readiness failure is reported, not forcibly
 rolled back; inspect the daemon log before deciding whether to switch back.
 If the daemon or launchd does not confirm that the old process exited, `current`
@@ -95,7 +142,7 @@ failed and the staged release ID. Once the job is stopped, retry with
 `mix h.install --activate <staged-id>` without rebuilding or copying again.
 Do not roll back across incompatible storage changes without a migration plan.
 An already-open `hi` can reconnect to the new daemon and switch its own
-binary with `/restart-ui /absolute/path/to/.bin/hi`. The slash command
+binary with `/restart-ui /absolute/path/to/installed/hi`. The slash command
 does not expand `~`.
 
 If switching from an earlier LaunchAgent pinned to a particular bundle,
@@ -107,12 +154,12 @@ pinned service or take over an already-running standalone/embedded process.
 From the root checkout:
 
 ```sh
-mix h.build    # compile daemon, Phoenix dev and hi; start nothing
+mix h.build    # compile daemon, Phoenix dev, hi and hi-import; start nothing
 mix h.bundle   # build, smoke-test, and refresh dist/harness
 mix h.restart  # restart from dist/harness in a separate pane after the turn finishes
 ```
 
-`mix h.build` prints the debug binary path and the Phoenix dev command.
+`mix h.build` prints the debug binary paths and the Phoenix dev command. It does not build the optional Code Mode runner; the complete bundle does.
 Its `--output` option selects the Cargo target directory; with `--release`
 it instead selects a new bundle directory. Phoenix dev embeds its own daemon;
 stop the bundled daemon first or use a separate `H_DATA_DIR`.
@@ -143,8 +190,8 @@ is interrupted, recovery does not replay unsafe effects. `--timeout` only
 changes how long the client waits; it does not change the daemon's deadline.
 The client waits for its listener to close and its store lock to be released
 before launching the replacement with the **same** store, where active sessions
-resume automatically; it never kills a PID from a manifest. The preflight is not
-a full boot rehearsal of the live store or an automatic rollback. Keep the prior
+are recovered according to their persisted replay policy; it never kills a PID
+from a manifest. The preflight is not a full boot rehearsal of the live store or an automatic rollback. Keep the prior
 bundle; if startup fails, start the known-good launcher again after correcting
 the issue. An older standalone launcher or an embedded Phoenix VM does not
 support this operation. For the first upgrade from an embedded server, stop it
@@ -158,8 +205,14 @@ safely be that supervisor.
 ## Build or run the bundle
 
 `cargo build` builds the client only. To package a native release from a
-checkout, run this once with the pinned build tools installed (Elixir 1.20,
-OTP 29, Rust, and Python 3 on macOS):
+checkout, run this with Elixir 1.20, OTP 29, Rust/Cargo, Python 3, and Node/npm
+(for web assets) installed. The full bundle also source-builds Code Mode using
+downloaded, pinned WASI SDK/QuickJS inputs; it needs `curl`, `shasum`, archive
+tools (including xz support), and native build tools. Linux packaging also
+uses `patchelf`. See the [bundle builder](../../scripts/build-bundle.sh),
+[runner builder](../../scripts/build-code-mode-runtime.sh), and
+[Linux build image](../../Dockerfile.release) for the exact toolchain. These
+are build requirements, not installed-client runtime requirements:
 
 ```sh
 mix h.bundle dist/export
@@ -170,18 +223,26 @@ a stable location. Run `path/to/harness/bin/hi daemon start` without a launcher 
 `h-daemon` uses the bundled Erlang VM, Elixir, and dependency BEAMs, not Mix or
 Elixir on PATH. The bundle is built for the host OS and architecture; on macOS
 it includes the linked OpenSSL crypto library when using Homebrew OTP. Linux
-builds still depend on compatible system native libraries. This is a native
-build, not a cross-compiled or notarized installer.
+bundles vendor non-core native libraries, including `libcrypto.so.3` and
+`libtinfo.so.6`; they still require a compatible host glibc/libstdc++ baseline.
+This command produces a native directory bundle, not a cross-compiled or
+notarized macOS application installer.
 
 The bundle's internal Erlang binaries are not put on the `PATH` seen by host
 shell commands. Commands such as `mix` still need your development toolchain
 on the daemon launcher's `PATH`.
 
-The release also ships the optional `extensions/multicodex` and
-`extensions/editor_host` artifacts. Neither is **auto-enabled**; point your
+The release also ships optional `extensions/multicodex`,
+`extensions/editor_host`, `extensions/turn_metrics`, and `extensions/analytics`
+artifacts. None is **auto-enabled**; point your
 `<data_dir>/extensions.json` entries at those directories if you want to use
 the bundled copies. No accounts, credentials, session files, or local
-configuration travel with the bundle.
+configuration travel with the bundle. The bundle also includes `hi-import`,
+`hi-mcp`, `hi-exec`, and the Code Mode runner. `hi --harness code_mode` or
+`/harness code_mode` creates an opt-in Code Mode session; the default coding
+profile is unchanged. The bundled launcher supplies the runner path; a
+core-only embedded daemon must configure it separately. See
+[Code Mode](../architecture/code-mode.md).
 
 The bundled daemon starts Phoenix in the same VM and serves the web inbox at
 <http://127.0.0.1:4200/inbox> with the same sessions as `hi`. Sign in using
@@ -227,7 +288,7 @@ Prebuilt signed releases target `darwin-arm64`, `linux-arm64`, and `linux-x86_64
 - **Shell installer (`scripts/install.sh`, hosted at `/install.sh`)**: verifies
   `SHA256SUMS.sig` with `ssh-keygen -Y verify -f packaging/keys/release-signers -I bingboombam@parlant.xyz -n file`,
   verifies the archive SHA-256, extracts to `~/.local/opt/harness/releases/<id>`,
-  switches `current` atomically, and links `hi` and `hi-import` into the first
+  switches `current` atomically, and links `hi`, `hi-import`, and `hi-mcp` into the first
   writable `PATH` bin directory (`/usr/local/bin`, `/opt/local/bin`,
   `/opt/homebrew/bin`, `~/.local/bin`, or other writable `PATH` dirs, falling
   back to `~/.bin` last; with optional `--service` for macOS LaunchAgent or
