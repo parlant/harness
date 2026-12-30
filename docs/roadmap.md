@@ -1,33 +1,82 @@
-# Roadmap
+# Roadmap and implementation status
+
+H is already a self-hosted coding-agent daemon with terminal, web and macOS app
+surfaces. This page tracks implemented capabilities and remaining boundaries;
+it is not the original numbered build plan or a promise of a release schedule.
+
+**Baseline:** the repository's [0.11.0 publication record](announcements/v0.11.0/README.md)
+records published native bundles, Hex and websites. Source on `main` may advance
+beyond that release. Use tagged release notes for installed-binary behavior,
+[architecture](architecture.md) for runtime guarantees, and the
+[documentation index](README.md) for operating guides.
 
 ## Implemented scope
 
-| Slice | What exists | Where to check |
-|---|---|---|
-| 0–1 · History and storage | Forked conversations, memory/file stores, catalog, per-session coordinator, commit receipts, and restart recovery. | [Storage contract](../lib/h/storage.ex) · [session tests](../test/h/session_server_test.exs) |
-| 2 · Local daemon | Owner-authenticated HTTP/JSON and SSE over loopback and `<data_dir>/api.sock`. | [Protocol](protocol.md) · [SSE tests](../test/h/http_sse_test.exs) |
-| 3 · Generation & providers | ReqLLM adapter, model catalog, context projection, streaming, retry/wait accounting, and named OpenAI-compatible Chat Completions providers (`openai-compatible.json`). | [Provider](../lib/h/provider/req_llm.ex) · [compatible providers](../test/h/compatible_provider_test.exs) · [generation recovery](../test/h/generation_recovery_test.exs) |
-| 4 · Coding loop | Read, write, edit, shell, history, signal, and subagent tools with replay policy and workspace leases (`H.WorkspaceLease`). | [Integration test](../test/h/full_stack_integration_test.exs) |
-| 5 · Workspaces & residency | Environment-qualified directory browser, session lookup, coding harness bootstrap, idle session unloading after five quiet minutes, cooperative draining shutdown (`SIGTERM` / `drain`), and read-only Pi archive import (`hi import --harness pi`). | [Workspace integration](../test/h/workspace_browser_integration_test.exs) · [idle unload](../test/h/idle_unload_test.exs) · [archive import](hi/import.md) |
-| 6 · Phoenix (`hiweb`) | Responsive workspace, inbox, file-review, and session LiveViews over both `HWeb.Backend.InVM` and out-of-VM `HWeb.Backend.HTTP` (`api.sock` / loopback HTTP + supervised SSE bridges). | [Web client](../clients/web/) · [HTTP backend tests](../clients/web/test/h_web/backend_http_test.exs) |
-| 7 · Terminal (`hi`) | Fullscreen and regular-scrollback Rust terminal client, `hi inbox`, headless `-p` print mode, device login & credential logout, `--harness` / `/harness`, tool-approval overlay, `/budget`, task-scoped `/abort`, opt-in `extension_status` footer polling, custom JSON themes (`themes/*.json`), user prompt templates (`prompts/*.md`), and Kitty/iTerm2 regular-mode inline image previews. | [CLI](../clients/tui/src/cli.rs) · [cutover PTY tests](../clients/tui/tests/test_r6_cutover.py) · [cross-client test](../clients/web/test/h_web/live/multi_surface_sync_test.exs) |
-| Subagents | Step-anchored subsession `parent` lineage, durable `H.PubSub` submission settlement signals, zero-worker parked `subagent` tool (`wait`, `start`, `await`, `steer`, `abort`), CLI delegation flags, and root-first inbox hierarchy. | [Design](architecture/subagents.md) · [tool tests](../test/h/subagent_tool_test.exs) · [recovery tests](../test/h/subagent_recovery_test.exs) |
-| R1 · Guarded run budgets & task-scoped abort | Optional `agent.budget` (`max_turns`, `max_cost_usd`, `max_elapsed_ms`) enforced at turn boundaries (`budget_exceeded`, resumable via `/continue`) and task-scoped `abort` (`args.task_id`) cancelling one child `tool_call` or parked subagent without killing sibling parallel calls. | [Budget & abort tests](../test/h/run_budget_and_task_abort_test.exs) |
-| R2 · Durable parked gates | Zero-worker coordinator-parked owner tool approvals (`agent.approval_policy` + idempotent `approve_tool` `allow`/`deny`) and owner-authenticated external wake signals (`POST /api/v1/sessions/:sid/signals` + `wait_signal` tool) surviving crashes, idle unloads, and `SIGKILL` restarts. | [Approval & signal tests](../test/h/approval_and_signals_test.exs) · [VM restart tests](../test/h/approval_and_signals_vm_restart_test.exs) |
-| R3 · Extension seams v1 & status projection | Startup-loaded `H.Extension` API 1 with `GET /api/v1/harnesses`, post-commit advisory observers (`command_committed`, `work_settled`), optional `H.Harness` hooks (`prepare_context/2` off single writer, fail-closed; `project_response/2`), optional `H.ExecutionEnv` hooks (`admit_exec/2`, `operation_finished/2`), and cached `GET /api/v1/sessions/:sid/conversations/:cid/extension-status` wired to `MultiCodex`. | [Extension design](extensions.md) · [seam tests](../test/h/extension_seams_test.exs) |
-| R4 · Authenticated network remote execution | `H.RemoteAgent.HTTP` server + standalone `h-daemon remote-agent` CLI and `H.RemoteAgent.Client` over HTTP/UDS (alongside in-VM and Erlang distribution) with constant-time bearer auth, `{session_id, incarnation, task_id, attempt_id}` fencing, streaming output, lease heartbeats, OS process-group reaping, and zero `:unsafe` replay across restarts. | [Remote HTTP tests](../test/h/remote_agent_http_test.exs) · [Remote VM restart tests](../test/h/remote_agent_vm_restart_test.exs) |
-| R5 · Out-of-VM web backend | `HWeb.Backend.HTTP` decoupling `:harness_web` from the daemon VM over `api.sock` or loopback HTTP with supervised `:catalog` and `:conversation` SSE bridges, plus `hiweb` controls for harnesses, budgets, approvals, extension status, and credential removal. | [HTTP backend](../clients/web/lib/h_web/backend/http.ex) · [backend tests](../clients/web/test/h_web/backend_http_test.exs) |
-| R6 · `hi` cutover completion | Daemon credential removal (`provider-accounts/remove`, `provider-keys/remove`), `hi logout` / `hi key remove`, `/harness`, `/approve` & `/deny`, `/budget`, task-scoped `/abort`, `extension_status` in `hi.json`, custom JSON themes, `/prompt:<name>` markdown templates, and validated Kitty/iTerm2 regular-mode inline image previews. | [Account removal tests](../test/h/accounts_remove_test.exs) · [TUI cutover suite](../clients/tui/tests/test_r6_cutover.py) |
-| R7 · Live tool-host broker (`extensions/editor_host`) | Optional startup-loaded `editor_host` extension (`editor_coding` profile + `editor_buffer_summary` read-only tool) with owner-paired short-lived single-claim grants, monotonic live host generation fencing, and `expected_revision` preconditions verified with dual `hi` + `HWeb` clients attached. | [EditorHost package](../extensions/editor_host/) · [broker tests](../extensions/editor_host/test/editor_host_test.exs) |
+| Area | Current behavior | Contract and evidence |
+| --- | --- | --- |
+| History and storage | Immutable entries, forked conversations, per-session single writer, atomic batches, idempotent submission receipts, file WAL/snapshots and memory backend. Recovery distinguishes safe retries from interrupted unsafe effects. | [Architecture](architecture.md#storage-and-recovery), [file storage tests](../test/h/storage_file_test.exs), [VM restart tests](../test/h/vm_restart_test.exs) |
+| Daemon and lifecycle | Owner-authenticated JSON/SSE over Unix socket or loopback HTTP; cooperative drain; idle session unloading after five quiet minutes; catalog queries without waking coordinators. | [Protocol](protocol.md), [management](hi/management.md), [idle unload tests](../test/h/session_idle_unload_test.exs) |
+| Models and accounts | ReqLLM providers, managed Codex accounts, named OpenAI-compatible routes, cached stock model metadata and owner overrides. Coordinator-owned persisted retry deadlines; no mid-attempt credential switching. | [Providers](providers.md), [account boundary](architecture.md#account-boundary), [generation recovery](../test/h/generation_recovery_test.exs) |
+| Coding and workspace execution | Read/write/edit/shell/history tools, exact-directory writer leases, per-call `cwd`, AGENTS.md discovery and attempt-fenced remote execution over connected Erlang nodes or authenticated HTTP/UDS. | [Execution environments](extensions/execution-env.md), [remote transport tests](../test/h/remote_agent_http_test.exs), [remote VM restart](../test/h/remote_agent_vm_restart_test.exs) |
+| Budgets, approvals and waits | Turn-boundary run budgets, task-scoped abort, durable owner tool approvals, external signal queue and direct zero-worker parked waits. Unfinished work prevents idle unload. | [Protocol](protocol.md), [budget/abort tests](../test/h/run_budget_and_task_abort_test.exs), [approval/signal VM tests](../test/h/approval_and_signals_vm_restart_test.exs) |
+| Subagents | Step-anchored child sessions, `wait`/`start`/`await`/`steer`/`abort`, durable submission outcomes, ephemeral settlement notifications and direct parked waits. Clients separate root attention from child navigation. | [Subagent architecture](architecture/subagents.md), [tool tests](../test/h/subagent_tool_test.exs), [recovery tests](../test/h/subagent_recovery_test.exs) |
+| Live Code Mode | Opt-in authorized discovery and bounded async JavaScript in QuickJS/WASM. Concurrent tool calls, live signal waits and explicit child ownership. Minimal durable cancellation records, **no** interpreter/inner-call replay or rollback. Native bundles include the runner; Hex users build it separately. | [Code Mode architecture](architecture/code-mode.md), [integration tests](../test/h/code_mode/execution_test.exs), [native release review](announcements/v0.11.0/native-review.md) |
+| Branch-aware triage | Persistent branch titles/archive/read state; catalog branch activity summaries and default resume selection. Work ownership, unread state, retries and client cursors remain separate. | [Architecture](architecture.md#storage-and-recovery), [branch tests](../test/h/branch_triage_test.exs), [release-store upgrade tests](../test/h/branch_upgrade_test.exs) |
+| Web workbench | In-VM and HTTP backends; workspace/inbox/session views; branch and child navigation; approvals/budgets; uploads; shared file pane with working-tree edits, pinned Git review and paged large-file reads; browser continuity and feedback inspector. | [Web README](../clients/web/README.md), [HTTP backend tests](../clients/web/test/h_web/backend_http_test.exs) |
+| Terminal and import | Fullscreen/regular modes, headless print, inbox/branch navigation, provider/account controls, prompts/themes, approvals/budgets and read-only Pi archive import. | [Terminal status](hi/build.md), [configuration](hi/dynamic-config.md), [import](hi/import.md) |
+| Startup extensions | API-1 trusted artifacts, harness/tool/provider/environment seams, post-commit advisory observers, cached status projections, and the optional live editor-host broker with Code Mode adapters. | [Extensions](extensions.md), [extension seam tests](../test/h/extension_seams_test.exs), [editor-host package](../extensions/editor_host/) |
+| Native packaging and macOS | Signed bundles for macOS arm64 and Linux arm64/x86_64; H.app, updater and permission/setup guide. Progressive local Workspace scanning uses the Scandir NIF with bounded dirty-I/O admission. | [Release process](releasing.md), [macOS boundary](architecture/macos-permissions.md), [Workspace scan tests](../test/h/workspace_scan_test.exs) |
 
-## Intentional boundaries & non-goals
+## Remaining work and proposals
 
-- **No daemon BEAM hot-code reloading:** Extensions load once at daemon startup from explicit local artifacts (`<data_dir>/extensions.json`, `H.Extension` API 1). Updating extension code or settings uses cooperative draining restart (`hi daemon restart` / `restart-service`) rather than swapping BEAM bytecode inside a live session daemon.
-- **No C/NIF SQLite dependency in `:harness` core:** `H.Storage.File` provides dependency-free CRC32-framed WAL commits and snapshots in pure Elixir/OTP. An optional relational `H.Storage.SQLite` adapter remains deferred behind the `H.Storage` behaviour so core `:harness` stays free of native C/NIF compilers.
-- **No mid-attempt `429` pool switching:** Account selection (`H.Accounts` + optional `MultiCodex`) happens before committing an inference attempt's dispatch policy; `429` rate-limit responses have ambiguous provider scope and use durable coordinator retry/wait scheduling rather than silently switching credentials mid-attempt.
-- **No untrusted checkout code execution:** Neither the daemon nor any client discovers or executes plugins, hooks, themes, or adapters from a project workspace checkout or model response. Operator-installed extensions, themes, and prompt templates live strictly under `<data_dir>`.
+These are open boundaries or optional directions, **not scheduled milestones**.
+A new implementation must name a concrete use case, authority/persistence model
+and failure tests before it is described as shipped.
 
-## Future optional work
+- **Daemon-native MCP:** still a [proposal](architecture/mcp.md). The implemented
+  [`hi-mcp` CLI](hi/mcp.md) is an explicit HTTPS JSON-response client callable
+  through shell tools, not a daemon tool registry, scope manager or general MCP
+  transport. Owner policy, credentials, protocol interoperability, cancellation
+  and approval behavior must be settled before native integration.
+- **Untrusted-network remote execution:** current authenticated HTTP/UDS and
+  Erlang-node adapters do not establish an internet-facing transport policy.
+  mTLS or SSH framing and deployment guidance remain optional future work.
+- **macOS computer control:** Accessibility, Screen Recording and Apple Events
+  operations are not implemented. Each needs its own least-privilege design and
+  signed-app permission tests. Folder grants do not imply these capabilities.
+- **Manual platform validation:** headless signing, notarization and upgrade
+  checks do not establish TCC grant persistence or interactive Sparkle relaunch.
+  Retain those [manual checks](architecture/macos-permissions.md#release-verification)
+  and [terminal trials](hi/trial.md) as usability/platform work, not missing core
+  runtime features.
+- **Native runtime maintenance:** monitor Code Mode's upstream advisories and
+  accepted residual risks, refresh notices with dependency changes, and repeat
+  resource/artifact gates. Default-four runner admission is not a hard RSS cap
+  or permission sandbox. No durable JavaScript workflow is planned by the live
+  implementation.
+- **Optional relational storage:** consider a separate `H.Storage` adapter only
+  if a concrete relational-query requirement justifies it. SQLite/PostgreSQL
+  are not runtime dependencies or implemented storage backends today.
 
-- **Internet-facing remote transport:** Add mTLS or SSH subsystem framing when running `h-daemon remote-agent` across untrusted public networks rather than loopback, Unix sockets, containers, or private VPNs.
-- **Optional relational storage package:** Implement a separate optional SQLite/PostgreSQL `H.Storage` package when external relational queries across raw session entries are needed.
+## Intentional boundaries and non-goals
+
+- **Persistence is not supervision.** Unsafe interrupted effects remain
+  interrupted. Neither worker restart nor a client reconnect authorizes replay.
+  Code Mode recovery cancels owned child requests only; completed effects remain.
+- **File storage is dependency-free, the whole application is not native-free.**
+  `H.Storage.File` uses Elixir/OTP without SQLite. Core compilation builds the
+  Scandir NIF with Rust/Cargo; the optional Code Mode runner has a separate
+  QuickJS/Wasmtime toolchain. See [dependency audit](dependency-audit.md).
+- **No daemon hot-code plugin loader.** Trusted extensions are explicitly loaded
+  at startup; changing executable extension code requires a draining restart.
+  Project checkouts and model output do not implicitly install extensions.
+  Explicit host shell execution and the folder-based `hi-mcp` configuration
+  remain separate trust decisions, not checkout confinement.
+- **No aggregate spend or exactly-once guarantee.** Budgets are checked at run
+  boundaries, not prepaid reservations across a parent and every child. A
+  timeout can leave an ambiguous external effect.
+- **Clients do not own execution.** Navigation, drafts and file-pane selection
+  are client state. Disconnecting or closing a view does not cancel a run.
+- **Leases coordinate writers, not paths or permissions.** An exact canonical
+  `cwd` lease does not confine host tools or detect overlapping ancestor/child
+  directories. Prepare separate worktrees for independent mutations.

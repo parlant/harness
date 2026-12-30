@@ -31,7 +31,9 @@ CODE_MODE_SLOW_TESTS=1 python3 native/code_mode/tests/protocol.py
 ```
 
 On Linux use a private `/tmp` directory instead. The script supports macOS
-arm64/x86_64 and Linux arm64/x86_64; **only macOS arm64 has been exercised**.
+arm64/x86_64 and Linux arm64/x86_64. The 0.11.0 release verified **macOS arm64
+and Linux arm64/x86_64** artifacts; macOS x86_64 is not a published target. See
+[publication evidence](../../docs/announcements/v0.11.0/README.md).
 There is no global installation. The script downloads bounded archives, verifies
 SHA-256 before extraction/execution, source-builds the guest, and uses Cargo's
 checked-in lockfile for the native executable. Subsequent builds re-verify and
@@ -272,8 +274,11 @@ The parent must enforce aggregate admission/RSS policy, minimal environment and
 closed unrelated descriptors. No child subprocess is spawned by the runner.
 This is not an OS sandbox or a durability/security certification: native runtime
 vulnerabilities may acquire the helper user's authority. No hard RSS limit,
-OS confinement, signing/notarization or Linux/x86_64 shipping verification is
-claimed. No continuation persistence, recovery or automatic replay exists.
+or OS confinement is implemented. Signed/notarized macOS and Linux release
+verification is recorded separately in the
+[0.11.0 publication record](../../docs/announcements/v0.11.0/README.md); it is not
+sandbox certification or permission-continuity evidence. No continuation
+persistence, recovery or automatic replay exists.
 
 ## Evidence
 

@@ -164,7 +164,7 @@ To include the Phoenix/Rust sync test, build `hi` first and run `HI_BIN=/absolut
 - [**Extensions**](docs/extensions.md) — daemon packages, profiles, environments, providers, and clients
 - [**Local daemon management**](docs/hi/management.md) · [**Archive import**](docs/hi/import.md) · [**hi status lines**](docs/hi/status.md)
 - [**hi design and parity target**](docs/hi.md) · [**hi build status**](docs/hi/build.md) · [**Session performance**](docs/hi/session-performance.md)
-- [**Roadmap**](docs/roadmap.md) · [**Hex release checklist**](docs/releasing.md) · [**Design references**](docs/references.md)
+- [**Documentation index**](docs/README.md) · [**Status & roadmap**](docs/roadmap.md) · [**Hex release checklist**](docs/releasing.md) · [**Design references**](docs/references.md)
 
 The project websites ([`websites/hiness.dev`](websites/hiness.dev/README.md) and [`websites/hiness.app`](websites/hiness.app/README.md)) build separately with Jekyll and share synchronized release and legal records under `websites/shared/`.
 

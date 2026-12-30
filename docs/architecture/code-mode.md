@@ -1,9 +1,14 @@
-# Code Mode
+# Code Mode architecture
 
 Code Mode is an opt-in harness, not a change to the default `coding`/`pi`
 profile. It runs **live async JavaScript tool calls** in the optional WASM runner.
 JavaScript can await results, branch, loop, and call another tool with derived
 arguments. This is not a durable JavaScript continuation or a workflow engine.
+
+This is the canonical architecture and contract for the implemented live bridge.
+The [runner guide](../../native/code_mode/README.md) covers building and its wire
+ABI; [release records](../announcements/v0.11.0/README.md) record artifact-specific
+verification. Earlier prepare/execute/reduce designs in `research/` are historical.
 
 ## Use
 
@@ -13,7 +18,8 @@ with `"harness_id": "code_mode"`. Existing sessions retain their harness.
 `code` evaluates a strict JavaScript async function body with `input`, `tools`,
 and `api`. Single actions can still use directly offered tools.
 
-Source checkouts require the source-built runner described in
+Native releases include `hi-code-mode`; the Hex package does not. Source and
+Hex users must build the optional runner described in
 [`native/code_mode/README.md`](../../native/code_mode/README.md):
 
 ```sh
@@ -25,7 +31,32 @@ coordinators without the daemon must also start `H.CodeMode.Admission` and may
 pass `code_mode_runtime: [executable: path, admission: server]`. No executable
 found means a structured error, **never a Node or Elixir fallback**. The native
 live bridge uses request protocol version 2. A runner from the previous protocol
-is not a compatible replacement.
+is not a compatible replacement. Earlier development v2 binaries also predate
+prompt uncaught-root-failure cleanup; use the runner built with this source or
+included in the matching release.
+
+## Components and persistence
+
+| Component | Responsibility | Durable state |
+| --- | --- | --- |
+| `H.Harness.CodeMode`, `H.CodeMode.Catalogue` | Offer authorized discovery and regenerate inventory for each model turn | Ordinary harness/agent configuration; no catalogue module bindings |
+| `H.Session.Server` and `H.Session.CodeMode.Live` | Commit the outer unsafe tool intent, authorize callbacks and fence results | Outer `code` task and its normal transcript result |
+| `H.CodeMode.Admission`, `H.CodeMode.Runtime` | Bound native runners, own the Port and linked callback processes | None |
+| `hi-code-mode` | Execute a source-built QuickJS WASM guest under Wasmtime; exchange live NDJSON calls | None; one interpreter per invocation |
+| `H.Session.CodeMode.Signals` | Register live signal consumers and commit consumption before delivery | Existing session signal document, not a live waiter |
+| `H.Session.CodeMode.LiveSubagents`, `SubagentTarget` | Submit/watch children and cancel exact owned requests | Child sessions/submissions plus minimal outer-task cancellation records |
+
+There is one durable unsafe outer tool invocation, not a task per JavaScript call.
+Callbacks run outside coordinator commits. The coordinator rechecks their current
+authority and invocation identity before dispatch. The native guest has no direct
+access to the BEAM, tools, credentials or store. Only public projected results
+cross back into JavaScript. History ancestry, child launch lineage, cancellation
+ownership, OTP supervision and client navigation remain separate structures.
+
+On restart, an interrupted outer invocation produces an interrupted result; no
+source or promise resumes. Old durable plans are readable as history but are
+interrupted rather than executed or reduced. Ordinary child histories and signal
+consumption survive independently; cancellation recovery is described below.
 
 ## Live contract
 
@@ -161,7 +192,7 @@ profile alongside its unchanged coding profile. Discovery describes the installe
 adapter, not a promise that an editor is connected. Disconnects/revision mismatch
 reject the call with an error carrying `{code, message}`. There is no MCP
 transport, pending-connection polling, hot plugin loader, embedding/vector service,
-SQLite, or new dependency.
+SQLite integration, or additional Hex dependency in this bridge.
 
 ## Execution, authority, and interruption
 
@@ -191,6 +222,12 @@ An effect may have happened even if no result reached JavaScript. Inspect the
 external state before explicitly retrying unsafe work. A caught failure does
 not roll back earlier effects.
 
+Approval-required inner calls return `approval_required` before an effect and
+must use the direct tool's approval UI. Contended mutations return
+`workspace_busy` without persisting an inner waiter. Current authorization,
+approval policy and execution contract are checked again after cwd/lease binding.
+During daemon drain, no further inner effect is admitted.
+
 ### Cancellation and deadlines
 
 The Port owner remains responsive with up to **32 concurrent ephemeral callbacks**
@@ -198,7 +235,11 @@ and **256 calls total**. Replies may arrive out of order. The coordinator author
 each callback against the outer invocation's incarnation, task and attempt. Only
 the outer worker can register callbacks; no delegate PID, reference, or call
 counter is persisted. Separate callback lease identities prevent concurrent writes
-from accidentally sharing a reentrant conversation lease.
+from accidentally sharing a reentrant conversation lease. The lease monitors the
+callback; stop-holder requests route to the coordinator and revalidate the lease
+generation and invocation fence. They cancel the outer Code Mode tool, not the
+whole conversation. Persisted/client holder projections contain only plain session
+and conversation coordinates.
 
 A runtime deadline, runner exit or uncaught root JavaScript error closes admission
 and terminates outstanding callbacks. Cooperative teardown waits for callback exit;
@@ -207,29 +248,57 @@ cancel sibling calls. Successful root return still drains outstanding calls and
 continuations before final completion—returning early is not a detach operation.
 Already-entered uncancellable OS operations cannot be rolled back.
 
-The native deadline remains **120 seconds**, its hard watchdog **121 seconds**,
-and the coordinator's outer deadline **125 seconds**. Signal timeout is separately
-bounded by the remaining invocation deadline. Guest fuel and promise-job budgets
-are independent and never replenished by a wait or reply. There is no unlimited
-resident-wait mode.
+### Resource limits
 
-Approval-required inner calls return `approval_required` before an effect and
-must use the direct tool's approval UI. Contended mutations return
-`workspace_busy` without persisting an inner waiter. Current authorization,
-approval policy and execution contract are checked again after cwd/lease binding.
-During daemon drain, no further inner effect is admitted.
+| Resource | Implemented bound |
+| --- | --- |
+| Native runner admission | Four slots per daemon by default; excess calls return `runtime_busy` |
+| Host callbacks | 32 concurrent, 256 total per invocation, including `api` discovery |
+| Native deadline / hard watchdog / coordinator deadline | 120 / 121 / 125 seconds |
+| Source / each wire frame including newline | 32 KiB / 1 MiB |
+| QuickJS accounted heap / WASM linear memory | 32 MiB / 64 MiB |
+| Guest fuel / promise jobs | 400,000,000 / 10,000 across the entire invocation |
+| Projected tool result | 32 KiB JSON |
 
-### Signal waits and child ownership
+Signal timeout is separately bounded by the remaining invocation deadline. Fuel
+and job budgets are never replenished by waits or replies. Live waits retain a
+runner slot; there is no unlimited resident-wait mode. Confirmed runner exit
+releases admission immediately. Owner loss or unconfirmed cleanup retains the
+slot for a 125-second watchdog grace period; worker death alone is not proof of
+native process exit.
 
-Signals are **competing consumers, not broadcast**. A live waiter consumes one
-queued or future signal and records consumption against the outer invocation,
-without an inner task/result. Consumption commits before promise delivery.
-Timeout rejects with `signal_timeout`; cancellation removes the waiter.
-**Durable consumption does not guarantee observation by JavaScript**: a crash
-after commit does not requeue the signal. No live waiter resumes after restart. Queued signal dedup identities remain
-pinned until consumption; consumed dedup history retains 512 records. The pending
-queue admits at most 1024 signals per session (individual external payloads cap
-at 16 KiB); a full queue rejects new deliveries with `signal_queue_full`.
+The admission module accepts explicit limits from 1 to 16 for embedded setups;
+production starts it with the default four. This is not machine-wide admission,
+a hard RSS ceiling, or an aggregate billing limit. WASM memory bounds do not
+cover native compilation, the BEAM, or host callbacks. See the
+[native resource review](../announcements/v0.11.0/native-review.md#resources-and-accepted-operational-limit)
+for measurements and operating caveats.
+
+## Signal waits
+
+Signals are **competing consumers, not broadcast**. Authorization, queue inspection
+and live-waiter registration occur in one coordinator operation, preventing a
+lost wakeup between checking and subscribing. Direct and live waiters share
+runtime registration order; recovered direct waits precede fresh registrations,
+with task ID ordering among recovered waits. Registration order is not durable.
+
+A live waiter consumes one queued or future signal and records consumption against
+the outer task, without an inner task/result. Consumption commits before promise
+delivery. A per-wait timeout rejects with `signal_timeout`; the coordinator's
+outer deadline rejects with `invocation_expired` (native/runtime termination can
+occur earlier). Cancellation removes the monitored waiter and timer. No writer
+lease is held while waiting.
+
+**Durable consumption does not guarantee observation by JavaScript.** A crash
+after commit does not requeue the signal, and no live waiter resumes after
+restart. Pending dedup identities remain pinned until consumption; consumed
+history retains 512 records. The queue admits at most 1024 pending signals per
+session, with 16 KiB per external payload. A full queue rejects new deliveries
+with `signal_queue_full`; duplicate receipts remain readable and legacy oversized
+queues can drain. Signal `value` contains identifiers/topic, not an arbitrary
+payload object; bounded public payload text is in `content`.
+
+## Subagent ownership and cleanup
 
 Subagent lineage, cancellation ownership, and observation are separate:
 
@@ -245,19 +314,74 @@ submission. New-child options retain depth/grant, read-only, cwd, model and
 thinking restrictions. Passing a separate prepared worktree remains the way to
 isolate parallel writers; a lease is coordination, not filesystem confinement.
 
-Minimal durable ownership on the outer task records only child submission IDs
-and cleanup state. It is not an inner call/task/result/checkpoint. Cleanup targets
-the exact request, not whatever happens to be running in a reused child session.
-Recovery may cancel but never recreate a child, resubmit a prompt or resume source.
-Partial effects remain. New children are created empty before ownership commits;
-a crash in that gap may leave an empty session but cannot admit work. Parent
-handoff and child admission are not globally atomic. New children inherit per-run
-budget limits; there is no aggregate parent-plus-children spend reservation.
-At most 32 ownership records per invocation and 128 pending obligations per session
-are admitted. Cleanup uses four workers and bounded retry backoff; unavailable
-targets retain their obligations and can prevent idle unload. See the
-[ownership implementation](code-mode-subagent-ownership.md) and
-[accepted design](code-mode-waits.md).
+### Durable boundary and admission
+
+A live `wait` owns its new **submission**, never the entire child session. The
+outer task stores at most 32 records in `memos["code_subagent_ownership"]`, each
+containing `session_id`, `conversation_id`, `request_id`, and `cleanup`
+(`pending` or `done`). No inner prompt, result, callback, interpreter checkpoint
+or workflow is stored there. Child sessions retain their ordinary independent
+history. `start` adds no cancellation obligation; `await` only watches.
+
+For a new child, the callback creates an **empty**, lineage-anchored session,
+commits ownership on the outer task, then submits work. A crash between creation
+and ownership may leave an empty child, but cannot admit a request. Recovery never
+recreates a missing session or resubmits a prompt.
+
+The parent's successful `:own` acknowledgment is the dispatch handoff: identity,
+current grants, deadline, schema/contract, approvals, parent cost/elapsed budget
+and capacity have been checked, and a wait's ownership has committed. Child
+admission is a subsequent commit, **not a globally atomic cross-session grant
+check**. `start` hands off background work at that acknowledgment. New children
+inherit configured per-run budget limits; there is no aggregate
+parent-plus-children spend reservation or hard monetary cap.
+
+### Exact target cancellation
+
+The target's single writer orders cancellation against admission:
+
+- A missing request becomes a durable terminal tombstone, fencing late submit
+  through normal request-ID deduplication.
+- A queued request is withdrawn individually.
+- An active request must be the sole submission in its generation or automatic
+  compaction. Ambiguous ownership fails closed, never broad-aborting a later or
+  merged run.
+- A terminal request is a no-op even if unrelated work is now active.
+
+Invocation-owned requests enter isolated runs. Inbox promotion, tool rounds,
+automatic compaction and recovery do not merge unrelated follow-ups or steering
+into them. Cancellation leaves unrelated inbox work queued. Explicit continue
+promotes the oldest segment; when isolated, continue completes its own receipt
+without joining that run. An already-queued manual compaction is promoted after
+targeted cancellation. A queued submit whose callback has died is rejected by
+the target coordinator before dispatch.
+
+Exact cancellation is an **internal cleanup operation**, not another JavaScript
+or public command API. Direct `subagent` controls still offer broader `abort`
+semantics; observing a request is not authority to cancel its conversation.
+
+### Cleanup lifecycle and recovery
+
+Ended/dead/expired outer invocations and revoked code/subagent grants close the
+owned scope. Cleanup runs outside the parent single writer and storage commits,
+in at most **four concurrent supervised workers per session**. Each target
+acknowledgment commits independently, so one suspended child does not block the
+others. Failures use runtime-only exponential retry backoff from one to sixty
+seconds. Live scopes and in-flight workers are checked once per second;
+all-failed closed scopes wait until the next retry.
+
+Admission of another live `wait` stops at **128 pending obligations per session**,
+in addition to the 32-record per-invocation limit. Only successful target
+acknowledgments set `cleanup` to `done`. An ambiguous cleanup write failure stops
+further writes; recovery reconciles durable records instead of continuing with
+uncertain storage state.
+
+Pending obligations survive terminal outer status, keep the catalog `active`,
+block idle unload, and retry after coordinator/VM restart. Missing, quarantined,
+unavailable or ambiguous targets remain pending, potentially indefinitely.
+Recovery **cancels only**: it never recreates children, resubmits work or resumes
+JavaScript. Cancellation is eventual; child work may progress before cleanup
+arrives, and completed effects cannot be undone.
 
 Exact live-request cancellation stays scoped through direct `subagent` tools in
 the cancelled run: `await` only detaches its watch, while `wait` cancels its
@@ -266,6 +390,8 @@ withdrawn; an active target must be the sole submission in its run. Ambiguous
 ownership fails closed, never falling back to a conversation-wide abort. Direct
 wait cleanup reuses its existing task memo and a completion marker, not an inner
 workflow. Ordinary direct-tool abort propagation is unchanged.
+
+## Live examples
 
 ```javascript
 // Owned parallel review; failure of the invocation closes unfinished owned work.
@@ -293,37 +419,40 @@ await tools.fs.write({path: "trigger-build", content: "ready"});
 return (await ready).value;
 ```
 
-## Validation and release limitations
+## Verification and distribution boundaries
 
-Surface tests cover authorized inventory, exact signatures, schema-valid live
-examples, envelope fields, ranking, pagination, byte budgets, and extension
-metadata. The editor extension tests use a paired fake host and disposable
-workspace to check the direct adapter contract; they do not prove live-runner
-execution or VM-restart durability. Native/runtime integration and interruption
-coverage are separate from these surface tests. Optional real-runtime tests
-require `H_CODE_MODE_RUNNER`.
+Use these tests as evidence for specific boundaries, not a blanket durability
+or security claim. Optional real-runtime cases require `H_CODE_MODE_RUNNER`.
 
-The live-waits integration was validated with 992 core tests passing (one excluded),
-253 web tests passing (one excluded), and 12 editor-extension tests passing.
-Formatting, warnings-as-errors compilation, and usage-rule documentation validation
-passed. The updated native runner passed six Cargo tests, Clippy, smoke, and all
-31 protocol cases, including the 120-second deadline and 121-second watchdog cases.
-The native root-failure semantics require a freshly built runner; an earlier v2
-runner can still drain pending waits instead of promptly terminating on failure.
+| Boundary | Evidence |
+| --- | --- |
+| Authorized inventory, contracts, paging, ranking and result bounds | [Code Mode tests](../../test/h/code_mode/) (`catalogue_*`, `contracts`, `result`, `prompt`, `discover`) |
+| Live native calls, concurrency, root failure and callback teardown | [Execution integration](../../test/h/code_mode/execution_test.exs), [runtime](../../test/h/code_mode/runtime_test.exs), [native protocol suite](../../native/code_mode/tests/protocol.py) |
+| Reauthorization, stale attempts, leases and stop-holder fencing | [Live authorization](../../test/h/code_mode/live_authorization_test.exs) |
+| Signal ordering, queue capacity and no replay after SIGKILL | [Signals](../../test/h/code_mode/signals_test.exs), [fresh-BEAM signal recovery](../../test/h/code_mode/signals_vm_test.exs) |
+| Exact cancellation, late admission, isolation and descendants | [Target](../../test/h/code_mode/subagent_target_test.exs), [descendant cancellation](../../test/h/code_mode/descendant_cancellation_test.exs) |
+| Bounded ownership, retries and ambiguous commits | [Live subagents](../../test/h/code_mode/live_subagents_test.exs) |
+| File-backed cancellation-only recovery | [Ownership VM restart](../../test/h/code_mode/subagent_ownership_vm_test.exs) |
+| Unsafe outer interruption and historical-plan compatibility | [VM restart](../../test/h/code_mode/vm_restart_test.exs), [legacy recovery](../../test/h/code_mode/legacy_recovery_test.exs) |
 
-Recovery evidence includes SIGKILL/fresh-BEAM signal consumption with a blocked
-live evaluator (no requeue or waiter/source restart), terminal ownership cleanup
-from file storage (cancel only, no submit/provider replay), coordinator crash
-cleanup, target admission tombstones, and ambiguous cleanup-commit failures.
-The ownership VM fixture seeds the terminal cleanup boundary; it is not a native
-WASM invocation running across a VM restart.
+The ownership VM fixture seeds a terminal cleanup boundary directly; it does not
+run native WASM across a VM crash. The signal VM fixture uses a blocked live
+fake evaluator. Neither implies interpreter resumption. Editor-extension tests
+use a paired fake host; they validate the adapter, not an independent native
+sandbox or recovery mechanism.
 
-These tests are not a sandbox certification. No OS sandbox, hard native RSS
-ceiling, independent escape audit, cross-platform distribution verification, or
-signed/notarized H.app verification is claimed here. Before distribution,
-review native advisories, assemble full transitive license notices, measure
-aggregate native memory, and run signed/relocated artifact tests on each
-supported target. No new Hex, storage, or transport dependency is introduced.
+The [0.11.0 publication record](../announcements/v0.11.0/README.md) records native
+platform builds, signed/notarized H.app verification and upgrade evidence. The
+[native review](../announcements/v0.11.0/native-review.md) records advisory and
+resource dispositions, including unresolved QuickJS guest-interpreter risk;
+[notice packaging](../../native/code_mode/notices/README.md) covers the native
+license inventory. These are revision-specific records, not permanent clearance
+for future dependency changes.
 
-Historical research and rationale: [`research/code-mode/`](../../research/code-mode/README.md).
-Those documents may describe earlier designs rather than the live API above.
+No OS sandbox, hard native RSS ceiling, independent escape audit, measured LLM
+token/cost savings, interactive Sparkle GUI relaunch, or macOS permission
+continuity is established by these architecture tests. Host tools retain host
+user authority. Re-run the relevant artifact/security/resource gates for each
+release rather than treating source tests as distribution approval.
+
+Historical research: [`research/code-mode/`](../../research/code-mode/README.md).
