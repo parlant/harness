@@ -19,7 +19,7 @@ defmodule HWeb.SessionLive.Commands do
     ReviewPath
   }
 
-  alias HWeb.SessionLive.{Composer, State}
+  alias HWeb.SessionLive.{Composer, State, TreeState}
 
   @doc "Builds a version-1 command envelope for `socket.assigns.conversation_id`."
   @spec build_envelope(Phoenix.LiveView.Socket.t(), String.t(), map(), String.t() | nil) :: map()
@@ -34,7 +34,7 @@ defmodule HWeb.SessionLive.Commands do
 
     %{
       "version" => 1,
-      "request_id" => non_empty(request_id) || generate_request_id(),
+      "request_id" => State.non_empty(request_id) || generate_request_id(),
       "command" => command,
       "conversation_id" => cid_int,
       "args" => args
@@ -87,7 +87,7 @@ defmodule HWeb.SessionLive.Commands do
   @spec new_session(Phoenix.LiveView.Socket.t(), :keep_draft | :clear_draft) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def new_session(socket, draft_mode) when draft_mode in [:keep_draft, :clear_draft] do
-    if socket.assigns.session && !socket.assigns.cwd_missing? do
+    if not is_nil(socket.assigns.session) and not socket.assigns.cwd_missing? do
       session = socket.assigns.session
 
       case Backend.create_session(%{"env_id" => session.env_id, "cwd" => session.cwd}) do
@@ -162,7 +162,9 @@ defmodule HWeb.SessionLive.Commands do
   @doc "Aborts a specific task by positive integer ID."
   @spec abort_specific_task(Phoenix.LiveView.Socket.t(), term(), String.t() | nil, keyword()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
-  def abort_specific_task(socket, task_id_raw, request_id, opts \\ []) do
+  def abort_specific_task(socket, task_id_raw, request_id, opts \\ [])
+
+  def abort_specific_task(socket, task_id_raw, request_id, opts) when is_list(opts) do
     case parse_pos_int(task_id_raw) do
       {:ok, task_id} ->
         envelope = build_envelope(socket, "abort", %{"task_id" => task_id}, request_id)
@@ -206,11 +208,14 @@ defmodule HWeb.SessionLive.Commands do
       [tid_str | rest] when tid_str != "" ->
         case parse_pos_int(tid_str) do
           {:ok, task_id} ->
-            reason = rest |> List.first() |> non_empty()
+            reason = rest |> List.first() |> State.non_empty()
 
             args =
-              %{"task_id" => task_id, "decision" => decision}
-              |> maybe_put("reason", reason)
+              State.maybe_put(
+                %{"task_id" => task_id, "decision" => decision},
+                "reason",
+                reason
+              )
 
             envelope = build_envelope(socket, "approve_tool", args, request_id)
 
@@ -252,9 +257,15 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, cmd, _arg, _request_id) when cmd in ["/tree", "/branches"] do
+    %TreeState{} = tree = socket.assigns.tree
+
     {:noreply,
      socket
-     |> assign(error_banner: nil, info_banner: nil, tree_error: nil)
+     |> assign(
+       error_banner: nil,
+       info_banner: nil,
+       tree: %TreeState{tree | error: nil}
+     )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
      |> push_event("open_panel", %{id: "session-tree-panel"})}
@@ -338,9 +349,15 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/fork", "", _request_id) do
+    %TreeState{} = tree = socket.assigns.tree
+
     {:noreply,
      socket
-     |> assign(error_banner: nil, info_banner: nil, tree_filter: "user-only", tree_error: nil)
+     |> assign(
+       error_banner: nil,
+       info_banner: nil,
+       tree: %TreeState{tree | filter: "user-only", error: nil}
+     )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
      |> push_event("open_panel", %{id: "session-tree-panel"})}
@@ -385,8 +402,8 @@ defmodule HWeb.SessionLive.Commands do
 
   def execute_slash_command(socket, "/cwd", arg, _request_id) do
     session = socket.assigns.session
-    env_id = (session && session.env_id) || "host"
-    base_cwd = (session && session.cwd) || "/"
+    env_id = if(session, do: session.env_id) || "host"
+    base_cwd = if(session, do: session.cwd) || "/"
 
     case PathCompletion.resolve_cwd_input(arg, env_id, base_cwd) do
       {:ok, target_cwd} ->
@@ -508,7 +525,7 @@ defmodule HWeb.SessionLive.Commands do
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
-     |> assign(:model_groups, Backend.list_models() |> Enum.group_by(& &1.provider))
+     |> State.assign_model_groups(Backend.list_models())
      |> Composer.clear_composer_and_draft()
      |> push_event("open_panel", %{id: "agent-options"})}
   end
@@ -570,7 +587,7 @@ defmodule HWeb.SessionLive.Commands do
       {:noreply,
        assign(socket, :error_banner, "Not synchronized; wait for snapshot before /compact.")}
     else
-      args = %{"expected_seq" => seq} |> maybe_put("instructions", non_empty(arg))
+      args = State.maybe_put(%{"expected_seq" => seq}, "instructions", State.non_empty(arg))
       envelope = build_envelope(socket, "compact", args, request_id)
 
       case Backend.execute_command(socket.assigns.session_id, envelope) do
@@ -618,10 +635,9 @@ defmodule HWeb.SessionLive.Commands do
     socket = State.refresh_extension_status(socket)
 
     harness_id =
-      (socket.assigns.session && Map.get(socket.assigns.session, :harness_id)) || "coding"
+      if(socket.assigns.session, do: socket.assigns.session.harness_id) || "coding"
 
-    ext_summary =
-      State.format_extension_status_summary(socket.assigns.extension_status)
+    ext_summary = socket.assigns.extension_status_summary
 
     msg =
       if ext_summary != "" do
@@ -720,14 +736,16 @@ defmodule HWeb.SessionLive.Commands do
   def execute_slash_command(socket, "/stop", _arg, _request_id) do
     case Backend.stop_session(socket.assigns.session_id, %{}) do
       {:ok, %{session: updated}} ->
+        normalized = CatalogState.normalize_session(updated)
+
         {:noreply,
          socket
          |> assign(
-           session: updated,
+           session: normalized,
            error_banner: nil,
            info_banner: "Stopped active session work."
          )
-         |> State.apply_session_to_catalog(updated)
+         |> State.apply_session_to_catalog(normalized)
          |> Composer.clear_composer_and_draft()}
 
       {:error, reason} ->
@@ -839,12 +857,17 @@ defmodule HWeb.SessionLive.Commands do
         {:ok, bool} ->
           case Backend.triage_session(socket.assigns.session_id, %{"needs_attention" => bool}) do
             {:ok, %{session: updated}} ->
+              normalized = CatalogState.normalize_session(updated)
               label = if bool, do: "marked for attention", else: "marked as read"
 
               {:noreply,
                socket
-               |> assign(session: updated, error_banner: nil, info_banner: "Session #{label}.")
-               |> State.apply_session_to_catalog(updated)
+               |> assign(
+                 session: normalized,
+                 error_banner: nil,
+                 info_banner: "Session #{label}."
+               )
+               |> State.apply_session_to_catalog(normalized)
                |> Composer.clear_composer_and_draft()}
 
             {:error, reason} ->
@@ -867,14 +890,16 @@ defmodule HWeb.SessionLive.Commands do
         v when v in ["off", "false", "unarchive", "restore"] ->
           case Backend.archive_session(socket.assigns.session_id, %{"archived" => false}) do
             {:ok, %{session: updated}} ->
+              normalized = CatalogState.normalize_session(updated)
+
               {:noreply,
                socket
                |> assign(
-                 session: updated,
+                 session: normalized,
                  error_banner: nil,
                  info_banner: "Session restored from archive."
                )
-               |> State.apply_session_to_catalog(updated)
+               |> State.apply_session_to_catalog(normalized)
                |> Composer.clear_composer_and_draft()}
 
             {:error, reason} ->
@@ -931,14 +956,4 @@ defmodule HWeb.SessionLive.Commands do
       _ -> nil
     end
   end
-
-  defp non_empty(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp non_empty(_), do: nil
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, val), do: Map.put(map, key, val)
 end

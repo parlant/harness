@@ -12,7 +12,11 @@ defmodule HWeb.Markdown do
   @console_languages ~w(console shell-session sh-session bash-session terminal bash sh shell zsh fish powershell)
 
   @doc "Renders Markdown; only a host-supplied link builder enables workspace file links."
-  def render(text, session_id \\ nil, review_link \\ nil) when is_binary(text) do
+  @spec render(String.t(), String.t() | nil, (String.t() -> String.t()) | nil) ::
+          Phoenix.HTML.safe()
+  def render(text, session_id \\ nil, review_link \\ nil)
+
+  def render(text, session_id, review_link) when is_binary(text) do
     # The parser returns a usable AST even for an unfinished streaming fence.
     {_, ast, _} = EarmarkParser.as_ast(text, gfm_tables: true)
     raw(render_nodes(ast, {session_id, review_link}))
@@ -29,7 +33,7 @@ defmodule HWeb.Markdown do
     language = List.keyfind(attrs, "class", 0, {"class", ""}) |> elem(1)
     code = children |> render_nodes({nil, nil}) |> raw()
 
-    code_block(%{console?: language in @console_languages, code: code})
+    code_block(%{__changed__: nil, console?: language in @console_languages, code: code})
     |> Phoenix.HTML.Safe.to_iodata()
   end
 
@@ -38,7 +42,7 @@ defmodule HWeb.Markdown do
   end
 
   defp render_node({"code", _, children, _}, context) do
-    inline_code(%{code: children |> render_nodes(context) |> raw()})
+    inline_code(%{__changed__: nil, code: children |> render_nodes(context) |> raw()})
     |> Phoenix.HTML.Safe.to_iodata()
   end
 
@@ -85,12 +89,12 @@ defmodule HWeb.Markdown do
   defp render_node({"img", attrs, _, _}, {session_id, _review_link}) do
     {_, alt} = List.keyfind(attrs, "alt", 0, {"alt", ""})
 
-    with true <- is_binary(session_id),
-         {"src", "workspace:" <> path} <- List.keyfind(attrs, "src", 0),
-         {:ok, media} <- WorkspaceMedia.from_reference(session_id, path) do
+    with {:ok, sid} <- require_session_id(session_id),
+         {:ok, path} <- fetch_workspace_src(attrs),
+         {:ok, media} <- WorkspaceMedia.from_reference(sid, path) do
       render_media(media, alt)
     else
-      _ -> Plug.HTML.html_escape_to_iodata(alt)
+      :error -> Plug.HTML.html_escape_to_iodata(alt)
     end
   end
 
@@ -101,6 +105,8 @@ defmodule HWeb.Markdown do
   end
 
   defp render_node({_, _, children, _}, context), do: render_nodes(children, context)
+
+  attr :code, :any, required: true
 
   defp inline_code(assigns) do
     ~H"""
@@ -116,6 +122,9 @@ defmodule HWeb.Markdown do
     /></button><span class="inline-code-copy-feedback" role="status" data-copy-status></span></span>
     """
   end
+
+  attr :console?, :boolean, required: true
+  attr :code, :any, required: true
 
   defp code_block(assigns) do
     ~H"""
@@ -154,5 +163,15 @@ defmodule HWeb.Markdown do
       )
 
     ["<video", attrs, ">", Plug.HTML.html_escape_to_iodata(alt), "</video>"]
+  end
+
+  defp require_session_id(sid) when is_binary(sid), do: {:ok, sid}
+  defp require_session_id(_), do: :error
+
+  defp fetch_workspace_src(attrs) do
+    case List.keyfind(attrs, "src", 0) do
+      {"src", "workspace:" <> path} -> {:ok, path}
+      _ -> :error
+    end
   end
 end

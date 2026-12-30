@@ -8,25 +8,21 @@ defmodule HWeb.AccountKeyController do
   alias HWeb.Backend
 
   def create(conn, params) do
-    change(
-      conn,
-      :put_api_key,
-      Map.take(params, ~w(provider source api_key)),
-      "Provider profile saved."
-    )
+    result = Backend.put_api_key(Map.take(params, ~w(provider source api_key)))
+    respond(conn, result, "Provider profile saved.")
   end
 
   def use(conn, params) do
-    change(conn, :use_api_key, Map.take(params, ~w(provider source)), "Provider profile saved.")
+    result = Backend.use_api_key(Map.take(params, ~w(provider source)))
+    respond(conn, result, "Provider profile saved.")
   end
 
   def remove(conn, params) do
-    change(conn, :remove_api_key, Map.take(params, ~w(provider source)), "Provider key removed.")
+    result = Backend.remove_api_key(Map.take(params, ~w(provider source)))
+    respond(conn, result, "Provider key removed.")
   end
 
-  defp change(conn, operation, params, ok_message) do
-    result = apply(Backend, operation, [params, []])
-
+  defp respond(conn, result, ok_message) do
     conn =
       case result do
         {:ok, _} ->

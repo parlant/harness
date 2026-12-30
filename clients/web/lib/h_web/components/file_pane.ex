@@ -140,7 +140,7 @@ defmodule HWeb.FilePane do
       |> assign(:file_key, key)
       |> assign(
         :presentation_key,
-        Jason.encode!([
+        JSON.encode!([
           assigns.id,
           assigns.session_id,
           assigns.path,
@@ -179,13 +179,16 @@ defmodule HWeb.FilePane do
     end
   end
 
+  @impl true
   def handle_event("file_pane_restore_representation", _, socket), do: {:noreply, socket}
 
+  @impl true
   def handle_event("file_pane_representation", %{"id" => "source"}, socket) do
     {:noreply,
      assign(socket, representation: nil, representation_document: nil, representation_error: nil)}
   end
 
+  @impl true
   def handle_event("file_pane_representation", %{"id" => id}, socket) do
     case Enum.find(socket.assigns.representations, &(&1.id == id)) do
       nil ->
@@ -196,30 +199,15 @@ defmodule HWeb.FilePane do
     end
   end
 
+  @impl true
   def handle_event("file_pane_save", params, socket) do
     {:reply, response(save(socket.assigns, params)), socket}
   end
 
+  @impl true
   def handle_event("file_pane_comment", params, socket) do
     {:reply, response(comment(socket.assigns, params)), socket}
   end
-
-  attr :id, :string, required: true
-  attr :session_id, :string, required: true
-  attr :path, :string, required: true
-  attr :source, :string, required: true
-  attr :source_label, :string, default: "Source"
-  attr :alternate_source, :string, default: nil
-  attr :alternate_label, :string, default: "Base"
-  attr :conversation_id, :any, default: nil
-  attr :commit, :map, default: nil
-  attr :deleted?, :boolean, default: false
-  attr :changed?, :boolean, default: false
-  attr :git_available?, :boolean, default: true
-  attr :archived?, :boolean, default: false
-  attr :readonly?, :boolean, default: false
-  attr :poll?, :boolean, default: false
-  slot :heading
 
   @impl true
   def render(assigns) do
@@ -257,7 +245,7 @@ defmodule HWeb.FilePane do
           phx-click="file_pane_representation"
           phx-value-id={item.id}
           phx-target={@myself}
-          aria-pressed={to_string(@representation && @representation.id == item.id)}
+          aria-pressed={to_string(not is_nil(@representation) and @representation.id == item.id)}
         >{item.label}</button>
       </nav>
 
@@ -277,7 +265,7 @@ defmodule HWeb.FilePane do
           data-alternate-label={@alternate_label}
           data-deleted={to_string(@deleted?)}
           data-changed={to_string(@changed?)}
-          data-readonly={to_string(@readonly? || @archived?)}
+          data-readonly={to_string(@readonly? or @archived?)}
           data-git={to_string(@git_available?)}
           data-poll={to_string(@poll?)}
           data-target={@myself}
@@ -303,7 +291,7 @@ defmodule HWeb.FilePane do
             <small class="mono muted" data-review-page></small>
             <button type="button" class="btn btn-sm" data-review="page-next">Next chunk</button>
           </div>
-          <form class="review-comment" data-review-comment hidden>
+          <form id={@id <> "-comment-form"} class="review-comment" data-review-comment hidden>
             <button type="button" class="btn btn-sm" data-review="select">Use selected text</button>
             <span class="mono muted" data-review-range></span>
             <textarea
@@ -423,27 +411,36 @@ defmodule HWeb.FilePane do
     lines = Regex.split(~r/\r\n|\n|\r/, text)
     selected = lines |> Enum.drop(sl - 1) |> Enum.take(el - sl + 1)
 
-    with true <- length(selected) == el - sl + 1,
+    with :ok <- ensure_line_count(selected, el - sl + 1),
          bytes =
            selected |> Enum.join("\n") |> :unicode.characters_to_binary(:utf8, {:utf16, :little}),
          last_bytes = utf16_bytes(List.last(selected)),
          first_bytes = utf16_bytes(hd(selected)),
          start = (sc - 1) * 2,
          finish = byte_size(bytes) - last_bytes + (ec - 1) * 2,
-         true <- start <= first_bytes and finish <= byte_size(bytes) and finish > start,
-         excerpt when is_binary(excerpt) <-
-           :unicode.characters_to_binary(
-             binary_part(bytes, start, finish - start),
-             {:utf16, :little}
-           ),
-         true <- byte_size(excerpt) <= @max_excerpt do
+         :ok <- ensure_utf16_bounds(start, finish, first_bytes, byte_size(bytes)),
+         {:ok, excerpt} <- decode_utf16_excerpt(bytes, start, finish - start) do
       {:ok, "#{sl}:#{sc}–#{el}:#{ec}", excerpt}
-    else
-      _ -> {:error, :invalid_selection}
     end
   end
 
   defp extract(_, _), do: {:error, :invalid_selection}
+
+  defp ensure_line_count(selected, expected) when length(selected) == expected, do: :ok
+  defp ensure_line_count(_, _), do: {:error, :invalid_selection}
+
+  defp ensure_utf16_bounds(start, finish, first_bytes, total_bytes)
+       when start <= first_bytes and finish <= total_bytes and finish > start,
+       do: :ok
+
+  defp ensure_utf16_bounds(_, _, _, _), do: {:error, :invalid_selection}
+
+  defp decode_utf16_excerpt(bytes, start, len) do
+    case :unicode.characters_to_binary(binary_part(bytes, start, len), {:utf16, :little}) do
+      excerpt when is_binary(excerpt) and byte_size(excerpt) <= @max_excerpt -> {:ok, excerpt}
+      _ -> {:error, :invalid_selection}
+    end
+  end
 
   defp utf16_bytes(text),
     do: byte_size(:unicode.characters_to_binary(text, :utf8, {:utf16, :little}))

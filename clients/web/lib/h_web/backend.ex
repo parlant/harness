@@ -75,6 +75,7 @@ defmodule HWeb.Backend do
 
   @optional_callbacks [
     set_codex_credits: 2,
+    provider_catalog: 1,
     create_browser_session: 2,
     redeem_sign_in_code: 2,
     verify_browser_session: 2,
@@ -199,7 +200,15 @@ defmodule HWeb.Backend do
     end
   end
 
-  def provider_catalog(opts \\ []), do: impl().provider_catalog(opts)
+  def provider_catalog(opts \\ []) do
+    mod = impl()
+
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :provider_catalog, 1) do
+      mod.provider_catalog(opts)
+    else
+      {:error, :unavailable}
+    end
+  end
 
   def stage_provider(params, opts \\ []), do: impl().stage_provider(params, opts)
 

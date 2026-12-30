@@ -24,7 +24,9 @@ defmodule Extensions.Analytics.Scanner do
   `<data_dir>/catalog/sessions.json`.
   """
   @spec discover_catalog(String.t(), keyword()) :: [map()]
-  def discover_catalog(data_dir, opts \\ []) when is_binary(data_dir) and is_list(opts) do
+  def discover_catalog(data_dir, opts \\ [])
+
+  def discover_catalog(data_dir, opts) when is_binary(data_dir) and is_list(opts) do
     table = Keyword.get(opts, :catalog_table, :h_catalog)
 
     raw_entries =
@@ -73,7 +75,7 @@ defmodule Extensions.Analytics.Scanner do
     entry =
       entry
       |> normalize_catalog_entry()
-      |> then(&Map.put_new(&1, :source_kind, classify_source(&1)))
+      |> ensure_source_kind()
 
     case Map.get(entry, :archive) do
       %{} -> scan_archive_session(data_dir, entry)
@@ -101,7 +103,7 @@ defmodule Extensions.Analytics.Scanner do
     entry =
       entry
       |> normalize_catalog_entry()
-      |> then(&Map.put_new(&1, :source_kind, classify_source(&1)))
+      |> ensure_source_kind()
 
     case Map.get(entry, :archive) do
       %{} -> inspect_archive_session(data_dir, entry)
@@ -276,13 +278,14 @@ defmodule Extensions.Analytics.Scanner do
   defp lookup_agent_doc(state, cid, seq) do
     as_of = if is_integer(seq) and seq > 0, do: seq, else: nil
 
-    state
-    |> Engine.get_doc({:conversation, cid, "agent"}, as_of_seq: as_of)
-    |> Kernel.||(Engine.get_doc(state, {:conversation, cid, "agent"}))
-    |> case do
+    doc =
+      Engine.get_doc(state, {:conversation, cid, "agent"}, as_of_seq: as_of) ||
+        Engine.get_doc(state, {:conversation, cid, "agent"})
+
+    case doc do
       %{"value" => value} when is_map(value) -> value
       %{value: value} when is_map(value) -> value
-      doc when is_map(doc) -> doc
+      map when is_map(map) -> map
       _ -> nil
     end
   end
@@ -316,11 +319,7 @@ defmodule Extensions.Analytics.Scanner do
       case :file.open(filename, [:raw, :binary, :read]) do
         {:ok, fd} ->
           try do
-            with {:ok, size} <- :file.position(fd, :eof),
-                 true <- size >= 8,
-                 {:ok, <<offset::64>>} <- :file.pread(fd, size - 8, 8),
-                 true <- offset <= size - 8,
-                 {:ok, index_bin} <- :file.pread(fd, offset, size - 8 - offset) do
+            with {:ok, index_bin} <- read_archive_index(fd) do
               {entries_index, _conversations} = :erlang.binary_to_term(index_bin, [:safe])
 
               locations =
@@ -329,8 +328,6 @@ defmodule Extensions.Analytics.Scanner do
                 |> Enum.map(fn {_id, {_cid, _parent, off, len}} -> {off, len} end)
 
               pread_all_entries(fd, locations)
-            else
-              _ -> {:error, :archive_unavailable}
             end
           after
             :file.close(fd)
@@ -341,6 +338,35 @@ defmodule Extensions.Analytics.Scanner do
       end
     else
       {:error, :invalid_archive}
+    end
+  end
+
+  defp read_archive_index(fd) do
+    with {:ok, size} <- read_archive_size(fd),
+         {:ok, offset} <- read_archive_offset(fd, size),
+         {:ok, index_bin} <- read_archive_slice(fd, offset, size - 8 - offset) do
+      {:ok, index_bin}
+    end
+  end
+
+  defp read_archive_size(fd) do
+    case :file.position(fd, :eof) do
+      {:ok, size} when is_integer(size) and size >= 8 -> {:ok, size}
+      _ -> {:error, :archive_unavailable}
+    end
+  end
+
+  defp read_archive_offset(fd, size) do
+    case :file.pread(fd, size - 8, 8) do
+      {:ok, <<offset::64>>} when offset <= size - 8 -> {:ok, offset}
+      _ -> {:error, :archive_unavailable}
+    end
+  end
+
+  defp read_archive_slice(fd, offset, length) do
+    case :file.pread(fd, offset, length) do
+      {:ok, bin} when is_binary(bin) -> {:ok, bin}
+      _ -> {:error, :archive_unavailable}
     end
   end
 
@@ -596,19 +622,19 @@ defmodule Extensions.Analytics.Scanner do
     agent_model = if is_map(agent_doc), do: string_or_nil(agent_doc["model"]), else: nil
 
     cond do
-      data_provider && data_model ->
+      not is_nil(data_provider) and not is_nil(data_model) ->
         {normalize_provider(data_provider), data_model}
 
-      data_model && String.contains?(data_model, ":") ->
+      not is_nil(data_model) and String.contains?(data_model, ":") ->
         split_provider_model(data_model)
 
-      agent_model && String.contains?(agent_model, ":") ->
+      not is_nil(agent_model) and String.contains?(agent_model, ":") ->
         split_provider_model(agent_model)
 
-      data_model ->
+      not is_nil(data_model) ->
         {"unknown", data_model}
 
-      agent_model ->
+      not is_nil(agent_model) ->
         {"unknown", agent_model}
 
       true ->
@@ -624,9 +650,11 @@ defmodule Extensions.Analytics.Scanner do
   end
 
   defp resolve_thinking(data, agent_doc) do
+    agent_thinking = if is_map(agent_doc), do: string_or_nil(agent_doc["thinking"])
+
     string_or_nil(data["thinkingLevel"]) ||
       string_or_nil(data["thinking"]) ||
-      (is_map(agent_doc) && string_or_nil(agent_doc["thinking"])) ||
+      agent_thinking ||
       "default"
   end
 
@@ -672,9 +700,7 @@ defmodule Extensions.Analytics.Scanner do
   end
 
   defp normalize_cost(usage) do
-    usage
-    |> extract_raw_cost()
-    |> case do
+    case extract_raw_cost(usage) do
       n when is_integer(n) -> n * 1.0
       n when is_float(n) -> n
       _ -> 0.0
@@ -765,6 +791,10 @@ defmodule Extensions.Analytics.Scanner do
     do: %{session_id: sid}
 
   defp normalize_catalog_parent(_), do: nil
+
+  defp ensure_source_kind(entry) do
+    Map.put_new(entry, :source_kind, classify_source(entry))
+  end
 
   defp classify_source(entry) do
     cond do

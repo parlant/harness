@@ -6,56 +6,53 @@ defmodule HWeb.SessionLive do
   `terminate/2`, `handle_info/2`, `handle_event/3`), delegating stream/catalog
   state management to `HWeb.SessionLive.State`, slash/shell command dispatch to
   `HWeb.SessionLive.Commands`, composer uploads and fork-edit flows to
-  `HWeb.SessionLive.Composer`, and directory recovery to
-  `HWeb.SessionLive.DirectoryPicker`.
+  `HWeb.SessionLive.Composer`, directory recovery to
+  `HWeb.SessionLive.DirectoryPicker`, and stateless view rendering to cohesive
+  `HWeb.SessionLive.*Components` modules.
   """
+
   use HWeb, :live_view
 
-  import HWeb.AgentSettings, only: [format_approval_policy: 1, format_budget_summary: 1]
-
-  import HWeb.SessionLive.Composer,
-    only: [
-      completion_metadata_json: 1,
-      composer_destination: 1,
-      upload_error: 1
-    ]
-
-  import HWeb.SessionLive.State,
-    only: [
-      format_extension_status_summary: 1,
-      ordered_sidebar_items: 0,
-      sidebar_context: 1,
-      tree_kind_label: 1,
-      usage_summary: 1
-    ]
+  import HWeb.SessionLive.{
+    ChromeComponents,
+    ComposerComponents,
+    DialogComponents,
+    SidebarComponents,
+    TranscriptComponents
+  }
 
   alias HWeb.{
     Activity,
     AgentSettings,
-    AgentSettingsComponents,
     Backend,
     BranchTriage,
     CatalogState,
     ComposerAttachment,
-    ConversationComponents,
-    InboxComponents,
     InboxFilter,
-    Layouts,
-    Markdown,
     PageTitle,
     PathCompletion,
     ReviewPath,
+    SessionRename,
     SessionTree,
     SlashCommands,
     Transcript
   }
 
-  alias HWeb.SessionLive.{Commands, Composer, DirectoryPicker, State}
+  alias HWeb.SessionLive.{
+    AgentModal,
+    Commands,
+    Composer,
+    DirectoryPicker,
+    FolderNav,
+    State,
+    TreeState
+  }
 
   @impl true
   def mount(%{"session_id" => session_id} = params, _session, socket) do
     url_cid = url_conversation_id(socket, params)
     cid = url_cid || "1"
+    models = if connected?(socket), do: Backend.list_models(), else: []
 
     socket =
       socket
@@ -69,11 +66,12 @@ defmodule HWeb.SessionLive do
         subscribed_cid: nil,
         catalog: CatalogState.new(),
         catalog_subscribed?: false,
-        folder_groups: [],
-        folder_filter: %InboxFilter{},
-        folder_subsessions_count: 0,
-        show_folder_subsessions?: false,
-        inbox_neighbors: nil,
+        sidebar_items: State.ordered_sidebar_items(),
+        folder_nav: %FolderNav{},
+        agent_modal: %AgentModal{},
+        picker: %DirectoryPicker{},
+        tree: TreeState.new(cid),
+        fork_edit: nil,
         session_tags: [],
         tag_error: nil,
         open_reply_by_default?: false,
@@ -81,26 +79,17 @@ defmodule HWeb.SessionLive do
         session_parent: nil,
         conversations: [],
         tasks: [],
-        model_groups:
-          if(connected?(socket),
-            do: Backend.list_models() |> Enum.group_by(& &1.provider),
-            else: %{}
-          ),
-        provider_filter: nil,
         profile: nil,
-        agent_settings_tab: "agent",
-        agents_file: nil,
-        codex_credits: nil,
         thinking_levels: AgentSettings.thinking_levels(),
         transcript: Transcript.new(session_id: session_id, conversation_id: cid),
         cursor_seq: nil,
-        committed_docs: %{},
         ephemeral_live: %{},
         tail_activity: nil,
         tool_inspection: nil,
         inbox: [],
         agent: %{},
         usage: %{},
+        usage_summary: nil,
         running_context: %{},
         running_context_md: nil,
         show_running_context_pane?: false,
@@ -111,25 +100,16 @@ defmodule HWeb.SessionLive do
         has_more: false,
         run_active?: false,
         extension_status: nil,
+        extension_status_summary: "",
         composer_text: "",
+        composer_destination: Composer.composer_destination(session_id, cid, nil),
         attachment_error: nil,
         cwd_missing?: false,
-        show_fork_picker?: false,
-        picker_env_id: "host",
-        picker_path: "",
-        picker_parent_path: nil,
-        picker_dirs: [],
-        picker_error: nil,
         error_banner: nil,
-        info_banner: nil,
-        fork_edit: nil,
-        tree_raw: nil,
-        tree_view: SessionTree.project(nil, current_conversation_id: cid),
-        tree_filter: "default",
-        tree_query: "",
-        tree_folded_ids: MapSet.new(),
-        tree_error: nil
+        info_banner: nil
       )
+      |> State.assign_model_groups(models)
+      |> State.sync_derived_assigns()
       |> allow_upload(:attachment, ComposerAttachment.upload_options())
       |> stream_configure(:entries, dom_id: &"entry-#{&1["id"]}")
       |> State.load_catalog()
@@ -142,62 +122,51 @@ defmodule HWeb.SessionLive do
   def handle_params(%{"session_id" => sid} = params, _uri, socket) do
     url_cid = url_conversation_id(socket, params)
     previous_url_cid = socket.assigns.url_conversation_id
+    previous_inbox_ctx = {socket.assigns.from_inbox?, socket.assigns.inbox_filter}
+    from_inbox? = params["from"] == "inbox"
+    inbox_filter = InboxFilter.from_params(params)
 
     socket =
       assign(socket,
-        from_inbox?: params["from"] == "inbox",
-        inbox_filter: InboxFilter.from_params(params),
+        from_inbox?: from_inbox?,
+        inbox_filter: inbox_filter,
         url_conversation_id: url_cid,
         review_file: if(ReviewPath.valid?(params["file"]), do: params["file"])
       )
 
     cond do
       sid != socket.assigns.session_id ->
-        {:noreply,
-         socket
-         |> State.unsubscribe_current()
-         |> Composer.reset_composer()
-         |> assign(
-           session_id: sid,
-           show_folder_subsessions?: false,
-           tag_error: nil,
-           provider_filter: nil,
-           agent_settings_tab: "agent",
-           agents_file: nil,
-           codex_credits: nil,
-           running_context: %{},
-           has_visible_message?: false,
-           show_running_context_override: nil,
-           cwd_missing?: false,
-           show_fork_picker?: false,
-           picker_error: nil,
-           info_banner: nil,
-           extension_status: nil,
-           fork_edit: nil,
-           tree_raw: nil,
-           tree_filter: "default",
-           tree_query: "",
-           tree_folded_ids: MapSet.new(),
-           tree_error: nil
-         )
-         |> State.load_initial(sid, url_cid)}
+        {:noreply, State.reset_for_session_switch(socket, sid, url_cid)}
 
       url_cid == previous_url_cid ->
         # Query-only patches and catalog updates must not retarget an open transcript.
-        {:noreply, State.recompute_catalog_assigns(socket)}
+        socket = State.recompute_catalog_assigns(socket)
+
+        socket =
+          if {from_inbox?, inbox_filter} != previous_inbox_ctx do
+            State.restream_entries(socket)
+          else
+            socket
+          end
+
+        {:noreply, socket}
 
       is_nil(url_cid) ->
         case Backend.get_session_detail(sid) do
           {:ok, detail} ->
             cid = CatalogState.resume_conversation_id(detail.session)
-            {:noreply, socket |> State.assign_session_detail(detail) |> switch_conversation(cid)}
+
+            {:noreply,
+             socket
+             |> State.assign_session_detail(detail)
+             |> State.reset_for_conversation_switch(cid)}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
         end
 
       true ->
-        {:noreply, switch_conversation(socket, url_cid)}
+        {:noreply, State.reset_for_conversation_switch(socket, url_cid)}
     end
   end
 
@@ -217,10 +186,12 @@ defmodule HWeb.SessionLive do
     {:noreply, State.apply_catalog_frame(socket, seq, json_bin)}
   end
 
+  @impl true
   def handle_info({:commit_frame, _seq, json}, socket) do
     {:noreply, State.apply_commit_frame(socket, json)}
   end
 
+  @impl true
   def handle_info({:ephemeral_frame, json}, socket) do
     {:noreply, State.apply_ephemeral_frame(socket, json)}
   end
@@ -233,15 +204,25 @@ defmodule HWeb.SessionLive do
      |> State.sync_derived_assigns()}
   end
 
+  @impl true
   def handle_event("toggle_folder_subsessions", _params, socket) do
+    %FolderNav{} = folder_nav = socket.assigns.folder_nav
+
+    next_nav = %FolderNav{
+      folder_nav
+      | show_subsessions?: not folder_nav.show_subsessions?
+    }
+
     {:noreply,
      socket
-     |> assign(:show_folder_subsessions?, not socket.assigns.show_folder_subsessions?)
+     |> assign(:folder_nav, next_nav)
      |> State.recompute_catalog_assigns()}
   end
 
+  @impl true
   def handle_event("new_session", _params, socket), do: Commands.new_session(socket, :keep_draft)
 
+  @impl true
   def handle_event("add_session_tags", %{"tags" => raw_tags}, socket) when is_binary(raw_tags) do
     new_tags =
       raw_tags |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
@@ -257,6 +238,7 @@ defmodule HWeb.SessionLive do
     {:noreply, socket}
   end
 
+  @impl true
   def handle_event("remove_session_tag", %{"tag" => tag}, socket) when is_binary(tag) do
     {_result, socket} =
       State.save_session_tags(socket, List.delete(socket.assigns.session_tags, tag))
@@ -264,69 +246,93 @@ defmodule HWeb.SessionLive do
     {:noreply, socket}
   end
 
+  @impl true
   def handle_event(event, _params, socket)
       when event in ["add_session_tags", "remove_session_tag"],
       do: {:noreply, socket}
 
+  @impl true
   def handle_event("dismiss_error", _params, socket),
     do: {:noreply, assign(socket, :error_banner, nil)}
 
+  @impl true
   def handle_event("dismiss_info", _params, socket),
     do: {:noreply, assign(socket, :info_banner, nil)}
 
+  @impl true
   def handle_event("cancel_fork_edit", _params, socket),
     do: {:noreply, Composer.cancel_fork_edit(socket)}
 
+  @impl true
   def handle_event("open_session_tree", params, socket) do
+    %TreeState{} = tree = socket.assigns.tree
+
     filter =
       case params["filter"] do
         f when is_binary(f) and f != "" -> SessionTree.normalize_filter(f)
-        _ -> socket.assigns.tree_filter
+        _ -> tree.filter
       end
 
     {:noreply,
      socket
-     |> assign(tree_filter: filter, tree_error: nil)
+     |> assign(:tree, %TreeState{tree | filter: filter, error: nil})
      |> State.load_session_tree()
      |> push_event("open_panel", %{id: "session-tree-panel"})}
   end
 
+  @impl true
   def handle_event("tree_filter", %{"filter" => filter}, socket) when is_binary(filter) do
+    %TreeState{} = tree = socket.assigns.tree
+
     {:noreply,
      socket
-     |> assign(:tree_filter, SessionTree.normalize_filter(filter))
+     |> assign(:tree, %TreeState{tree | filter: SessionTree.normalize_filter(filter)})
      |> State.recompute_tree_view()}
   end
 
+  @impl true
   def handle_event("tree_search", %{"query" => query}, socket) when is_binary(query) do
-    {:noreply, socket |> assign(:tree_query, query) |> State.recompute_tree_view()}
+    %TreeState{} = tree = socket.assigns.tree
+
+    {:noreply,
+     socket
+     |> assign(:tree, %TreeState{tree | query: query})
+     |> State.recompute_tree_view()}
   end
 
+  @impl true
   def handle_event("tree_toggle_fold", %{"entry_id" => entry_id}, socket)
       when is_binary(entry_id) do
-    folded = socket.assigns.tree_folded_ids
+    %TreeState{} = tree = socket.assigns.tree
+    folded = tree.folded_ids
 
     next_folded =
       if MapSet.member?(folded, entry_id),
         do: MapSet.delete(folded, entry_id),
         else: MapSet.put(folded, entry_id)
 
-    {:noreply, socket |> assign(:tree_folded_ids, next_folded) |> State.recompute_tree_view()}
+    {:noreply,
+     socket
+     |> assign(:tree, %TreeState{tree | folded_ids: next_folded})
+     |> State.recompute_tree_view()}
   end
 
+  @impl true
   def handle_event("tree_refresh", _params, socket),
     do: {:noreply, State.load_session_tree(socket)}
 
+  @impl true
   def handle_event("tree_branch_at", %{"entry_id" => entry_id_str} = params, socket) do
     source_cid = Commands.normalize_cid(params["source_cid"] || socket.assigns.conversation_id)
 
     fork_at_entry(socket, source_cid, entry_id_str, params["request_id"],
-      error_assign: :tree_error,
+      error_target: :tree,
       invalid_message: "Invalid entry ID for fork.",
       close_tree?: true
     )
   end
 
+  @impl true
   def handle_event("tree_edit_user_step", %{"entry_id" => entry_id_str} = params, socket) do
     source_cid = Commands.normalize_cid(params["source_cid"] || socket.assigns.conversation_id)
     socket = Composer.begin_fork_edit(socket, to_string(entry_id_str), source_cid)
@@ -339,12 +345,14 @@ defmodule HWeb.SessionLive do
     {:noreply, socket}
   end
 
+  @impl true
   def handle_event("complete_path", params, socket) do
     kind = params["kind"] || "path"
     prefix = if is_binary(params["prefix"]), do: params["prefix"], else: ""
     session = socket.assigns.session
-    env_id = (session && Map.get(session, :env_id)) || socket.assigns.picker_env_id || "host"
-    fallback_cwd = completion_fallback_cwd(kind, session, socket.assigns.picker_path)
+    picker = socket.assigns.picker
+    env_id = if(session, do: session.env_id) || picker.env_id || "host"
+    fallback_cwd = completion_fallback_cwd(kind, session, picker.path)
 
     result =
       case kind do
@@ -376,19 +384,22 @@ defmodule HWeb.SessionLive do
      })}
   end
 
+  @impl true
   def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
     case socket.assigns.catalog.by_id[sid] do
       %{status: "ok", archived: false, root_conversation_id: cid} ->
-        case HWeb.SessionRename.rename(sid, cid, title) do
+        case SessionRename.rename(sid, cid, title) do
           {:ok, %{session: session}} ->
+            normalized = CatalogState.normalize_session(session)
+
             {:noreply,
              socket
-             |> State.apply_session_to_catalog(session)
              |> assign(
-               session: CatalogState.normalize_session(session),
-               page_title: HWeb.PageTitle.session(session, socket.assigns.session_id),
+               session: normalized,
+               page_title: PageTitle.session(normalized, socket.assigns.session_id),
                error_banner: nil
-             )}
+             )
+             |> State.apply_session_to_catalog(normalized)}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -399,21 +410,26 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("rename_session", _params, socket), do: {:noreply, socket}
 
+  @impl true
   def handle_event("triage_branch", %{"cid" => cid} = params, socket) do
     case Backend.triage_branch(socket.assigns.session_id, cid, BranchTriage.params(params)) do
       {:ok, %{session: updated}} ->
+        normalized = CatalogState.normalize_session(updated)
+
         {:noreply,
          socket
-         |> assign(session: CatalogState.normalize_session(updated), error_banner: nil)
-         |> State.apply_session_to_catalog(updated)}
+         |> assign(session: normalized, error_banner: nil)
+         |> State.apply_session_to_catalog(normalized)}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
     end
   end
 
+  @impl true
   def handle_event("toggle_session_attention", _params, socket) do
     session = socket.assigns.session
 
@@ -424,10 +440,12 @@ defmodule HWeb.SessionLive do
 
       case Backend.triage_session(socket.assigns.session_id, %{"needs_attention" => target}) do
         {:ok, %{session: updated}} ->
+          normalized = CatalogState.normalize_session(updated)
+
           {:noreply,
            socket
-           |> assign(session: updated, error_banner: nil)
-           |> State.apply_session_to_catalog(updated)}
+           |> assign(session: normalized, error_banner: nil)
+           |> State.apply_session_to_catalog(normalized)}
 
         {:error, reason} ->
           {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -435,6 +453,7 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("archive_current_session", _params, socket) do
     case Backend.archive_session(socket.assigns.session_id, %{
            "archived" => true,
@@ -451,53 +470,62 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("unarchive_current_session", _params, socket) do
     case Backend.archive_session(socket.assigns.session_id, %{"archived" => false}) do
       {:ok, %{session: updated}} ->
+        normalized = CatalogState.normalize_session(updated)
+
         {:noreply,
          socket
-         |> assign(session: updated, error_banner: nil)
-         |> State.apply_session_to_catalog(updated)}
+         |> assign(session: normalized, error_banner: nil)
+         |> State.apply_session_to_catalog(normalized)}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
     end
   end
 
+  @impl true
   def handle_event("open_fork_picker", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_fork_picker?, true)
-     |> DirectoryPicker.init_directory_picker(socket.assigns.session)}
+    {:noreply, DirectoryPicker.open_fork_picker(socket)}
   end
 
-  def handle_event("close_fork_picker", _params, socket),
-    do: {:noreply, assign(socket, :show_fork_picker?, false)}
+  @impl true
+  def handle_event("close_fork_picker", _params, socket) do
+    {:noreply, DirectoryPicker.close_fork_picker(socket)}
+  end
 
+  @impl true
   def handle_event("picker_browse", %{"path" => path}, socket) when is_binary(path) do
-    {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker_env_id, path)}
+    {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, path)}
   end
 
+  @impl true
   def handle_event("picker_parent", _params, socket) do
-    case socket.assigns.picker_parent_path do
+    case socket.assigns.picker.parent_path do
       nil ->
         {:noreply, socket}
 
       parent ->
-        {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker_env_id, parent)}
+        {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, parent)}
     end
   end
 
+  @impl true
   def handle_event("picker_go", %{"path" => path}, socket) when is_binary(path) do
     {:noreply,
-     DirectoryPicker.browse_picker(socket, socket.assigns.picker_env_id, String.trim(path))}
+     DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, String.trim(path))}
   end
 
+  @impl true
   def handle_event("picker_go", _params, socket), do: {:noreply, socket}
 
+  @impl true
   def handle_event("fork_to_directory", params, socket),
     do: DirectoryPicker.fork_to_directory(socket, params)
 
+  @impl true
   def handle_event("composer_change", %{"content" => content} = params, socket)
       when is_binary(content) do
     socket = assign(socket, :composer_text, content)
@@ -510,17 +538,19 @@ defmodule HWeb.SessionLive do
     {:noreply, socket}
   end
 
+  @impl true
   def handle_event("remove_attachment", %{"ref" => ref}, socket) do
     {:noreply, socket |> Composer.remove_attachment(ref) |> assign(:attachment_error, nil)}
   end
 
+  @impl true
   def handle_event("submit", params, socket) do
     raw_text = if is_binary(params["content"]), do: params["content"], else: ""
-    text = non_empty(raw_text) || ""
+    text = State.non_empty(raw_text) || ""
     submit_mode = if params["mode"] == "steer", do: :steer, else: :follow_up
 
     cond do
-      params["destination"] != Composer.composer_destination(socket.assigns) ->
+      params["destination"] != socket.assigns.composer_destination ->
         {:noreply, socket}
 
       fork_edit = socket.assigns.fork_edit ->
@@ -535,6 +565,7 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("continue_run", params, socket) do
     {tag, next_socket} =
       Composer.send_submit(socket, %{"type" => "continue"}, params["request_id"],
@@ -544,32 +575,35 @@ defmodule HWeb.SessionLive do
     {tag, State.sync_derived_assigns(next_socket)}
   end
 
+  @impl true
   def handle_event("abort", params, socket) do
     execute_conversation_command(socket, "abort", %{}, params["request_id"])
   end
 
+  @impl true
   def handle_event("abort_task", %{"task-id" => task_id_raw} = params, socket) do
     Commands.abort_specific_task(socket, task_id_raw, params["request_id"],
       clear_composer?: false
     )
   end
 
+  @impl true
   def handle_event("abort_task", %{"task_id" => task_id_raw} = params, socket) do
     Commands.abort_specific_task(socket, task_id_raw, params["request_id"],
       clear_composer?: false
     )
   end
 
+  @impl true
   def handle_event("approve_tool", params, socket) do
     task_id_raw = params["task-id"] || params["task_id"]
     decision = params["decision"]
-    reason = non_empty(params["reason"])
+    reason = State.non_empty(params["reason"])
 
     case {Commands.parse_pos_int(task_id_raw), decision} do
       {{:ok, task_id}, d} when d in ["allow", "deny"] ->
         args =
-          %{"task_id" => task_id, "decision" => d}
-          |> maybe_put("reason", reason)
+          State.maybe_put(%{"task_id" => task_id, "decision" => d}, "reason", reason)
 
         execute_conversation_command(socket, "approve_tool", args, params["request_id"])
 
@@ -578,6 +612,7 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("configure_approval_policy", params, socket) do
     raw = params["approval_policy"] || params["policy"] || ""
 
@@ -595,6 +630,7 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("configure_budget", params, socket) do
     case AgentSettings.parse_or_clear_budget_params(params) do
       {:ok, budget} ->
@@ -610,12 +646,16 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("workspace_wait", params, socket) do
     args = Map.take(params, ["action", "task_id", "lease_id"])
     execute_conversation_command(socket, "workspace_wait", args, params["request_id"])
   end
 
+  @impl true
   def handle_event("open_agent_settings", _params, socket) do
+    %AgentModal{} = current_modal = socket.assigns.agent_modal
+
     agents =
       case socket.assigns.session do
         %{status: "archived"} -> nil
@@ -629,18 +669,22 @@ defmodule HWeb.SessionLive do
         _ -> AgentSettings.load_codex_credits()
       end
 
+    modal = %AgentModal{
+      current_modal
+      | tab: "agent",
+        agents_file: agents,
+        codex_credits: codex_credits
+    }
+
     {:noreply,
      socket
-     |> assign(
-       agent_settings_tab: "agent",
-       agents_file: agents,
-       codex_credits: codex_credits,
-       model_groups: Backend.list_models() |> Enum.group_by(& &1.provider)
-     )
+     |> assign(:agent_modal, modal)
+     |> State.assign_model_groups(Backend.list_models())
      |> State.sync_derived_assigns()
      |> push_event("open_panel", %{id: "agent-options"})}
   end
 
+  @impl true
   def handle_event("toggle_codex_credits", %{"allow_credits" => raw}, socket)
       when raw in ["true", "false"] do
     case socket.assigns.session do
@@ -648,65 +692,85 @@ defmodule HWeb.SessionLive do
         {:noreply, socket}
 
       _ ->
-        case AgentSettings.toggle_codex_credits(socket.assigns.codex_credits, raw == "true") do
+        %AgentModal{} = modal = socket.assigns.agent_modal
+
+        case AgentSettings.toggle_codex_credits(modal.codex_credits, raw == "true") do
           {:ok, next} ->
             {:noreply,
              socket
-             |> assign(
-               codex_credits: next,
-               model_groups: Backend.list_models() |> Enum.group_by(& &1.provider)
-             )
+             |> assign(:agent_modal, %AgentModal{modal | codex_credits: next})
+             |> State.assign_model_groups(Backend.list_models())
              |> State.sync_derived_assigns()}
 
           {:error, next} ->
-            {:noreply, assign(socket, :codex_credits, next)}
+            {:noreply, assign(socket, :agent_modal, %AgentModal{modal | codex_credits: next})}
         end
     end
   end
 
+  @impl true
   def handle_event("select_agent_settings_tab", %{"tab" => tab}, socket)
       when tab in ["agent", "policy", "budget", "agents"] do
-    if tab != "agents" || socket.assigns.agents_file do
-      {:noreply, assign(socket, :agent_settings_tab, tab)}
+    %AgentModal{} = modal = socket.assigns.agent_modal
+
+    if tab != "agents" or not is_nil(modal.agents_file) do
+      {:noreply, assign(socket, :agent_modal, %AgentModal{modal | tab: tab})}
     else
       {:noreply, socket}
     end
   end
 
+  @impl true
   def handle_event("edit_agent_instructions", %{"text" => text}, socket) when is_binary(text) do
-    case socket.assigns.agents_file do
-      nil -> {:noreply, socket}
-      file -> {:noreply, assign(socket, :agents_file, %{file | text: text})}
+    %AgentModal{} = modal = socket.assigns.agent_modal
+
+    case modal.agents_file do
+      nil ->
+        {:noreply, socket}
+
+      file ->
+        {:noreply,
+         assign(socket, :agent_modal, %AgentModal{modal | agents_file: %{file | text: text}})}
     end
   end
 
+  @impl true
   def handle_event("save_agent_instructions", %{"text" => text}, socket) when is_binary(text) do
-    case {socket.assigns.agents_file, socket.assigns.session} do
+    %AgentModal{} = modal = socket.assigns.agent_modal
+
+    case {modal.agents_file, socket.assigns.session} do
       {agents_file, %{status: status} = session}
       when not is_nil(agents_file) and status != "archived" ->
         {_, file} =
           AgentSettings.save_agents(agents_file, session.env_id || "host", session.cwd, text)
 
-        {:noreply, assign(socket, :agents_file, file)}
+        {:noreply, assign(socket, :agent_modal, %AgentModal{modal | agents_file: file})}
 
       _ ->
         {:noreply, socket}
     end
   end
 
+  @impl true
   def handle_event("select_provider", %{"provider" => provider}, socket)
       when is_binary(provider) do
     if is_map_key(socket.assigns.model_groups, provider) do
-      {:noreply, socket |> assign(:provider_filter, provider) |> State.sync_derived_assigns()}
+      %AgentModal{} = current_modal = socket.assigns.agent_modal
+      modal = %AgentModal{current_modal | provider_filter: provider}
+      {:noreply, socket |> assign(:agent_modal, modal) |> State.sync_derived_assigns()}
     else
       {:noreply, socket}
     end
   end
 
+  @impl true
   def handle_event("configure", params, socket) do
     groups = socket.assigns.model_groups
     current = socket.assigns.agent["model"]
-    provider = socket.assigns.provider_filter || AgentSettings.model_provider(groups, current)
+
+    provider =
+      socket.assigns.agent_modal.provider_filter || AgentSettings.model_provider(groups, current)
+
     models = groups[provider] || []
     thinking_levels = socket.assigns.thinking_levels
 
@@ -732,18 +796,21 @@ defmodule HWeb.SessionLive do
     end
   end
 
+  @impl true
   def handle_event("edit_entry", %{"entry_id" => entry_id}, socket) when is_binary(entry_id) do
     {:noreply, Composer.begin_fork_edit(socket, entry_id, socket.assigns.conversation_id)}
   end
 
+  @impl true
   def handle_event("fork_entry", %{"entry_id" => entry_id_str} = params, socket) do
     fork_at_entry(socket, socket.assigns.conversation_id, entry_id_str, params["request_id"],
-      error_assign: :error_banner,
+      error_target: :banner,
       invalid_message: "Invalid entry ID for fork",
       close_tree?: false
     )
   end
 
+  @impl true
   def handle_event("inspect_tool", params, socket) do
     %{session_id: sid, conversation_id: cid, ephemeral_live: live} = socket.assigns
     inspection = Activity.inspect_tool(params, live, &State.fetch_transcript_entry(sid, cid, &1))
@@ -754,6 +821,7 @@ defmodule HWeb.SessionLive do
      |> push_event("open_panel", %{id: "tool-inspection"})}
   end
 
+  @impl true
   def handle_event("load_earlier", _params, socket), do: {:noreply, State.load_earlier(socket)}
 
   defp dispatch_composer_submit(socket, raw_text, text, submit_mode, request_id) do
@@ -783,30 +851,6 @@ defmodule HWeb.SessionLive do
     end
   end
 
-  defp switch_conversation(%{assigns: %{conversation_id: cid}} = socket, cid),
-    do: State.recompute_catalog_assigns(socket)
-
-  defp switch_conversation(socket, cid) do
-    sid = socket.assigns.session_id
-
-    socket
-    |> State.unsubscribe_current()
-    |> Composer.reset_composer()
-    |> assign(
-      conversation_id: cid,
-      provider_filter: nil,
-      info_banner: nil,
-      extension_status: nil,
-      running_context: %{},
-      has_visible_message?: false,
-      show_running_context_override: nil,
-      fork_edit: nil
-    )
-    |> State.recompute_tree_view()
-    |> State.recompute_catalog_assigns()
-    |> State.load_conversation(sid, cid)
-  end
-
   defp execute_conversation_command(socket, command, args, request_id) do
     envelope = Commands.build_envelope(socket, command, args, request_id)
 
@@ -817,7 +861,7 @@ defmodule HWeb.SessionLive do
   end
 
   defp fork_at_entry(socket, source_cid, entry_id_str, request_id, opts) do
-    error_assign = Keyword.fetch!(opts, :error_assign)
+    error_target = Keyword.fetch!(opts, :error_target)
     invalid_message = Keyword.fetch!(opts, :invalid_message)
     close_tree? = Keyword.get(opts, :close_tree?, false)
 
@@ -857,12 +901,21 @@ defmodule HWeb.SessionLive do
             end
 
           {:error, reason} ->
-            {:noreply, assign(socket, error_assign, State.format_error(reason))}
+            {:noreply, assign_fork_error(socket, error_target, State.format_error(reason))}
         end
 
       _ ->
-        {:noreply, assign(socket, error_assign, invalid_message)}
+        {:noreply, assign_fork_error(socket, error_target, invalid_message)}
     end
+  end
+
+  defp assign_fork_error(socket, :tree, message) do
+    %TreeState{} = tree = socket.assigns.tree
+    assign(socket, :tree, %TreeState{tree | error: message})
+  end
+
+  defp assign_fork_error(socket, :banner, message) do
+    assign(socket, :error_banner, message)
   end
 
   defp completion_fallback_cwd(kind, session, picker_path) do
@@ -871,7 +924,7 @@ defmodule HWeb.SessionLive do
           String.starts_with?(picker_path, "/") ->
         picker_path
 
-      (session && Map.get(session, :cwd_exists, true)) and is_binary(session.cwd) and
+      not is_nil(session) and session.cwd_exists and is_binary(session.cwd) and
           String.starts_with?(session.cwd, "/") ->
         session.cwd
 
@@ -887,47 +940,4 @@ defmodule HWeb.SessionLive do
     do: Commands.normalize_cid(params["conversation_id"])
 
   defp url_conversation_id(_socket, _params), do: nil
-
-  defp toggle_running_context_js do
-    JS.toggle_attribute({"hidden", ""}, to: "#running-context-pane")
-    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#app-bar-title-toggle")
-  end
-
-  defp profile(session, cwd_missing?, groups, provider_filter, agent) do
-    AgentSettings.profile(
-      session,
-      AgentSettings.cwd_status(cwd_missing?),
-      groups,
-      provider_filter,
-      agent
-    )
-  end
-
-  defp running_context_markdown(%{running_context_md: md}), do: md
-
-  defp show_running_context_in_chat?(%{show_running_context_pane?: show?}), do: show?
-
-  defp session_tags(%{session_tags: tags}), do: tags
-
-  defp session_title(session, sid), do: PageTitle.session(session, sid)
-
-  defp conversation_review_path(assigns, file) do
-    InboxFilter.session_path(
-      assigns.session_id,
-      assigns.inbox_filter,
-      assigns.from_inbox?,
-      assigns.conversation_id,
-      file
-    )
-  end
-
-  defp non_empty(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp non_empty(_), do: nil
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, val), do: Map.put(map, key, val)
 end

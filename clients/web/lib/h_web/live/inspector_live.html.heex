@@ -57,6 +57,8 @@
         <b>{if role == "user", do: "You", else: "Agent"}</b> · {text}
       </p>
     </section>
-    <.link :if={@seq} navigate={~p"/sessions/#{@session_id}"} id="inspect-session">Open feedback session ↗</.link>
+    <.link :if={not is_nil(@seq)} navigate={~p"/sessions/#{@session_id}"} id="inspect-session">
+      Open feedback session ↗
+    </.link>
   </section>
 </aside>

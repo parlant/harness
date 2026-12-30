@@ -6,11 +6,23 @@ defmodule HWeb.Backend.InVM do
 
   @behaviour HWeb.Backend
 
+  alias H.Schema
+  alias HWeb.CatalogState
+
   @harness_specs [
     {:id, default: nil},
     {:name, default: nil},
     {:description, default: nil},
     {:aliases, omit_nil: true, cast: :list_or_nil}
+  ]
+
+  @entry_specs [
+    {:id, default: "", cast: :string},
+    {:conversation_id, default: "", cast: :string},
+    {:seq, default: nil},
+    {:kind, default: nil},
+    {:data, default: nil},
+    {:created_at, default: nil}
   ]
 
   @doc "Uses the booted daemon options, with a fixture fallback when no instance is running."
@@ -35,12 +47,22 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def browse_workspace(params \\ %{}, opts \\ []) do
-    H.Daemon.browse_workspace(params, daemon_opts(opts))
+    with {:ok, view} <- H.Daemon.browse_workspace(params, daemon_opts(opts)) do
+      {:ok, %{view | directories: Enum.map(view.directories, &normalize_directory/1)}}
+    end
   end
 
   @impl HWeb.Backend
   def stream_workspace(params, emit, opts) do
-    H.Daemon.stream_workspace(params, emit, daemon_opts(opts))
+    wrapped_emit = fn
+      %{type: "directories", directories: dirs} = frame when is_list(dirs) ->
+        emit.(%{frame | directories: Enum.map(dirs, &normalize_directory/1)})
+
+      frame ->
+        emit.(frame)
+    end
+
+    H.Daemon.stream_workspace(params, wrapped_emit, daemon_opts(opts))
   end
 
   @impl HWeb.Backend
@@ -55,12 +77,16 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def list_sessions(params \\ %{}, opts \\ []) do
-    H.Daemon.list_sessions(params, daemon_opts(opts))
+    with {:ok, sessions} <- H.Daemon.list_sessions(params, daemon_opts(opts)) do
+      {:ok, Enum.map(sessions, &CatalogState.normalize_session/1)}
+    end
   end
 
   @impl HWeb.Backend
   def create_session(params, opts \\ []) do
-    H.Daemon.create_session(params, daemon_opts(opts))
+    with {:ok, %{session: session} = resp} <- H.Daemon.create_session(params, daemon_opts(opts)) do
+      {:ok, %{resp | session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
@@ -72,8 +98,12 @@ defmodule HWeb.Backend.InVM do
     do: H.Daemon.save_workspace_agents(env_id, cwd, revision, text, daemon_opts(opts))
 
   @impl HWeb.Backend
-  def open_workspace_review(params, opts \\ []),
-    do: H.Daemon.open_workspace_review(params, daemon_opts(opts))
+  def open_workspace_review(params, opts \\ []) do
+    with {:ok, %{session: session} = resp} <-
+           H.Daemon.open_workspace_review(params, daemon_opts(opts)) do
+      {:ok, %{resp | session: CatalogState.normalize_session(session)}}
+    end
+  end
 
   @impl HWeb.Backend
   def review_workspace(sid, params, opts \\ []),
@@ -91,17 +121,30 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def get_session_detail(session_id, opts \\ []) do
-    H.Daemon.get_session_detail(session_id, daemon_opts(opts))
+    with {:ok, %{session: session} = detail} <-
+           H.Daemon.get_session_detail(session_id, daemon_opts(opts)) do
+      {:ok, %{detail | session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def get_session_tree(session_id, opts \\ []) do
-    H.Daemon.get_session_tree(session_id, daemon_opts(opts))
+    with {:ok, %{session: session} = tree} <-
+           H.Daemon.get_session_tree(session_id, daemon_opts(opts)) do
+      {:ok, %{tree | session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def scan_entries(session_id, conversation_id, params \\ %{}, opts \\ []) do
-    H.Daemon.scan_entries(session_id, conversation_id, params, daemon_opts(opts))
+    with {:ok, page} <-
+           H.Daemon.scan_entries(session_id, conversation_id, params, daemon_opts(opts)) do
+      {:ok,
+       %{
+         items: Enum.map(page.items, &Schema.extract_fields(&1, @entry_specs)),
+         next_cursor: page.next_cursor
+       }}
+    end
   end
 
   @impl HWeb.Backend
@@ -131,27 +174,42 @@ defmodule HWeb.Backend.InVM do
 
   @impl HWeb.Backend
   def triage_branch(session_id, cid, params, opts \\ []) do
-    H.Daemon.triage_branch(session_id, cid, params, daemon_opts(opts))
+    with {:ok, %{session: session}} <-
+           H.Daemon.triage_branch(session_id, cid, params, daemon_opts(opts)) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def triage_session(session_id, params, opts \\ []) do
-    H.Daemon.triage_session(session_id, params, daemon_opts(opts))
+    with {:ok, %{session: session}} <-
+           H.Daemon.triage_session(session_id, params, daemon_opts(opts)) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def stop_session(session_id, params \\ %{}, opts \\ []) do
-    H.Daemon.stop_session(session_id, params, daemon_opts(opts))
+    with {:ok, %{session: session}} <-
+           H.Daemon.stop_session(session_id, params, daemon_opts(opts)) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def archive_session(session_id, params \\ %{}, opts \\ []) do
-    H.Daemon.archive_session(session_id, params, daemon_opts(opts))
+    with {:ok, %{session: session}} <-
+           H.Daemon.archive_session(session_id, params, daemon_opts(opts)) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
   def fork_session(session_id, params, opts \\ []) do
-    H.Daemon.fork_session(session_id, params, daemon_opts(opts))
+    with {:ok, %{session: session} = resp} <-
+           H.Daemon.fork_session(session_id, params, daemon_opts(opts)) do
+      {:ok, %{resp | session: CatalogState.normalize_session(session)}}
+    end
   end
 
   @impl HWeb.Backend
@@ -326,4 +384,10 @@ defmodule HWeb.Backend.InVM do
     table = Keyword.get(resolved, :auth_table, :h_auth)
     H.Auth.redeem_sign_in_code(code, server, table)
   end
+
+  defp normalize_directory(%{latest_session: latest} = dir) when is_map(latest) do
+    %{dir | latest_session: CatalogState.normalize_session(latest)}
+  end
+
+  defp normalize_directory(dir), do: dir
 end

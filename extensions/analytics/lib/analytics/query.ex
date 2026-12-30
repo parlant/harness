@@ -34,7 +34,9 @@ defmodule Extensions.Analytics.Query do
   Normalizes filter params (string- or atom-keyed) without creating atoms.
   """
   @spec normalize_filters(map()) :: map()
-  def normalize_filters(params \\ %{}) when is_map(params) do
+  def normalize_filters(params \\ %{})
+
+  def normalize_filters(params) when is_map(params) do
     %{
       window:
         normalize_enum(
@@ -83,7 +85,9 @@ defmodule Extensions.Analytics.Query do
   Executes an analytics query over a list of session summaries.
   """
   @spec run([map()], map(), keyword()) :: map()
-  def run(summaries, params \\ %{}, opts \\ []) when is_list(summaries) and is_map(params) do
+  def run(summaries, params \\ %{}, opts \\ [])
+
+  def run(summaries, params, opts) when is_list(summaries) and is_map(params) do
     filters = normalize_filters(params)
     now_ms = Keyword.get(opts, :now_ms, System.system_time(:millisecond))
     cutoff_ms = window_cutoff_ms(filters.window, now_ms)
@@ -105,7 +109,7 @@ defmodule Extensions.Analytics.Query do
         tools = filter_tools(s.tools || [], cutoff_ms)
 
         include_session? =
-          if filters.provider || filters.model || filters.cache != "all" do
+          if not is_nil(filters.provider) or not is_nil(filters.model) or filters.cache != "all" do
             turns != []
           else
             window_matches_session?(s, turns, tools, cutoff_ms)
@@ -262,8 +266,8 @@ defmodule Extensions.Analytics.Query do
       restarts: get_in(s, [:totals, :restarts]) || 0,
       turns: turns,
       tools: tools,
-      models: MapSet.to_list(agg.models) |> Enum.sort(),
-      providers: MapSet.to_list(agg.providers) |> Enum.sort(),
+      models: agg.models |> MapSet.to_list() |> Enum.sort(),
+      providers: agg.providers |> MapSet.to_list() |> Enum.sort(),
       turn_count: agg.turn_count,
       completed_turns: agg.completed_turns,
       error_turns: agg.error_turns,
@@ -632,7 +636,8 @@ defmodule Extensions.Analytics.Query do
   end
 
   defp compute_workspace_breakdown(session_slices) do
-    Enum.group_by(session_slices, & &1.cwd)
+    session_slices
+    |> Enum.group_by(& &1.cwd)
     |> Enum.map(fn {cwd, slices} ->
       Enum.reduce(
         slices,
@@ -709,9 +714,15 @@ defmodule Extensions.Analytics.Query do
         Enum.reduce(s.turns || [], {p, m, c}, fn t, {ap, am, ac} ->
           if is_nil(cutoff_ms) or (t.ts || 0) >= cutoff_ms do
             ap =
-              if t.provider && t.provider != "unknown", do: MapSet.put(ap, t.provider), else: ap
+              if not is_nil(t.provider) and t.provider != "unknown",
+                do: MapSet.put(ap, t.provider),
+                else: ap
 
-            am = if t.model && t.model != "unknown", do: MapSet.put(am, t.model), else: am
+            am =
+              if not is_nil(t.model) and t.model != "unknown",
+                do: MapSet.put(am, t.model),
+                else: am
+
             {ap, am, ac}
           else
             {ap, am, ac}

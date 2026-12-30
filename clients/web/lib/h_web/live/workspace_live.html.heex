@@ -9,7 +9,9 @@
             "badge",
             if(@session_counts.error > 0, do: "badge-danger", else: "badge-attention")
           ]}
-        >{@session_counts.attention}</span>
+        >
+          {@session_counts.attention}
+        </span>
       </.link>
       <button
         type="button"
@@ -17,7 +19,9 @@
         aria-haspopup="dialog"
         aria-controls="workspace-sessions"
         data-open-panel="workspace-sessions"
-      >All sessions</button>
+      >
+        All sessions
+      </button>
     </:actions>
   </Layouts.app_bar>
 
@@ -35,87 +39,18 @@
     </div>
   </Layouts.panel>
 
-  <AgentSettingsComponents.dialog
-    :if={@new_session}
+  <AgentSettingsComponents.new_session_dialog
     id="workspace-new-session"
-    title="New session"
-    active_tab={@new_session.tab}
-    tab_event="select_session_settings_tab"
-    agents_available={not is_nil(@new_session.agents)}
-  >
-    <:agent>
-      <p class="workspace-session-target">
-        <span class="field-label">Directory · {@new_session.env_id}</span>
-        <span id="new-session-directory" class="mono">{@new_session.cwd}</span>
-      </p>
-      <form
-        id="start-session-form"
-        phx-change="edit_session_draft"
-        phx-submit="start_session"
-        class="workspace-new-session-form"
-      >
-        <p :if={@new_session.error} class="flash-banner flash-error" role="alert">
-          {@new_session.error}
-        </p>
-        <label class="field-group">
-          <span class="field-label">Harness</span>
-          <select id="workspace-harness-select" name="harness_id" class="select">
-            <option
-              :for={harness <- @harnesses}
-              value={harness.id}
-              selected={harness.id == @new_session.fields["harness_id"]}
-            >
-              {harness.name || harness.id}
-            </option>
-          </select>
-        </label>
-        <AgentSettingsComponents.agent_fields
-          id_prefix="workspace-new-session"
-          models={@models}
-          provider={@new_session.fields["provider"]}
-          model={@new_session.fields["model"]}
-          thinking={@new_session.fields["thinking"]}
-          use_defaults={true}
-          thinking_levels={HWeb.AgentSettings.thinking_levels()}
-        />
-        <AgentSettingsComponents.codex_credits_toggle
-          :if={
-            @new_session[:codex_credits] &&
-              @new_session.fields["provider"] in ["", "openai_codex"]
-          }
-          id="workspace-new-session-codex-credits"
-          allow_credits={@new_session.codex_credits.allow_credits}
-          status_note={@new_session.codex_credits.status_note}
-          error={@new_session.codex_credits.error}
-          event="toggle_session_codex_credits"
-          compact
-        />
-        <label class="field-group">
-          <span class="field-label">Session ID (optional)</span>
-          <input
-            id="new-session-id-input"
-            type="text"
-            name="session_id"
-            value={@new_session.fields["session_id"]}
-            placeholder="auto-generated"
-            class="input mono"
-          />
-        </label>
-        <div class="new-session-actions">
-          <button type="button" class="btn" data-close-panel>Cancel</button>
-          <button type="submit" class="btn btn-primary" phx-disable-with="Starting…">Start session</button>
-        </div>
-      </form>
-    </:agent>
-    <:agents :if={@new_session.agents}>
-      <AgentSettingsComponents.agents_editor
-        id_prefix="workspace-new-session"
-        agents={@new_session.agents}
-        change_event="edit_session_agents"
-        save_event="save_session_agents"
-      />
-    </:agents>
-  </AgentSettingsComponents.dialog>
+    id_prefix="workspace-new-session"
+    directory_id="new-session-directory"
+    form_id="start-session-form"
+    codex_credits_id="workspace-new-session-codex-credits"
+    harness_select_id="workspace-harness-select"
+    session_id_input_id="new-session-id-input"
+    draft={@new_session}
+    harnesses={@harnesses}
+    models={@models}
+  />
 
   <main class="workspace-browser screen-scroll" aria-label="Workspace browser">
     <div class="workspace-content">
@@ -125,8 +60,11 @@
           <button
             :for={env <- @environments}
             type="button"
-            class={["btn btn-sm", if(env.id == @env_id, do: "btn-primary", else: "btn-ghost")]}
-            aria-pressed={to_string(env.id == @env_id)}
+            class={[
+              "btn btn-sm",
+              if(env.id == @browser.env_id, do: "btn-primary", else: "btn-ghost")
+            ]}
+            aria-pressed={to_string(env.id == @browser.env_id)}
             phx-click="select_env"
             phx-value-env_id={env.id}
           >
@@ -141,12 +79,17 @@
           type="button"
           class="btn"
           phx-click="browse_parent"
-          disabled={is_nil(@parent_path)}
+          disabled={is_nil(@browser.parent_path)}
         >
           Up
         </button>
 
-        <form phx-submit="browse_path" class="path-form">
+        <.form
+          for={@path_form}
+          id="workspace-path-form"
+          phx-submit="browse_path"
+          class="path-form"
+        >
           <div
             id="workspace-path-dir-complete"
             class="dir-complete-wrap"
@@ -157,8 +100,8 @@
             <input
               id="workspace-path-input"
               type="text"
-              name="path"
-              value={@path}
+              name={@path_form[:path].name}
+              value={@path_form[:path].value}
               aria-label="Workspace path"
               autocomplete="off"
               autocapitalize="off"
@@ -172,7 +115,7 @@
             <.completion_layer id="workspace-path-input-completion" />
           </div>
           <button type="submit" class="btn">Go</button>
-        </form>
+        </.form>
 
         <div class="workspace-path-actions">
           <button
@@ -180,38 +123,30 @@
             type="button"
             class="btn"
             phx-click="review_workspace"
-            phx-value-cwd={@path}
-            disabled={@path == ""}
-          >Review files</button>
+            phx-value-cwd={@browser.path}
+            disabled={@browser.path == ""}
+          >
+            Review files
+          </button>
           <button
             id="new-current-session-btn"
             type="button"
             class="btn btn-primary"
             phx-click="prepare_session"
-            phx-value-cwd={@path}
+            phx-value-cwd={@browser.path}
             aria-haspopup="dialog"
             aria-controls="workspace-new-session"
-            disabled={@path == ""}
-          >New session</button>
+            disabled={@browser.path == ""}
+          >
+            New session
+          </button>
         </div>
       </div>
 
-      <p
-        :if={@browse_status in [:opening, :loading, :waiting, :partial]}
-        id="workspace-scan-status"
-        role="status"
-        class="muted"
-      >
-        {case @browse_status do
-          :opening -> "Opening folder…"
-          :loading -> "Loading folders…"
-          :waiting -> "Waiting for folder access…"
-          :partial -> "Partial listing. Open a narrower folder or refresh to try again."
-        end}
-      </p>
+      <Components.scan_status status={@browser.browse_status} />
 
-      <div :if={@browse_error} class="flash-banner flash-error" role="alert">
-        <span>{@browse_error}</span>
+      <div :if={@browser.browse_error} class="flash-banner flash-error" role="alert">
+        <span>{@browser.browse_error}</span>
       </div>
 
       <div class="workspace-pane-switch" role="group" aria-label="Workspace view">
@@ -220,111 +155,51 @@
           type="button"
           class="btn btn-ghost"
           aria-controls={"workspace-pane-#{pane}"}
-          aria-pressed={to_string(@workspace_pane == pane)}
+          aria-pressed={to_string(@browser.pane == pane)}
           phx-click="show_pane"
           phx-value-pane={pane}
-        >{title}</button>
+        >
+          {title}
+        </button>
       </div>
 
-      <div class="workspace-columns" data-pane={@workspace_pane}>
+      <div class="workspace-columns" data-pane={@browser.pane}>
         <section
           id="workspace-pane-folders"
           class="workspace-pane"
           aria-labelledby="workspace-folders-title"
         >
           <h3 id="workspace-folders-title" class="section-title">Folders</h3>
-          <form id="filter-dirs-form" phx-change="filter_dirs">
+          <.form for={@filter_form} id="filter-dirs-form" phx-change="filter_dirs">
             <input
+              id="filter-dirs-input"
               type="search"
-              name="filter"
-              value={@filter}
+              name={@filter_form[:filter].name}
+              value={@filter_form[:filter].value}
               placeholder="Filter folders…"
               aria-label="Filter folders"
               class="input"
             />
-          </form>
+          </.form>
 
-          <% directories = filter_directories(@directories, @filter) %>
-          <p :if={is_nil(@browse_status) and directories == []} class="workspace-empty muted">
-            {if @filter == "", do: "No subfolders.", else: "No folders match the filter."}
+          <p
+            :if={is_nil(@browser.browse_status) and @filtered_directories == []}
+            class="workspace-empty muted"
+          >
+            {if @browser.filter == "",
+              do: "No subfolders.",
+              else: "No folders match the filter."}
           </p>
 
           <ul id="directories-list" class="dir-list">
-            <li :for={dir <- directories} :key={dir.path} class="dir-row">
-              <% menu_id = "folder-actions-" <> Base.url_encode64(dir.path, padding: false) %>
-              <button
-                type="button"
-                class="dir-select"
-                phx-click="select_dir"
-                phx-value-path={dir.path}
-                aria-pressed={to_string(dir.path == @selected_dir)}
-                title={dir.path}
-              >
-                <span class="dir-name mono">{dir.name}/</span>
-                <span :for={marker <- dir.markers} class="badge mono">{marker}</span>
-                <span
-                  :if={dir.active_session_count > 0}
-                  class="badge badge-active"
-                  title="Active sessions"
-                >
-                  {dir.active_session_count} active
-                </span>
-                <span
-                  :if={dir.direct_session_count > 0 or dir.subtree_session_count > 0}
-                  class="badge mono"
-                >
-                  {dir.direct_session_count} direct / {dir.subtree_session_count} total
-                </span>
-              </button>
-              <button
-                type="button"
-                class="bar-button dir-menu-button"
-                popovertarget={menu_id}
-                aria-label={"Folder actions for #{dir.name}"}
-                title="Folder actions"
-              >
-                <.icon name={:ellipsis} />
-              </button>
-              <div
-                id={menu_id}
-                class="app-menu row-actions-popover"
-                popover
-                aria-label={"Actions for #{dir.name}"}
-              >
-                <button
-                  type="button"
-                  phx-click="browse_dir"
-                  phx-value-path={dir.path}
-                  data-dismiss-menu
-                >
-                  Open folder
-                </button>
-                <button
-                  type="button"
-                  phx-click="review_workspace"
-                  phx-value-cwd={dir.path}
-                  data-dismiss-menu
-                >
-                  Review files
-                </button>
-                <button
-                  type="button"
-                  phx-click="prepare_session"
-                  phx-value-cwd={dir.path}
-                  aria-haspopup="dialog"
-                  aria-controls="workspace-new-session"
-                  data-dismiss-menu
-                >New session</button>
-              </div>
-            </li>
+            <Components.folder_row
+              :for={dir <- @filtered_directories}
+              dir={dir}
+              selected?={dir.path == @browser.selected_dir}
+            />
           </ul>
         </section>
 
-        <% session_path = @selected_dir || @path %>
-        <% folder_sessions =
-          Map.get(@sessions_by_dir, {@env_id, session_path}, []) %>
-        <% folder_counts = CatalogState.counts(folder_sessions) %>
-        <% folder_groups = folder_session_groups(folder_sessions, @folder_session_filter) %>
         <section
           id="workspace-pane-sessions"
           class="workspace-pane"
@@ -335,17 +210,19 @@
               Sessions in this folder
             </h3>
             <button
-              :if={@selected_dir}
+              :if={not is_nil(@browser.selected_dir)}
               type="button"
               class="btn btn-sm btn-ghost"
               phx-click="clear_dir_selection"
-            >Clear selection</button>
+            >
+              Clear selection
+            </button>
           </header>
-          <p id="workspace-sessions-path" class="mono muted">{session_path}</p>
+          <p id="workspace-sessions-path" class="mono muted">{@session_path}</p>
           <InboxComponents.filter_bar
             id="workspace-folder-filter"
-            counts={folder_counts}
-            filter_mode={@folder_session_filter}
+            counts={@folder_counts}
+            filter_mode={@browser.folder_session_filter}
             filter_event="set_folder_session_filter"
             modes={~w(inbox running archived all)}
             labels={%{"inbox" => "Active"}}
@@ -353,10 +230,10 @@
           />
           <InboxComponents.workspace_tree
             id="folder-sessions-list"
-            groups={folder_groups}
+            groups={@folder_groups}
             from_inbox={false}
             show_workspace_header={false}
-            empty_message={folder_sessions_empty_message(folder_sessions, @folder_session_filter)}
+            empty_message={@folder_empty_message}
           />
         </section>
       </div>

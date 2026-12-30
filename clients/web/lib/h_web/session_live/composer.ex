@@ -16,22 +16,16 @@ defmodule HWeb.SessionLive.Composer do
     ]
 
   alias HWeb.{Backend, ComposerAttachment, InboxFilter, SlashCommands, Transcript}
-  alias HWeb.SessionLive.{Commands, DirectoryPicker, State}
+  alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State}
 
   @doc "Builds the target destination token guarding composer submissions against stale branches."
-  @spec composer_destination(String.t(), String.t(), map() | nil) :: String.t()
-  def composer_destination(sid, cid, %{entry_id: id}), do: "#{sid}:#{cid}:edit:#{id}"
-  def composer_destination(sid, cid, _fork_edit), do: "#{sid}:#{cid}"
-
-  @doc "Builds the target destination token from a map containing `:session_id`, `:conversation_id`, and optional `:fork_edit`."
-  @spec composer_destination(map()) :: String.t()
-  def composer_destination(%{session_id: sid, conversation_id: cid} = state) do
-    composer_destination(sid, cid, Map.get(state, :fork_edit))
-  end
+  @spec composer_destination(String.t(), String.t(), ForkEdit.t() | nil) :: String.t()
+  def composer_destination(sid, cid, %ForkEdit{entry_id: id}), do: "#{sid}:#{cid}:edit:#{id}"
+  def composer_destination(sid, cid, nil), do: "#{sid}:#{cid}"
 
   @doc "Encodes client-side slash/model completion metadata JSON for the composer hook."
   @spec completion_metadata_json(map()) :: String.t()
-  def completion_metadata_json(model_groups) do
+  def completion_metadata_json(model_groups) when is_map(model_groups) do
     model_groups
     |> SlashCommands.client_metadata()
     |> Phoenix.json_library().encode!()
@@ -97,7 +91,9 @@ defmodule HWeb.SessionLive.Composer do
   @doc "Resets server composer state and instructs the browser hook to clear saved draft text."
   @spec clear_composer_and_draft(Phoenix.LiveView.Socket.t(), keyword()) ::
           Phoenix.LiveView.Socket.t()
-  def clear_composer_and_draft(socket, opts \\ []) do
+  def clear_composer_and_draft(socket, opts \\ [])
+
+  def clear_composer_and_draft(socket, opts) when is_list(opts) do
     socket
     |> reset_composer()
     |> push_event("clear_draft", %{
@@ -110,7 +106,9 @@ defmodule HWeb.SessionLive.Composer do
   @doc "Sets `composer_text` and pushes `set_draft` to synchronize the browser textarea."
   @spec set_composer_draft(Phoenix.LiveView.Socket.t(), String.t(), keyword()) ::
           Phoenix.LiveView.Socket.t()
-  def set_composer_draft(socket, text, opts \\ []) when is_binary(text) do
+  def set_composer_draft(socket, text, opts \\ [])
+
+  def set_composer_draft(socket, text, opts) when is_binary(text) and is_list(opts) do
     open_reply? = Keyword.get(opts, :open_reply?, false)
 
     socket
@@ -120,7 +118,7 @@ defmodule HWeb.SessionLive.Composer do
       conversation_id: socket.assigns.conversation_id,
       text: text,
       open_reply: open_reply?,
-      fork_edit: socket.assigns.fork_edit != nil
+      fork_edit: not is_nil(socket.assigns.fork_edit)
     })
   end
 
@@ -159,7 +157,9 @@ defmodule HWeb.SessionLive.Composer do
   @doc "Executes a `submit` command envelope and handles `cwd_missing` recovery."
   @spec send_submit(Phoenix.LiveView.Socket.t(), map(), String.t() | nil, keyword()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
-  def send_submit(socket, args, request_id, opts \\ []) when is_map(args) do
+  def send_submit(socket, args, request_id, opts \\ [])
+
+  def send_submit(socket, args, request_id, opts) when is_map(args) and is_list(opts) do
     envelope = Commands.build_envelope(socket, "submit", args, request_id)
 
     case Backend.execute_command(socket.assigns.session_id, envelope) do
@@ -192,6 +192,7 @@ defmodule HWeb.SessionLive.Composer do
             error_banner:
               "Working directory no longer exists. Select a directory below to fork and continue."
           )
+          |> State.sync_derived_assigns()
 
         {:noreply, DirectoryPicker.init_directory_picker(socket, socket.assigns.session)}
 
@@ -210,7 +211,7 @@ defmodule HWeb.SessionLive.Composer do
       full_text = extract_entry_plain_text(data) || ""
       previous_edit = socket.assigns.fork_edit
 
-      fork_edit = %{
+      fork_edit = %ForkEdit{
         entry_id: entry_id_str,
         predecessor_id: List.first(predecessors, %{})["id"],
         source_cid: source_cid,
@@ -221,6 +222,7 @@ defmodule HWeb.SessionLive.Composer do
 
       socket
       |> assign(fork_edit: fork_edit, error_banner: nil, info_banner: nil)
+      |> State.sync_derived_assigns()
       |> set_composer_draft(full_text, open_reply?: true)
     else
       {:error, {:banner, msg}} -> assign(socket, :error_banner, msg)
@@ -228,10 +230,14 @@ defmodule HWeb.SessionLive.Composer do
     end
   end
 
-  @doc "Submits an active `fork_edit` either into a new root session or via `fork_and_submit`."
-  @spec submit_fork_edit(Phoenix.LiveView.Socket.t(), map(), String.t(), String.t() | nil) ::
-          {:noreply, Phoenix.LiveView.Socket.t()}
-  def submit_fork_edit(socket, fork_edit, text, request_id) do
+  @doc "Submits an active `%ForkEdit{}` either into a new root session or via `fork_and_submit`."
+  @spec submit_fork_edit(
+          Phoenix.LiveView.Socket.t(),
+          ForkEdit.t(),
+          String.t(),
+          String.t() | nil
+        ) :: {:noreply, Phoenix.LiveView.Socket.t()}
+  def submit_fork_edit(socket, %ForkEdit{} = fork_edit, text, request_id) do
     with {:ok, content} <- composer_content(socket, text) do
       content =
         case fork_edit.images do
@@ -262,9 +268,10 @@ defmodule HWeb.SessionLive.Composer do
       nil ->
         socket
 
-      %{saved_draft: saved} ->
+      %ForkEdit{saved_draft: saved} ->
         socket
         |> assign(fork_edit: nil, info_banner: "Fork edit cancelled.")
+        |> State.sync_derived_assigns()
         |> set_composer_draft(saved || "")
     end
   end
@@ -315,8 +322,8 @@ defmodule HWeb.SessionLive.Composer do
 
   defp submit_root_fork_edit(socket, content, request_id) do
     session = socket.assigns.session
-    env_id = (session && session.env_id) || "host"
-    cwd = (session && session.cwd) || "/"
+    env_id = if(session, do: session.env_id) || "host"
+    cwd = if(session, do: session.cwd) || "/"
     agent = socket.assigns.agent
 
     create_params =
@@ -348,6 +355,7 @@ defmodule HWeb.SessionLive.Composer do
             {:noreply,
              socket
              |> assign(fork_edit: nil, error_banner: nil, info_banner: nil)
+             |> State.sync_derived_assigns()
              |> clear_composer_and_draft(preserve_saved?: true)
              |> State.unsubscribe_current()
              |> push_navigate(
@@ -382,6 +390,7 @@ defmodule HWeb.SessionLive.Composer do
         socket =
           socket
           |> assign(fork_edit: nil, error_banner: nil, info_banner: nil)
+          |> State.sync_derived_assigns()
           |> clear_composer_and_draft(preserve_saved?: true)
           |> State.refresh_detail()
 

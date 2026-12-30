@@ -18,6 +18,9 @@ defmodule Extensions.Analytics.Store do
   @default_sync_interval_ms 5_000
   @index_version 1
 
+  @doc """
+  Starts the supervised analytics index `Store` `GenServer`.
+  """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
     _data_dir = Keyword.fetch!(opts, :data_dir)
@@ -30,7 +33,9 @@ defmodule Extensions.Analytics.Store do
   `Store` is not running.
   """
   @spec mark_dirty(String.t(), GenServer.server()) :: :ok
-  def mark_dirty(session_id, server \\ __MODULE__) when is_binary(session_id) do
+  def mark_dirty(session_id, server \\ __MODULE__)
+
+  def mark_dirty(session_id, server) when is_binary(session_id) do
     if not is_nil(server) do
       GenServer.cast(server, {:mark_dirty, session_id})
     end
@@ -42,7 +47,9 @@ defmodule Extensions.Analytics.Store do
   Triggers a synchronous incremental index refresh against disk/catalog.
   """
   @spec sync_now(GenServer.server()) :: {:ok, map()} | {:error, term()}
-  def sync_now(server \\ __MODULE__) do
+  def sync_now(server \\ __MODULE__)
+
+  def sync_now(server) do
     GenServer.call(server, :sync_now, 60_000)
   catch
     :exit, _ -> {:error, :offline}
@@ -57,7 +64,9 @@ defmodule Extensions.Analytics.Store do
   not running).
   """
   @spec query(map(), keyword()) :: map()
-  def query(filters \\ %{}, opts \\ []) when is_map(filters) and is_list(opts) do
+  def query(filters \\ %{}, opts \\ [])
+
+  def query(filters, opts) when is_map(filters) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
     explicit_table = Keyword.get(opts, :table)
     table = explicit_table || @default_table
@@ -94,7 +103,9 @@ defmodule Extensions.Analytics.Store do
   Returns current index sync stats (`status`, `total`, `scanned`, `errors`).
   """
   @spec stats(GenServer.server(), keyword()) :: map()
-  def stats(server \\ __MODULE__, opts \\ []) when is_list(opts) do
+  def stats(server \\ __MODULE__, opts \\ [])
+
+  def stats(server, opts) when is_list(opts) do
     table = Keyword.get(opts, :table, @default_table)
 
     cond do
@@ -118,7 +129,9 @@ defmodule Extensions.Analytics.Store do
   `H.Session.Server`.
   """
   @spec inspect_session(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def inspect_session(session_id, opts \\ []) when is_binary(session_id) and is_list(opts) do
+  def inspect_session(session_id, opts \\ [])
+
+  def inspect_session(session_id, opts) when is_binary(session_id) and is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
     table = Keyword.get(opts, :table, @default_table)
 
@@ -152,7 +165,7 @@ defmodule Extensions.Analytics.Store do
 
   @impl true
   def init(opts) do
-    data_dir = Keyword.fetch!(opts, :data_dir) |> Path.expand()
+    data_dir = opts |> Keyword.fetch!(:data_dir) |> Path.expand()
     table_name = Keyword.get(opts, :table, @default_table)
     catalog_table = Keyword.get(opts, :catalog_table, :h_catalog)
     batch_size = Keyword.get(opts, :batch_size, @default_batch_size)
@@ -229,14 +242,17 @@ defmodule Extensions.Analytics.Store do
     {:reply, state.table, state}
   end
 
+  @impl true
   def handle_call(:data_dir, _from, state) do
     {:reply, state.data_dir, state}
   end
 
+  @impl true
   def handle_call(:stats, _from, state) do
     {:reply, Map.put(state.last_sync_stats, :dirty, MapSet.size(state.dirty)), state}
   end
 
+  @impl true
   def handle_call(:sync_now, _from, state) do
     next_state = run_incremental_sync(%{state | sync_gen: state.sync_gen + 1}, :full)
     {:reply, {:ok, next_state.last_sync_stats}, next_state}
@@ -252,6 +268,7 @@ defmodule Extensions.Analytics.Store do
     {:noreply, next_state}
   end
 
+  @impl true
   def handle_info(:tick_sync, state) do
     next_state =
       %{state | sync_timer_ref: nil, sync_gen: state.sync_gen + 1}
@@ -261,14 +278,17 @@ defmodule Extensions.Analytics.Store do
     {:noreply, next_state}
   end
 
+  @impl true
   def handle_info({:continue_sync, gen}, %{sync_gen: gen} = state) do
     {:noreply, run_incremental_sync(state, :batched)}
   end
 
+  @impl true
   def handle_info({:continue_sync, _stale_gen}, state) do
     {:noreply, state}
   end
 
+  @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
   # Sync internals

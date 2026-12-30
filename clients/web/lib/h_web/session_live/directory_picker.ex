@@ -1,67 +1,109 @@
 defmodule HWeb.SessionLive.DirectoryPicker do
   @moduledoc """
-  Directory recovery picker initialization, nearest-existing ancestor lookup,
-  directory browsing, and fork-to-directory transitions for `HWeb.SessionLive`.
+  Directory recovery picker state, nearest-existing ancestor lookup, directory
+  browsing, and fork-to-directory transitions for `HWeb.SessionLive`.
   """
 
-  import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [push_navigate: 2]
 
   alias HWeb.{Backend, InboxFilter}
   alias HWeb.SessionLive.State
 
-  @doc "Initializes directory recovery picker assigns from `session`'s nearest existing ancestor."
+  @type t :: %__MODULE__{
+          open?: boolean(),
+          env_id: String.t(),
+          path: String.t(),
+          parent_path: String.t() | nil,
+          dirs: [map()],
+          error: String.t() | nil
+        }
+
+  defstruct open?: false,
+            env_id: "host",
+            path: "",
+            parent_path: nil,
+            dirs: [],
+            error: nil
+
+  @doc "Opens the archived-session fork directory picker and initializes its directory view."
+  @spec open_fork_picker(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def open_fork_picker(socket) do
+    %__MODULE__{} = picker = socket.assigns.picker
+
+    socket
+    |> assign(:picker, %__MODULE__{picker | open?: true})
+    |> init_directory_picker(socket.assigns.session)
+  end
+
+  @doc "Closes the archived-session fork directory picker."
+  @spec close_fork_picker(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def close_fork_picker(socket) do
+    %__MODULE__{} = picker = socket.assigns.picker
+    assign(socket, :picker, %__MODULE__{picker | open?: false})
+  end
+
+  @doc "Initializes directory recovery picker state from `session`'s nearest existing ancestor."
   @spec init_directory_picker(Phoenix.LiveView.Socket.t(), map() | nil) ::
           Phoenix.LiveView.Socket.t()
   def init_directory_picker(socket, nil), do: socket
 
   def init_directory_picker(socket, session) when is_map(session) do
+    open? = socket.assigns.picker.open?
     env_id = Map.get(session, :env_id) || "host"
     cwd = Map.get(session, :cwd) || ""
 
-    case browse_nearest_existing(env_id, cwd) do
-      {:ok, view} ->
-        assign(socket,
-          picker_env_id: view.env_id,
-          picker_path: view.path,
-          picker_parent_path: view.parent_path,
-          picker_dirs: view.directories,
-          picker_error: nil
-        )
+    picker =
+      case browse_nearest_existing(env_id, cwd) do
+        {:ok, view} ->
+          %__MODULE__{
+            open?: open?,
+            env_id: view.env_id,
+            path: view.path,
+            parent_path: view.parent_path,
+            dirs: view.directories,
+            error: nil
+          }
 
-      {:error, reason} ->
-        assign(socket,
-          picker_env_id: env_id,
-          picker_path: "",
-          picker_parent_path: nil,
-          picker_dirs: [],
-          picker_error: State.format_error(reason)
-        )
-    end
+        {:error, reason} ->
+          %__MODULE__{
+            open?: open?,
+            env_id: env_id,
+            path: "",
+            parent_path: nil,
+            dirs: [],
+            error: State.format_error(reason)
+          }
+      end
+
+    assign(socket, :picker, picker)
   end
 
-  @doc "Browses `path` inside `env_id` and updates the directory recovery picker assigns."
+  @doc "Browses `path` inside `env_id` and updates `%DirectoryPicker{}` on the socket."
   @spec browse_picker(Phoenix.LiveView.Socket.t(), String.t(), String.t() | nil) ::
           Phoenix.LiveView.Socket.t()
   def browse_picker(socket, env_id, path) do
-    query =
-      case non_empty(path) do
-        nil -> %{"env_id" => env_id}
-        clean -> %{"env_id" => env_id, "path" => clean}
-      end
+    %__MODULE__{} = current_picker = socket.assigns.picker
+    query = State.maybe_put(%{"env_id" => env_id}, "path", State.non_empty(path))
 
     case Backend.browse_workspace(query) do
       {:ok, view} ->
-        assign(socket,
-          picker_env_id: view.env_id,
-          picker_path: view.path,
-          picker_parent_path: view.parent_path,
-          picker_dirs: view.directories,
-          picker_error: nil
-        )
+        picker = %__MODULE__{
+          current_picker
+          | env_id: view.env_id,
+            path: view.path,
+            parent_path: view.parent_path,
+            dirs: view.directories,
+            error: nil
+        }
+
+        assign(socket, :picker, picker)
 
       {:error, reason} ->
-        assign(socket, :picker_error, State.format_error(reason))
+        assign(socket, :picker, %__MODULE__{
+          current_picker
+          | error: State.format_error(reason)
+        })
     end
   end
 
@@ -69,14 +111,16 @@ defmodule HWeb.SessionLive.DirectoryPicker do
   @spec fork_to_directory(Phoenix.LiveView.Socket.t(), map()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def fork_to_directory(socket, params) when is_map(params) do
-    cwd = non_empty(params["cwd"]) || non_empty(socket.assigns.picker_path)
+    %__MODULE__{} = picker = socket.assigns.picker
+    cwd = State.non_empty(params["cwd"]) || State.non_empty(picker.path)
 
     if is_nil(cwd) do
-      {:noreply, assign(socket, :picker_error, "Select an existing directory first.")}
+      {:noreply,
+       assign(socket, :picker, %__MODULE__{picker | error: "Select an existing directory first."})}
     else
       fork_params = %{
         "cwd" => cwd,
-        "env_id" => socket.assigns.picker_env_id,
+        "env_id" => picker.env_id,
         "conversation_id" => socket.assigns.conversation_id
       }
 
@@ -90,7 +134,8 @@ defmodule HWeb.SessionLive.DirectoryPicker do
            |> push_navigate(to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter))}
 
         {:error, reason} ->
-          {:noreply, assign(socket, :picker_error, State.format_error(reason))}
+          {:noreply,
+           assign(socket, :picker, %__MODULE__{picker | error: State.format_error(reason)})}
       end
     end
   end
@@ -133,11 +178,4 @@ defmodule HWeb.SessionLive.DirectoryPicker do
       collect_ancestors(parent, [path | acc])
     end
   end
-
-  defp non_empty(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp non_empty(_), do: nil
 end

@@ -17,7 +17,9 @@
         navigate={@next_attention_path}
         class="bar-button"
         title="Jump to next session or branch needing attention"
-      >Next →</.link>
+      >
+        Next →
+      </.link>
       <button
         type="button"
         class="bar-button"
@@ -28,11 +30,7 @@
         title="Inbox filters"
       >
         <.icon name={:list_filter} />
-        <span
-          :if={Map.drop(InboxFilter.params(@inbox_filter), [:filter, :subsessions]) != %{}}
-          class="filter-dot"
-          aria-hidden="true"
-        ></span>
+        <span :if={@scope_filtered?} class="filter-dot" aria-hidden="true"></span>
       </button>
     </:actions>
   </Layouts.app_bar>
@@ -42,91 +40,21 @@
       id="inbox-filter"
       filter={@inbox_filter}
       options={@filter_options}
-      clear_path={InboxFilter.inbox_path(%InboxFilter{})}
+      clear_path={~p"/inbox"}
     />
     <button type="button" class="btn" data-close-panel>Done</button>
   </Layouts.panel>
 
-  <AgentSettingsComponents.dialog
-    :if={@new_session}
+  <AgentSettingsComponents.new_session_dialog
     id="inbox-new-session"
-    title="New session"
-    active_tab={@new_session.tab}
-    tab_event="select_session_settings_tab"
-    agents_available={not is_nil(@new_session.agents)}
-  >
-    <:agent>
-      <p class="workspace-session-target">
-        <span class="field-label">Directory · {@new_session.env_id}</span>
-        <span id="inbox-new-session-directory" class="mono">{@new_session.cwd}</span>
-      </p>
-      <form
-        id="inbox-start-session-form"
-        phx-change="edit_session_draft"
-        phx-submit="start_session"
-        class="workspace-new-session-form"
-      >
-        <p :if={@new_session.error} class="flash-banner flash-error" role="alert">
-          {@new_session.error}
-        </p>
-        <label class="field-group">
-          <span class="field-label">Harness</span>
-          <select name="harness_id" class="select">
-            <option
-              :for={harness <- @harnesses}
-              value={harness.id}
-              selected={harness.id == @new_session.fields["harness_id"]}
-            >
-              {harness.name || harness.id}
-            </option>
-          </select>
-        </label>
-        <AgentSettingsComponents.agent_fields
-          id_prefix="inbox-new-session"
-          models={@models}
-          provider={@new_session.fields["provider"]}
-          model={@new_session.fields["model"]}
-          thinking={@new_session.fields["thinking"]}
-          use_defaults={true}
-          thinking_levels={HWeb.AgentSettings.thinking_levels()}
-        />
-        <AgentSettingsComponents.codex_credits_toggle
-          :if={
-            @new_session[:codex_credits] &&
-              @new_session.fields["provider"] in ["", "openai_codex"]
-          }
-          id="inbox-new-session-codex-credits"
-          allow_credits={@new_session.codex_credits.allow_credits}
-          status_note={@new_session.codex_credits.status_note}
-          error={@new_session.codex_credits.error}
-          event="toggle_session_codex_credits"
-          compact
-        />
-        <label class="field-group">
-          <span class="field-label">Session ID (optional)</span>
-          <input
-            type="text"
-            name="session_id"
-            value={@new_session.fields["session_id"]}
-            placeholder="auto-generated"
-            class="input mono"
-          />
-        </label>
-        <div class="new-session-actions">
-          <button type="button" class="btn" data-close-panel>Cancel</button>
-          <button type="submit" class="btn btn-primary" phx-disable-with="Starting…">Start session</button>
-        </div>
-      </form>
-    </:agent>
-    <:agents :if={@new_session.agents}>
-      <AgentSettingsComponents.agents_editor
-        id_prefix="inbox-new-session"
-        agents={@new_session.agents}
-        change_event="edit_session_agents"
-        save_event="save_session_agents"
-      />
-    </:agents>
-  </AgentSettingsComponents.dialog>
+    id_prefix="inbox-new-session"
+    directory_id="inbox-new-session-directory"
+    form_id="inbox-start-session-form"
+    codex_credits_id="inbox-new-session-codex-credits"
+    draft={@new_session}
+    harnesses={@harnesses}
+    models={@models}
+  />
 
   <main class="inbox-main" aria-label="Multi-session inbox">
     <div class="inbox-container">
@@ -164,13 +92,7 @@
         inbox_filter={@inbox_filter}
         show_branches
         new_session_event="new_session"
-        empty_message={
-          if @catalog_empty? do
-            "No sessions yet. Open Workspaces to start one in any folder."
-          else
-            "No sessions match the current filter."
-          end
-        }
+        empty_message={@empty_message}
       />
     </div>
   </main>

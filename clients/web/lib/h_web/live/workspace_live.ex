@@ -5,30 +5,18 @@ defmodule HWeb.WorkspaceLive do
   use HWeb, :live_view
 
   alias HWeb.{
+    AgentSettings,
     AgentSettingsComponents,
     Backend,
+    CatalogActions,
     CatalogState,
     InboxComponents,
     Layouts,
     PathCompletion
   }
 
-  # Short initial budget during HTTP mount so fast local folders render on
-  # first paint without ever blocking page load on a stalled mount or prompt.
-  @initial_browse_budget_ms 150
-  # Coalesce rapid scan frames in the async task to avoid multi-render thrash.
-  @frame_coalesce_ms 16
-
-  @doc false
-  def run_initial_browse(query, parent, ref) do
-    result =
-      Backend.stream_workspace(query, fn frame ->
-        send(parent, {ref, :frame, frame})
-        :ok
-      end)
-
-    send(parent, {ref, :done, result})
-  end
+  alias HWeb.AgentSettings.SessionDraft
+  alias HWeb.WorkspaceLive.{Browser, Components, Scanner}
 
   @impl true
   def mount(params, _session, socket) do
@@ -51,24 +39,14 @@ defmodule HWeb.WorkspaceLive do
         environments: environments,
         harnesses: harnesses,
         models: models,
-        env_id: initial_env,
-        path: "",
-        parent_path: nil,
-        directories: [],
         catalog: CatalogState.new(),
         catalog_subscribed?: false,
         sessions_by_dir: %{},
         session_groups: [],
         session_counts: CatalogState.counts([]),
-        selected_dir: nil,
-        workspace_pane: "folders",
-        folder_session_filter: "inbox",
-        filter: "",
-        new_session: nil,
-        browse_error: nil,
-        browse_ref: nil,
-        browse_status: nil
+        new_session: nil
       )
+      |> assign_browser(Browser.new(initial_env))
       |> load_sessions()
       |> initial_browse(initial_env, initial_path)
 
@@ -77,7 +55,7 @@ defmodule HWeb.WorkspaceLive do
 
   @impl true
   def terminate(_reason, socket) do
-    if socket.assigns[:catalog_subscribed?] do
+    if socket.assigns[:catalog_subscribed?] == true do
       Backend.unsubscribe_sessions()
     end
 
@@ -98,21 +76,12 @@ defmodule HWeb.WorkspaceLive do
     end
   end
 
+  @impl true
   def handle_info({:workspace_frames, ref, task, frames}, socket) do
     send(task, {ref, :received})
 
-    if socket.assigns.browse_ref == ref do
-      {:noreply, apply_browse_frames(socket, frames)}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  def handle_info({:workspace_frame, ref, task, frame}, socket) do
-    send(task, {ref, :received})
-
-    if socket.assigns.browse_ref == ref do
-      {:noreply, apply_browse_frame(socket, frame)}
+    if socket.assigns.browser.browse_ref == ref do
+      {:noreply, assign_browser(socket, Browser.apply_frames(socket.assigns.browser, frames))}
     else
       {:noreply, socket}
     end
@@ -120,14 +89,17 @@ defmodule HWeb.WorkspaceLive do
 
   @impl true
   def handle_async({:workspace, ref}, result, socket) do
-    if socket.assigns.browse_ref == ref do
-      socket = assign(socket, :browse_ref, nil)
+    if socket.assigns.browser.browse_ref == ref do
+      cleared = Browser.clear_browse_ref(socket.assigns.browser)
 
-      case result do
-        {:ok, :ok} -> {:noreply, socket}
-        {:ok, {:error, reason}} -> {:noreply, browse_failed(socket, reason)}
-        _ -> {:noreply, browse_failed(socket, :workspace_unavailable)}
-      end
+      next_browser =
+        case result do
+          {:ok, :ok} -> cleared
+          {:ok, {:error, reason}} -> Browser.fail_browse(cleared, reason)
+          _ -> Browser.fail_browse(cleared, :workspace_unavailable)
+        end
+
+      {:noreply, assign_browser(socket, next_browser)}
     else
       {:noreply, socket}
     end
@@ -138,55 +110,55 @@ defmodule HWeb.WorkspaceLive do
     {:noreply, browse(socket, env_id, "")}
   end
 
+  @impl true
   def handle_event("browse_dir", %{"path" => path}, socket) do
-    {:noreply, browse(socket, socket.assigns.env_id, path)}
+    {:noreply, browse(socket, socket.assigns.browser.env_id, path)}
   end
 
+  @impl true
   def handle_event("browse_parent", _params, socket) do
-    case socket.assigns.parent_path do
+    case socket.assigns.browser.parent_path do
       nil -> {:noreply, socket}
-      parent -> {:noreply, browse(socket, socket.assigns.env_id, parent)}
+      parent -> {:noreply, browse(socket, socket.assigns.browser.env_id, parent)}
     end
   end
 
+  @impl true
   def handle_event("browse_path", %{"path" => path}, socket) do
-    {:noreply, browse(socket, socket.assigns.env_id, String.trim(path))}
+    {:noreply, browse(socket, socket.assigns.browser.env_id, String.trim(path))}
   end
 
-  def handle_event("filter_dirs", %{"filter" => filter}, socket) do
-    {:noreply, assign(socket, :filter, filter)}
+  @impl true
+  def handle_event("filter_dirs", %{"filter" => filter}, socket) when is_binary(filter) do
+    {:noreply, assign_browser(socket, Browser.set_filter(socket.assigns.browser, filter))}
   end
 
-  def handle_event("select_dir", %{"path" => path}, socket) do
-    cond do
-      path == socket.assigns.selected_dir ->
-        {:noreply, assign(socket, :selected_dir, nil)}
-
-      Enum.any?(socket.assigns.directories, &(&1.path == path)) ->
-        {:noreply, assign(socket, selected_dir: path, workspace_pane: "sessions")}
-
-      true ->
-        {:noreply, socket}
-    end
+  @impl true
+  def handle_event("select_dir", %{"path" => path}, socket) when is_binary(path) do
+    {:noreply, assign_browser(socket, Browser.toggle_selected_dir(socket.assigns.browser, path))}
   end
 
+  @impl true
   def handle_event("clear_dir_selection", _params, socket) do
-    {:noreply, assign(socket, :selected_dir, nil)}
+    {:noreply, assign_browser(socket, Browser.clear_selected_dir(socket.assigns.browser))}
   end
 
+  @impl true
   def handle_event("show_pane", %{"pane" => pane}, socket) when pane in ["folders", "sessions"] do
-    {:noreply, assign(socket, :workspace_pane, pane)}
+    {:noreply, assign_browser(socket, Browser.set_pane(socket.assigns.browser, pane))}
   end
 
+  @impl true
   def handle_event("complete_directory", params, socket) do
     lookup_id = params["lookup_id"]
     prefix = if is_binary(params["prefix"]), do: params["prefix"], else: ""
     target_id = params["target_id"] || "workspace-path-input"
-    env_id = socket.assigns.env_id || "host"
+    env_id = socket.assigns.browser.env_id || "host"
+    current_path = socket.assigns.browser.path
 
     fallback_cwd =
-      if is_binary(socket.assigns.path) and String.starts_with?(socket.assigns.path, "/"),
-        do: socket.assigns.path,
+      if is_binary(current_path) and String.starts_with?(current_path, "/"),
+        do: current_path,
         else: "/"
 
     items =
@@ -205,21 +177,21 @@ defmodule HWeb.WorkspaceLive do
      })}
   end
 
+  @impl true
   def handle_event("prepare_session", %{"cwd" => cwd} = params, socket) do
-    env_id = params["env_id"] || socket.assigns.env_id
+    env_id = non_empty(params["env_id"]) || socket.assigns.browser.env_id
 
     if is_binary(cwd) and cwd != "" do
       models = Backend.list_models()
 
       draft =
-        env_id
-        |> HWeb.AgentSettings.new_session_draft(
+        AgentSettings.new_session_draft(
+          env_id,
           cwd,
           socket.assigns.harnesses,
-          models
+          models,
+          load_io?: true
         )
-        |> Map.put(:agents, HWeb.AgentSettings.load_agents(env_id, cwd))
-        |> Map.put(:codex_credits, HWeb.AgentSettings.load_codex_credits())
 
       {:noreply,
        socket
@@ -230,192 +202,163 @@ defmodule HWeb.WorkspaceLive do
     end
   end
 
-  def handle_event("edit_session_draft", params, %{assigns: %{new_session: draft}} = socket)
-      when not is_nil(draft) do
+  @impl true
+  def handle_event(
+        "edit_session_draft",
+        params,
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      ) do
     {:noreply,
      assign(
        socket,
        :new_session,
-       HWeb.AgentSettings.update_draft(draft, params, socket.assigns.models)
+       AgentSettings.update_draft(draft, params, socket.assigns.models)
      )}
   end
 
-  def handle_event("select_session_settings_tab", %{"tab" => tab}, socket)
+  @impl true
+  def handle_event(
+        "select_session_settings_tab",
+        %{"tab" => tab},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
       when tab in ["agent", "agents"] do
-    draft = socket.assigns.new_session
-
-    if draft && (tab == "agent" || draft.agents) do
-      {:noreply, assign(socket, :new_session, %{draft | tab: tab})}
+    if tab == "agent" or not is_nil(draft.agents) do
+      {:noreply, assign(socket, :new_session, AgentSettings.select_draft_tab(draft, tab))}
     else
       {:noreply, socket}
     end
   end
 
-  def handle_event("edit_session_agents", %{"text" => text}, socket) when is_binary(text) do
-    draft = socket.assigns.new_session
-
-    if draft && draft.agents do
-      {:noreply, assign(socket, :new_session, %{draft | agents: %{draft.agents | text: text}})}
-    else
-      {:noreply, socket}
-    end
+  @impl true
+  def handle_event(
+        "edit_session_agents",
+        %{"text" => text},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
+      when is_binary(text) do
+    {:noreply, assign(socket, :new_session, AgentSettings.edit_draft_agents(draft, text))}
   end
 
-  def handle_event("toggle_session_codex_credits", %{"allow_credits" => raw}, socket)
+  @impl true
+  def handle_event(
+        "toggle_session_codex_credits",
+        %{"allow_credits" => raw},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
       when raw in ["true", "false"] do
-    case socket.assigns.new_session do
-      nil ->
-        {:noreply, socket}
+    {next_draft, refreshed_models} =
+      AgentSettings.toggle_draft_codex_credits(draft, raw == "true")
 
-      draft ->
-        case HWeb.AgentSettings.toggle_codex_credits(draft[:codex_credits], raw == "true") do
-          {:ok, next} ->
-            {:noreply,
-             assign(socket,
-               new_session: Map.put(draft, :codex_credits, next),
-               models: Backend.list_models()
-             )}
-
-          {:error, next} ->
-            {:noreply, assign(socket, :new_session, Map.put(draft, :codex_credits, next))}
-        end
-    end
+    models = refreshed_models || socket.assigns.models
+    {:noreply, assign(socket, new_session: next_draft, models: models)}
   end
 
-  def handle_event("save_session_agents", %{"text" => text}, socket) when is_binary(text) do
-    case socket.assigns.new_session do
-      %{agents: agents} = draft when not is_nil(agents) ->
-        {_, updated_agents} =
-          HWeb.AgentSettings.save_agents(agents, draft.env_id, draft.cwd, text)
-
-        {:noreply, assign(socket, :new_session, %{draft | agents: updated_agents})}
-
-      _ ->
-        {:noreply, socket}
-    end
+  @impl true
+  def handle_event(
+        "save_session_agents",
+        %{"text" => text},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
+      when is_binary(text) do
+    {:noreply, assign(socket, :new_session, AgentSettings.save_draft_agents(draft, text))}
   end
 
-  def handle_event("start_session", params, %{assigns: %{new_session: draft}} = socket)
-      when not is_nil(draft) do
-    draft = HWeb.AgentSettings.update_draft(draft, params, socket.assigns.models)
-    create_params = HWeb.AgentSettings.create_params(draft)
+  @impl true
+  def handle_event(
+        "start_session",
+        params,
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      ) do
+    draft = AgentSettings.update_draft(draft, params, socket.assigns.models)
 
-    case Backend.create_session(create_params) do
+    case Backend.create_session(AgentSettings.create_params(draft)) do
       {:ok, %{session: session}} ->
         {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}")}
 
       {:error, reason} ->
-        {:noreply, assign(socket, :new_session, %{draft | error: format_error(reason)})}
+        {:noreply,
+         assign(
+           socket,
+           :new_session,
+           AgentSettings.put_draft_error(draft, Browser.format_error(reason))
+         )}
     end
   end
 
+  @impl true
   def handle_event(event, _params, socket)
       when event in [
              "edit_session_draft",
+             "select_session_settings_tab",
              "edit_session_agents",
+             "toggle_session_codex_credits",
              "save_session_agents",
              "start_session"
            ],
       do: {:noreply, socket}
 
-  def handle_event(
-        "toggle_attention",
-        %{"sid" => sid, "needs-attention" => raw_val},
-        socket
-      )
-      when is_binary(sid) do
-    needs_attention = raw_val == "true"
-
-    case Backend.triage_session(sid, %{"needs_attention" => needs_attention}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, format_error(reason))}
-    end
+  @impl true
+  def handle_event("toggle_attention", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.toggle_attention(&1, params))}
   end
 
-  def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
-
-  def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
-    case socket.assigns.catalog.by_id[sid] do
-      %{status: "ok", archived: false, root_conversation_id: cid} ->
-        case HWeb.SessionRename.rename(sid, cid, title) do
-          {:ok, %{session: session}} ->
-            {:noreply, apply_session_upsert(socket, session)}
-
-          {:error, reason} ->
-            {:noreply, put_flash(socket, :error, format_error(reason))}
-        end
-
-      _ ->
-        {:noreply, socket}
-    end
+  @impl true
+  def handle_event("rename_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.rename_session(&1, params))}
   end
 
-  def handle_event("rename_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
-    case Backend.triage_branch(sid, cid, HWeb.BranchTriage.params(params)) do
-      {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
-    end
+  @impl true
+  def handle_event("triage_branch", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.triage_branch(&1, params))}
   end
 
-  def handle_event("stop_session", %{"sid" => sid}, socket) when is_binary(sid) do
-    case Backend.stop_session(sid, %{}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, format_error(reason))}
-    end
+  @impl true
+  def handle_event("stop_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.stop_session(&1, params))}
   end
 
-  def handle_event("stop_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("archive_session", %{"sid" => sid} = params, socket) when is_binary(sid) do
-    stop? = params["stop"] == "true"
-
-    case Backend.archive_session(sid, %{"archived" => true, "stop" => stop?}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, format_error(reason))}
-    end
+  @impl true
+  def handle_event("archive_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.archive_session(&1, params))}
   end
 
-  def handle_event("archive_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("unarchive_session", %{"sid" => sid}, socket) when is_binary(sid) do
-    case Backend.archive_session(sid, %{"archived" => false}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, format_error(reason))}
-    end
+  @impl true
+  def handle_event("unarchive_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.unarchive_session(&1, params))}
   end
 
-  def handle_event("unarchive_session", _params, socket), do: {:noreply, socket}
-
+  @impl true
   def handle_event("set_folder_session_filter", %{"mode" => mode}, socket)
       when mode in ["inbox", "running", "archived", "all"] do
-    {:noreply, assign(socket, :folder_session_filter, mode)}
+    {:noreply,
+     assign_browser(socket, Browser.set_folder_session_filter(socket.assigns.browser, mode))}
   end
 
+  @impl true
   def handle_event("set_folder_session_filter", _params, socket), do: {:noreply, socket}
 
+  @impl true
   def handle_event("review_workspace", params, socket) do
-    with {:ok, %{session: session}} <-
-           Backend.open_workspace_review(%{
-             "env_id" => params["env_id"] || socket.assigns.env_id,
-             "cwd" => non_empty(params["cwd"]) || socket.assigns.path
-           }) do
-      {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}/review")}
-    else
-      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+    browser = socket.assigns.browser
+
+    case Backend.open_workspace_review(%{
+           "env_id" => non_empty(params["env_id"]) || browser.env_id,
+           "cwd" => non_empty(params["cwd"]) || browser.path
+         }) do
+      {:ok, %{session: session}} ->
+        {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}/review")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, Browser.format_error(reason))}
+    end
+  end
+
+  defp run_catalog_action(socket, action) do
+    case action.(socket.assigns.catalog) do
+      {:ok, next_catalog} -> apply_catalog_assigns(socket, next_catalog)
+      {:error, reason} -> put_flash(socket, :error, Browser.format_error(reason))
+      :noop -> socket
     end
   end
 
@@ -454,44 +397,42 @@ defmodule HWeb.WorkspaceLive do
   defp apply_catalog_assigns(socket, catalog) do
     root_sessions = Enum.filter(catalog.sessions, &CatalogState.root_session?/1)
 
-    assign(socket,
+    socket
+    |> assign(
       catalog: catalog,
       sessions_by_dir: Enum.group_by(root_sessions, &{&1.env_id, &1.cwd}),
       session_groups: CatalogState.group_by_workspace(catalog.sessions),
       session_counts: CatalogState.counts(catalog.sessions)
     )
+    |> sync_folder_assigns()
   end
 
-  defp apply_session_upsert(socket, raw_session) do
-    session = CatalogState.normalize_session(raw_session)
-    catalog = socket.assigns.catalog
-    by_id = Map.put(catalog.by_id, session.session_id, session)
-
-    next_catalog = %{
-      catalog
-      | by_id: by_id,
-        sessions: Enum.sort_by(Map.values(by_id), &{&1.updated_at || 0, &1.session_id}, :desc)
-    }
-
-    apply_catalog_assigns(socket, next_catalog)
+  defp assign_browser(socket, %Browser{} = browser) do
+    socket
+    |> assign(
+      browser: browser,
+      path_form: to_form(%{"path" => browser.path}),
+      filter_form: to_form(%{"filter" => browser.filter}),
+      filtered_directories: Browser.filter_directories(browser.directories, browser.filter)
+    )
+    |> sync_folder_assigns()
   end
 
-  defp folder_session_groups(sessions, filter_mode) do
-    sessions
-    |> CatalogState.filter_sessions(filter_mode)
-    |> CatalogState.group_by_workspace()
+  defp sync_folder_assigns(socket) do
+    browser = socket.assigns.browser
+    session_path = browser.selected_dir || browser.path
+    folder_sessions = Map.get(socket.assigns.sessions_by_dir, {browser.env_id, session_path}, [])
+    empty? = folder_sessions == []
+
+    assign(socket,
+      session_path: session_path,
+      folder_sessions_empty?: empty?,
+      folder_counts: CatalogState.counts(folder_sessions),
+      folder_groups:
+        Browser.folder_session_groups(folder_sessions, browser.folder_session_filter),
+      folder_empty_message: Browser.folder_empty_message(empty?, browser.folder_session_filter)
+    )
   end
-
-  defp folder_sessions_empty_message([], _filter_mode), do: "No sessions in this folder."
-  defp folder_sessions_empty_message(_sessions, "inbox"), do: "No active sessions in this folder."
-
-  defp folder_sessions_empty_message(_sessions, "running"),
-    do: "No running sessions in this folder."
-
-  defp folder_sessions_empty_message(_sessions, "archived"),
-    do: "No archived sessions in this folder."
-
-  defp folder_sessions_empty_message(_sessions, _filter_mode), do: "No sessions in this folder."
 
   defp initial_browse(socket, env_id, path) do
     if connected?(socket) do
@@ -502,92 +443,39 @@ defmodule HWeb.WorkspaceLive do
   end
 
   defp browse_disconnected(socket, env_id, path) do
-    query = %{"env_id" => env_id} |> maybe_put("path", non_empty(path))
-    parent = self()
-    ref = make_ref()
-    {pid, mon} = start_initial_browse_worker(query, parent, ref)
+    query = Scanner.build_query(env_id, path)
+    browser = socket.assigns.browser
 
-    deadline = System.monotonic_time(:millisecond) + @initial_browse_budget_ms
-
-    try do
-      case collect_initial_frames(ref, mon, [], deadline) do
+    next_browser =
+      case Scanner.browse_disconnected(query) do
         {:complete, frames, :ok} ->
-          apply_browse_frames(socket, frames)
+          Browser.apply_frames(browser, frames)
 
         {:complete, frames, {:error, reason}} ->
-          socket
-          |> apply_browse_frames(frames)
-          |> browse_failed(reason)
+          browser
+          |> Browser.apply_frames(frames)
+          |> Browser.fail_browse(reason)
+
+        {:complete, frames, :halt} ->
+          Browser.apply_frames(browser, frames)
 
         {:partial, frames} ->
-          socket
-          |> apply_browse_frames(frames)
-          |> assign(:browse_status, if(frames == [], do: :opening, else: :loading))
+          status = if frames == [], do: :opening, else: :loading
+
+          browser
+          |> Browser.apply_frames(frames)
+          |> Browser.set_status(status)
       end
-    after
-      Process.exit(pid, :kill)
-      Process.demonitor(mon, [:flush])
-      flush_initial_frames(ref)
-    end
-  end
 
-  defp start_initial_browse_worker(query, parent, ref) do
-    args = [query, parent, ref]
-
-    try do
-      if Process.whereis(HWeb.TaskSupervisor) != nil do
-        case Task.Supervisor.start_child(
-               HWeb.TaskSupervisor,
-               __MODULE__,
-               :run_initial_browse,
-               args
-             ) do
-          {:ok, pid} -> {pid, Process.monitor(pid)}
-          _ -> :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
-        end
-      else
-        :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
-      end
-    catch
-      :exit, _ -> :erlang.spawn_opt(__MODULE__, :run_initial_browse, args, [:monitor])
-    end
-  end
-
-  defp collect_initial_frames(ref, mon, acc, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    if remaining <= 0 do
-      {:partial, Enum.reverse(acc)}
-    else
-      receive do
-        {^ref, :frame, frame} ->
-          collect_initial_frames(ref, mon, [frame | acc], deadline)
-
-        {^ref, :done, result} ->
-          {:complete, Enum.reverse(acc), result}
-
-        {:DOWN, ^mon, :process, _pid, _reason} ->
-          {:partial, Enum.reverse(acc)}
-      after
-        remaining ->
-          {:partial, Enum.reverse(acc)}
-      end
-    end
-  end
-
-  defp flush_initial_frames(ref) do
-    receive do
-      {^ref, _, _} -> flush_initial_frames(ref)
-    after
-      0 -> :ok
-    end
+    assign_browser(socket, next_browser)
   end
 
   defp browse(socket, env_id, path) do
-    query = %{"env_id" => env_id} |> maybe_put("path", non_empty(path))
+    query = Scanner.build_query(env_id, path)
+    browser = socket.assigns.browser
 
     socket =
-      if ref = socket.assigns.browse_ref do
+      if ref = browser.browse_ref do
         cancel_async(socket, {:workspace, ref})
       else
         socket
@@ -598,169 +486,24 @@ defmodule HWeb.WorkspaceLive do
       ref = make_ref()
 
       socket
-      |> assign(browse_ref: ref, browse_status: :opening, browse_error: nil)
+      |> assign_browser(Browser.begin_browse(browser, ref))
       |> start_async({:workspace, ref}, fn ->
-        stream_coalesced(query, view, ref)
+        Scanner.stream_coalesced(query, view, ref)
       end)
     else
-      assign(socket, browse_status: :opening)
+      assign_browser(socket, Browser.begin_browse(browser))
     end
-  end
-
-  defp stream_coalesced(query, view, ref) do
-    Process.put({__MODULE__, :pending_frames}, [])
-    Process.put({__MODULE__, :last_flush_ms}, System.monotonic_time(:millisecond))
-
-    try do
-      result =
-        Backend.stream_workspace(query, fn frame ->
-          pending = [frame | Process.get({__MODULE__, :pending_frames}, [])]
-          now = System.monotonic_time(:millisecond)
-          last = Process.get({__MODULE__, :last_flush_ms}, now)
-
-          terminal? = frame.type in ["done", "error", "waiting"]
-
-          if terminal? or now - last >= @frame_coalesce_ms do
-            Process.put({__MODULE__, :pending_frames}, [])
-            Process.put({__MODULE__, :last_flush_ms}, now)
-            deliver_frames(view, ref, Enum.reverse(pending))
-          else
-            Process.put({__MODULE__, :pending_frames}, pending)
-            :ok
-          end
-        end)
-
-      case Process.get({__MODULE__, :pending_frames}) do
-        [_ | _] = remaining ->
-          _ = deliver_frames(view, ref, Enum.reverse(remaining))
-
-        _ ->
-          :ok
-      end
-
-      result
-    after
-      Process.delete({__MODULE__, :pending_frames})
-      Process.delete({__MODULE__, :last_flush_ms})
-    end
-  end
-
-  defp deliver_frames(view, ref, frames) do
-    send(view, {:workspace_frames, ref, self(), frames})
-
-    receive do
-      {^ref, :received} -> :ok
-    after
-      5_000 -> :halt
-    end
-  end
-
-  defp apply_browse_frames(socket, frames) do
-    {socket, dir_updates} =
-      Enum.reduce(frames, {socket, nil}, fn
-        %{type: "opened"} = frame, {sock, _updates} ->
-          {apply_browse_frame(sock, frame), %{}}
-
-        %{type: "directories", directories: rows}, {sock, updates} ->
-          base = updates || Map.new(sock.assigns.directories, &{&1.path, &1})
-          next = Enum.reduce(rows, base, &Map.put(&2, &1.path, &1))
-          {assign(sock, :browse_status, :loading), next}
-
-        frame, {sock, updates} ->
-          sock = flush_dir_updates(sock, updates)
-          {apply_browse_frame(sock, frame), nil}
-      end)
-
-    flush_dir_updates(socket, dir_updates)
-  end
-
-  defp flush_dir_updates(socket, nil), do: socket
-
-  defp flush_dir_updates(socket, dirs_map) do
-    assign(socket, :directories, Enum.sort_by(Map.values(dirs_map), & &1.name))
-  end
-
-  defp apply_browse_frame(socket, %{type: "opened"} = frame) do
-    same_folder? = frame.env_id == socket.assigns.env_id and frame.path == socket.assigns.path
-
-    assign(socket,
-      env_id: frame.env_id,
-      path: frame.path,
-      parent_path: frame.parent_path,
-      directories: [],
-      selected_dir: if(same_folder?, do: socket.assigns.selected_dir),
-      workspace_pane: if(same_folder?, do: socket.assigns.workspace_pane, else: "folders"),
-      filter: if(same_folder?, do: socket.assigns.filter, else: ""),
-      browse_status: :loading
-    )
-  end
-
-  defp apply_browse_frame(socket, %{type: "directories", directories: rows}) do
-    existing = Map.new(socket.assigns.directories, &{&1.path, &1})
-    directories = Enum.reduce(rows, existing, &Map.put(&2, &1.path, &1))
-
-    assign(socket,
-      directories: Enum.sort_by(Map.values(directories), & &1.name),
-      browse_status: :loading
-    )
-  end
-
-  defp apply_browse_frame(socket, %{type: "waiting"}),
-    do: assign(socket, :browse_status, :waiting)
-
-  defp apply_browse_frame(socket, %{type: "done", partial: partial?}) do
-    selected = socket.assigns.selected_dir
-
-    if (not partial? and selected) &&
-         not Enum.any?(socket.assigns.directories, &(&1.path == selected)) do
-      assign(socket, selected_dir: nil, browse_status: nil)
-    else
-      assign(socket, :browse_status, if(partial?, do: :partial))
-    end
-  end
-
-  defp apply_browse_frame(socket, %{type: "error", code: code}), do: browse_failed(socket, code)
-
-  defp browse_failed(socket, reason) do
-    assign(socket, browse_status: :failed, browse_error: format_error(reason))
-  end
-
-  defp filter_directories(dirs, filter) when filter in [nil, ""], do: dirs
-
-  defp filter_directories(dirs, filter) do
-    q = String.downcase(String.trim(filter))
-    Enum.filter(dirs, fn d -> String.contains?(String.downcase(d.name), q) end)
   end
 
   defp first_env_id([%{id: id} | _]), do: id
   defp first_env_id(_), do: "host"
 
   defp non_empty(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
+    case String.trim(val) do
+      "" -> nil
+      trimmed -> trimmed
+    end
   end
 
   defp non_empty(_), do: nil
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
-
-  defp format_error({:bad_request, msg}), do: msg
-  defp format_error({:conflict, msg}), do: msg
-  defp format_error(:unknown_environment), do: "Unknown execution environment"
-  defp format_error(code) when code in ["not_found", :not_found], do: "Directory not found"
-  defp format_error("not_directory"), do: "This path is not a directory."
-  defp format_error("invalid_path"), do: "Invalid directory path."
-  defp format_error("unknown_environment"), do: "Unknown execution environment."
-  defp format_error(code) when code in ["eacces", "eperm"], do: "Folder access denied."
-
-  defp format_error("timeout"),
-    do: "Folder access timed out. Check for a permission prompt or unavailable drive, then retry."
-
-  defp format_error("busy"), do: "Folder scans are busy. Please retry shortly."
-
-  defp format_error(code) when code in ["workspace_unavailable", :workspace_unavailable],
-    do: "Workspace listing unavailable."
-
-  defp format_error(other), do: inspect(other)
 end

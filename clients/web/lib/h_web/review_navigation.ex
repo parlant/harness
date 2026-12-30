@@ -1,6 +1,7 @@
 defmodule HWeb.ReviewNavigation do
   @moduledoc "URL-owned file review cursor; never daemon or shared session state."
 
+  alias HWeb.ReviewLive.State
   alias HWeb.ReviewPath
 
   @type file_cursor :: %{path: String.t(), deleted?: boolean(), changed?: boolean()}
@@ -29,29 +30,43 @@ defmodule HWeb.ReviewNavigation do
     }
   end
 
-  @doc "Extracts the current `%HWeb.ReviewNavigation{}` cursor from `ReviewLive` assigns."
-  @spec from_assigns(map()) :: t()
-  def from_assigns(a) do
+  @doc "Extracts the current `%HWeb.ReviewNavigation{}` cursor from `%HWeb.ReviewLive.State{}`."
+  @spec from_state(State.t()) :: t()
+  def from_state(%State{} = state) do
+    fallback = state.navigation || %__MODULE__{}
+
+    commit_id =
+      cond do
+        state.source_error? -> fallback.commit
+        not is_nil(state.commit) -> state.commit.id
+        true -> nil
+      end
+
+    dirs =
+      if state.source_error? do
+        fallback.dirs
+      else
+        Map.new(state.dirs, fn {dir, node} -> {dir, node.page} end)
+      end
+
+    working_dirs =
+      if not is_nil(state.commit) or state.source_error? or state.tab == "history" do
+        Map.new(state.working_dirs, fn {dir, node} -> {dir, node.page} end)
+      end
+
     %__MODULE__{
-      tab: a.tab,
-      commit: if(a.source_error?, do: a.navigation.commit, else: a.commit && a.commit.id),
-      file: if(a.source_error?, do: a.navigation.file, else: a.file),
-      dirs:
-        if(a.source_error?,
-          do: a.navigation.dirs,
-          else: Map.new(a.dirs, fn {dir, node} -> {dir, node.page} end)
-        ),
-      working_dirs:
-        if(a.commit || a.source_error? || a.tab == "history",
-          do: Map.new(a.working_dirs, fn {dir, node} -> {dir, node.page} end)
-        ),
-      history_page: a.history_page
+      tab: state.tab,
+      commit: commit_id,
+      file: if(state.source_error?, do: fallback.file, else: state.file),
+      dirs: dirs,
+      working_dirs: working_dirs,
+      history_page: state.history_page
     }
   end
 
   @doc "Serializes a `%HWeb.ReviewNavigation{}` cursor into non-nil URL query parameters."
   @spec params(t()) :: map()
-  def params(cursor) do
+  def params(%__MODULE__{} = cursor) do
     %{
       "tab" => cursor.tab,
       "commit" => cursor.commit,
@@ -70,19 +85,20 @@ defmodule HWeb.ReviewNavigation do
   byte budget so the destination can be safely restored on refresh.
   """
   @spec fits?(t()) :: boolean()
-  def fits?(cursor) do
+  def fits?(%__MODULE__{} = cursor) do
     Enum.all?([cursor.dirs, cursor.working_dirs], fn dirs ->
       is_nil(dirs) or byte_size(URI.encode_www_form(JSON.encode!(dirs))) <= 1_800
     end)
   end
 
   defp file(%{"path" => path} = params) do
-    if ReviewPath.valid?(path),
-      do: %{
+    if ReviewPath.valid?(path) do
+      %{
         path: path,
         deleted?: params["deleted"] == "true",
         changed?: params["changed"] == "true"
       }
+    end
   end
 
   defp file(_), do: nil

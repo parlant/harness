@@ -19,12 +19,12 @@ defmodule Extensions.Analytics.Charts do
         %{
           "day" => row.day,
           "turns" => row.turns,
-          "cost_usd" => Float.round((row.cost_usd || 0.0) * 1.0, 4),
+          "cost_usd" => Float.round(row.cost_usd * 1.0, 4),
           "prompt_tokens" => row.prompt_tokens,
           "cache_read_tokens" => row.cached_tokens,
           "uncached_tokens" => row.uncached_tokens,
           "output_tokens" => row.output_tokens,
-          "error_turns" => (row.error_turns || 0) + (row.aborted_turns || 0)
+          "error_turns" => row.error_turns + row.aborted_turns
         }
       end)
 
@@ -130,7 +130,7 @@ defmodule Extensions.Analytics.Charts do
           "median_tps" => row.median_tps || 0.0,
           "turns" => row.turns,
           "cache_hit_pct" => row.cache_pct,
-          "cost_usd" => Float.round((row.cost_usd || 0.0) * 1.0, 4)
+          "cost_usd" => Float.round(row.cost_usd * 1.0, 4)
         }
       end)
 
@@ -338,7 +338,7 @@ defmodule Extensions.Analytics.Charts do
           "outcome" => turn.outcome,
           "duration_s" => dur_s,
           "tps" => turn.tps || 0.0,
-          "cost_usd" => Float.round((turn.cost_usd || 0.0) * 1.0, 5)
+          "cost_usd" => Float.round(turn.cost_usd * 1.0, 5)
         }
 
         [

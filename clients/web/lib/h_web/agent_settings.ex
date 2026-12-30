@@ -4,6 +4,7 @@ defmodule HWeb.AgentSettings do
   and run-budget parsers/formatters for Agent settings and session-creation drafts.
   """
 
+  alias HWeb.AgentSettings.SessionDraft
   alias HWeb.{Backend, ModelCatalog}
 
   @thinking_levels ~w(off minimal low medium high xhigh)
@@ -19,48 +20,106 @@ defmodule HWeb.AgentSettings do
   def cwd_status(true), do: :cwd_missing
   def cwd_status(_), do: :cwd_ok
 
-  @doc "Builds an initial session-creation draft for `{env_id, cwd}`."
-  @spec new_session_draft(String.t(), String.t(), [map()], [map()]) :: map()
-  def new_session_draft(env_id, cwd, harnesses, _models) do
-    %{
+  @doc "Builds an initial `%SessionDraft{}` for `{env_id, cwd}`."
+  @spec new_session_draft(String.t(), String.t(), [map()], [map()], keyword()) :: SessionDraft.t()
+  def new_session_draft(env_id, cwd, harnesses, models, opts \\ [])
+
+  def new_session_draft(env_id, cwd, harnesses, _models, opts) do
+    fields = %{
+      "harness_id" => first_harness_id(harnesses),
+      "provider" => "",
+      "model" => "",
+      "thinking" => "",
+      "session_id" => ""
+    }
+
+    load_io? = Keyword.get(opts, :load_io?, false)
+
+    %SessionDraft{
       env_id: env_id,
       cwd: cwd,
-      tab: "agent",
-      fields: %{
-        "harness_id" => first_harness_id(harnesses),
-        "provider" => "",
-        "model" => "",
-        "thinking" => "",
-        "session_id" => ""
-      },
-      agents: nil,
-      error: nil
+      fields: fields,
+      form: Phoenix.Component.to_form(fields),
+      agents: if(load_io?, do: load_agents(env_id, cwd)),
+      codex_credits: if(load_io?, do: load_codex_credits())
     }
   end
 
   @doc "Applies form field changes to a session-creation draft, resetting model on provider change."
-  @spec update_draft(map(), map(), [map()]) :: map()
-  def update_draft(draft, params, models) do
+  @spec update_draft(SessionDraft.t(), map(), [map()]) :: SessionDraft.t()
+  def update_draft(%SessionDraft{} = draft, params, models) do
     fields = Map.merge(draft.fields, Map.take(params, Map.keys(draft.fields)))
 
     fields =
       if params["_target"] == ["provider"] do
-        if fields["provider"] in [nil, ""] do
-          Map.put(fields, "model", "")
-        else
-          provider_models = Enum.filter(models, &(&1.provider == fields["provider"]))
-
-          Map.put(
-            fields,
-            "model",
-            (List.first(provider_models) && List.first(provider_models).id) || ""
-          )
-        end
+        reset_draft_provider_model(fields, models)
       else
         fields
       end
 
-    %{draft | fields: fields, error: nil}
+    %SessionDraft{
+      draft
+      | fields: fields,
+        form: Phoenix.Component.to_form(fields),
+        error: nil
+    }
+  end
+
+  @doc "Switches the active tab on `%SessionDraft{}`, lazily loading `AGENTS.md` when needed."
+  @spec select_draft_tab(SessionDraft.t(), String.t()) :: SessionDraft.t()
+  def select_draft_tab(%SessionDraft{} = draft, tab)
+      when tab in ["agent", "agents"] do
+    agents =
+      if tab == "agents" and is_nil(draft.agents) do
+        load_agents(draft.env_id, draft.cwd)
+      else
+        draft.agents
+      end
+
+    %SessionDraft{draft | tab: tab, agents: agents}
+  end
+
+  def select_draft_tab(%SessionDraft{} = draft, _tab), do: draft
+
+  @doc "Updates unsaved `AGENTS.md` text inside `%SessionDraft{}`."
+  @spec edit_draft_agents(SessionDraft.t(), String.t()) :: SessionDraft.t()
+  def edit_draft_agents(%SessionDraft{agents: %{} = agents} = draft, text)
+      when is_binary(text) do
+    %SessionDraft{draft | agents: %{agents | text: text, error: nil}}
+  end
+
+  def edit_draft_agents(%SessionDraft{} = draft, _text), do: draft
+
+  @doc "Persists `AGENTS.md` changes for `%SessionDraft{}`."
+  @spec save_draft_agents(SessionDraft.t(), String.t()) :: SessionDraft.t()
+  def save_draft_agents(%SessionDraft{agents: %{} = agents} = draft, text)
+      when is_binary(text) do
+    case save_agents(agents, draft.env_id, draft.cwd, text) do
+      {:ok, next} -> %SessionDraft{draft | agents: next}
+      {:error, next} -> %SessionDraft{draft | agents: next}
+    end
+  end
+
+  def save_draft_agents(%SessionDraft{} = draft, _text), do: draft
+
+  @doc "Toggles `openai_codex` workspace credits on `%SessionDraft{}` and returns `{next_draft, refreshed_models_or_nil}`."
+  @spec toggle_draft_codex_credits(SessionDraft.t(), boolean()) ::
+          {SessionDraft.t(), [map()] | nil}
+  def toggle_draft_codex_credits(%SessionDraft{} = draft, allow_credits)
+      when is_boolean(allow_credits) do
+    case toggle_codex_credits(draft.codex_credits, allow_credits) do
+      {:ok, next} ->
+        {%SessionDraft{draft | codex_credits: next}, Backend.list_models()}
+
+      {:error, next} ->
+        {%SessionDraft{draft | codex_credits: next}, nil}
+    end
+  end
+
+  @doc " Sets an error message on `%SessionDraft{}`."
+  @spec put_draft_error(SessionDraft.t(), String.t()) :: SessionDraft.t()
+  def put_draft_error(%SessionDraft{} = draft, message) when is_binary(message) do
+    %SessionDraft{draft | error: message}
   end
 
   @doc "Filters `models` belonging to `provider`."
@@ -89,7 +148,7 @@ defmodule HWeb.AgentSettings do
       %{}
       |> maybe_put("model", model)
       |> maybe_put("thinking", thinking)
-      |> then(&if(map_size(&1) == 0, do: nil, else: &1))
+      |> non_empty_map()
 
     %{"env_id" => draft.env_id, "cwd" => draft.cwd}
     |> maybe_put("harness_id", non_empty(draft.fields["harness_id"]))
@@ -316,6 +375,23 @@ defmodule HWeb.AgentSettings do
   defp known_provider_label("deepseek"), do: "DeepSeek"
   defp known_provider_label("openrouter"), do: "OpenRouter"
   defp known_provider_label(id), do: id
+
+  defp reset_draft_provider_model(fields, models) do
+    if fields["provider"] in [nil, ""] do
+      Map.put(fields, "model", "")
+    else
+      default_model_id =
+        case Enum.find(models, &(&1.provider == fields["provider"])) do
+          %{id: id} -> id
+          nil -> ""
+        end
+
+      Map.put(fields, "model", default_model_id)
+    end
+  end
+
+  defp non_empty_map(map) when map_size(map) == 0, do: nil
+  defp non_empty_map(map), do: map
 
   defp parse_approval_tool_list(raw) do
     tools =

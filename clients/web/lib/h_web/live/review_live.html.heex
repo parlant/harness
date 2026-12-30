@@ -2,13 +2,13 @@
   <Layouts.app_bar title="File review" section={:review}>
     <:leading>
       <.link
-        navigate={
-          InboxFilter.session_path(@session_id, @inbox_filter, @from_inbox?, @conversation_id)
-        }
+        navigate={@session_path}
         id="review-session-link"
         class="bar-button"
         title={@session_id}
-      >← Session</.link>
+      >
+        ← Session
+      </.link>
     </:leading>
     <:actions>
       <button
@@ -18,11 +18,13 @@
         aria-controls="review-sidebar"
         aria-expanded="false"
         phx-mounted={JS.ignore_attributes("aria-expanded")}
-      >Browse</button>
+      >
+        Browse
+      </button>
     </:actions>
     <:menu_actions>
-      <.link :if={@from_inbox?} navigate={InboxFilter.inbox_path(@inbox_filter)}>Return to filtered Inbox</.link>
-      <.link navigate={~p"/workspaces?#{%{env_id: @session.env_id, path: @session.cwd}}"}>Open this workspace</.link>
+      <.link :if={@from_inbox?} navigate={@inbox_path}>Return to filtered Inbox</.link>
+      <.link navigate={@workspace_path}>Open this workspace</.link>
     </:menu_actions>
   </Layouts.app_bar>
 
@@ -35,46 +37,59 @@
   >
     <:sidebar>
       <p class="review-cwd mono muted" title={@session.cwd}>{@session.cwd}</p>
-      <div :if={@git_available?} class="review-toolbar" aria-label="Review source">
+      <div :if={@review.git_available?} class="review-toolbar" aria-label="Review source">
         <button
-          :if={@commit || @tab == "history"}
+          :if={not is_nil(@review.commit) or @review.tab == "history"}
           type="button"
           class="btn btn-sm"
           phx-click="review_working"
           data-review-context
-        >← Working tree</button>
+        >
+          ← Working tree
+        </button>
         <button
-          :if={@tab != "history"}
+          :if={@review.tab != "history"}
           type="button"
           class="btn btn-sm"
           phx-click="review_history"
           data-review-context
-        >{if @commit, do: "← History", else: "History"}</button>
+        >
+          {if @review.commit, do: "← History", else: "History"}
+        </button>
       </div>
-      <div :if={@commit} id="review-selected-commit" class="review-commit-summary">
-        <strong>{@commit.subject}</strong>
-        <small class="mono muted" title={@commit.id}>{String.slice(@commit.id, 0, 12)} · {@commit.date} · Read-only files</small>
+      <div :if={@review.commit} id="review-selected-commit" class="review-commit-summary">
+        <strong>{@review.commit.subject}</strong>
+        <small class="mono muted" title={@review.commit.id}>
+          {String.slice(@review.commit.id, 0, 12)} · {@review.commit.date} · Read-only files
+        </small>
       </div>
-      <div :if={@tab != "history"} class="review-toolbar" aria-label="File listing">
+      <div :if={@review.tab != "history"} class="review-toolbar" aria-label="File listing">
         <button
           type="button"
           class="btn btn-sm"
           phx-click="review_tab"
           phx-value-tab="files"
-          aria-pressed={to_string(@tab == "files")}
-        >Files</button>
+          aria-pressed={to_string(@review.tab == "files")}
+        >
+          Files
+        </button>
         <button
-          :if={@git_available?}
+          :if={@review.git_available?}
           type="button"
           class="btn btn-sm"
           phx-click="review_tab"
           phx-value-tab="changes"
-          aria-pressed={to_string(@tab == "changes")}
-        >Git changes</button>
+          aria-pressed={to_string(@review.tab == "changes")}
+        >
+          Git changes
+        </button>
       </div>
-      <p :if={@browser_error} class="review-hint muted" role="status">{@browser_error}</p>
-      <div :if={@tab == "history"} id="review-history">
-        <form
+      <p :if={@review.browser_error} class="review-hint muted" role="status">
+        {@review.browser_error}
+      </p>
+      <div :if={@review.tab == "history"} id="review-history">
+        <.form
+          for={@commit_form}
           id="review-commit-form"
           phx-submit="review_commit"
           class="review-toolbar review-commit-form"
@@ -84,17 +99,23 @@
             <input
               id="review-commit-ref"
               class="input mono"
-              name="ref"
+              name={@commit_form[:ref].name}
+              value={@commit_form[:ref].value}
               placeholder="Commit hash"
               maxlength="64"
               required
             />
             <button type="submit" class="btn btn-sm">Open</button>
           </div>
-        </form>
-        <p :if={@history && @history.commits == []} class="review-hint muted">No commits.</p>
-        <ul :if={@history} class="review-list">
-          <li :for={commit <- @history.commits}>
+        </.form>
+        <p
+          :if={not is_nil(@review.history) and @review.history.commits == []}
+          class="review-hint muted"
+        >
+          No commits.
+        </p>
+        <ul :if={@review.history} class="review-list">
+          <li :for={commit <- @review.history.commits}>
             <button
               type="button"
               class="review-file review-commit-summary"
@@ -106,62 +127,57 @@
             </button>
           </li>
         </ul>
-        <.pager page={@history_page} listing={@history} event="review_history_page" />
+        <Components.pager
+          page={@review.history_page}
+          listing={@review.history}
+          event="review_history_page"
+        />
       </div>
-      <div :if={@tab == "changes" && @browser} id="review-changes">
-        <p :if={@commit} class="review-hint muted">
-          {case @commit.base do
+      <div :if={@review.tab == "changes" and not is_nil(@review.browser)} id="review-changes">
+        <p :if={@review.commit} class="review-hint muted">
+          {case @review.commit.base do
             "empty" -> "Changes in the initial commit"
             nil -> "The parent isn't available locally. Use Files to browse this commit."
             base -> "Changes from first parent #{String.slice(base, 0, 12)}"
           end}
         </p>
-        <%= if is_map(@browser.git) do %>
+        <%= if is_map(@review.browser.git) do %>
           <p
-            :if={@browser.git.entries == [] && !@browser.git.truncated?}
+            :if={@review.browser.git.entries == [] and not @review.browser.git.truncated?}
             class="review-hint muted"
           >
-            {if @commit, do: "No changes in this directory.", else: "No git changes."}
+            {if @review.commit, do: "No changes in this directory.", else: "No git changes."}
           </p>
-          <p :if={@browser.git.truncated?} class="review-hint muted">
+          <p :if={@review.browser.git.truncated?} class="review-hint muted">
             Change list capped. Use Files for the full tree.
           </p>
           <ul class="review-list">
-            <li :for={entry <- @browser.git.entries}>
-              <button
-                type="button"
-                class="review-file mono"
-                phx-click="review_open"
-                phx-value-path={entry.path}
-                phx-value-deleted={to_string(deleted?(entry))}
-                phx-value-changed="true"
-                aria-current={if @file && @file.path == entry.path, do: "true"}
-              >
-                <span :if={@commit} class="badge" title="Change in this commit">{entry.status}</span>
-                <span :if={!@commit} class="badge" title="Staged / working tree">{entry[:staged] ||
-                  "·"}{entry[:working] || entry[:untracked] || "·"}</span>
-                {entry.path}
-              </button>
+            <li :for={entry <- @review.browser.git.entries}>
+              <Components.change_entry
+                entry={entry}
+                commit={@review.commit}
+                current?={not is_nil(@review.file) and @review.file.path == entry.path}
+              />
             </li>
           </ul>
         <% else %>
-          <p :if={@browser.git != :parent_unavailable} class="review-hint muted">
+          <p :if={@review.browser.git != :parent_unavailable} class="review-hint muted">
             Git changes unavailable. Browse Files instead.
           </p>
         <% end %>
       </div>
-      <div :if={@tab == "files"} id="review-files">
-        <.file_tree dir="" dirs={@dirs} file={@file} />
+      <div :if={@review.tab == "files"} id="review-files">
+        <Components.file_tree dir="" dirs={@review.dirs} file={@review.file} />
       </div>
     </:sidebar>
     <:main>
-      <div :if={!@file} class="review-empty">
+      <div :if={is_nil(@review.file)} class="review-empty">
         <p class="review-hint muted">
           {cond do
-            @tab == "history" ->
+            @review.tab == "history" ->
               "Choose a commit to inspect its changes or browse its files."
 
-            @commit ->
+            not is_nil(@review.commit) ->
               "Open a file to view this commit, compare with its first parent, or leave a session comment."
 
             true ->
@@ -170,22 +186,26 @@
         </p>
       </div>
       <.live_component
-        :if={@file}
+        :if={@review.file}
         module={FilePane}
         id="review-file-pane"
         session_id={@session_id}
-        path={@file.path}
-        source={if @commit, do: @commit.id, else: "working"}
-        source_label={if @commit, do: "Commit file", else: "Working file"}
-        alternate_source={if @commit, do: @commit.base, else: if(@git_available?, do: "head")}
-        alternate_label={if @commit, do: "Parent file", else: "HEAD"}
+        path={@review.file.path}
+        source={if @review.commit, do: @review.commit.id, else: "working"}
+        source_label={if @review.commit, do: "Commit file", else: "Working file"}
+        alternate_source={
+          if @review.commit,
+            do: @review.commit.base,
+            else: if(@review.git_available?, do: "head")
+        }
+        alternate_label={if @review.commit, do: "Parent file", else: "HEAD"}
         conversation_id={@conversation_id}
-        commit={@commit}
-        deleted?={@file.deleted?}
-        changed?={@file.changed?}
-        git_available?={@git_available?}
+        commit={@review.commit}
+        deleted?={@review.file.deleted?}
+        changed?={@review.file.changed?}
+        git_available?={@review.git_available?}
         archived?={@session.archived}
-        poll?={is_nil(@commit)}
+        poll?={is_nil(@review.commit)}
       />
     </:main>
   </Workbench.split>

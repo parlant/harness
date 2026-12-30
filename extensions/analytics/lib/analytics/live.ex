@@ -11,18 +11,31 @@ defmodule Extensions.Analytics.Live do
   import Phoenix.LiveView, only: [push_patch: 2]
 
   alias Extensions.Analytics.{Charts, Query, Store}
-  alias Extensions.Analytics.Live.{Components, Format}
+
+  alias Extensions.Analytics.Live.{
+    Components,
+    Format,
+    ModelsTab,
+    OverviewTab,
+    SessionDetailTab,
+    ToolsTab,
+    WorkspacesTab
+  }
 
   @impl HWeb.Extension.Page
   def mount(_params, _session, socket) do
+    filters = Query.default_filters()
+
     {:ok,
      assign(socket,
        daemon_opts: HWeb.Backend.InVM.daemon_opts(),
        tab: :overview,
        session_id: nil,
-       filters: Query.default_filters(),
-       query_result: nil,
-       index_stats: %{status: :offline, total: 0, cached: 0, dirty: 0, errors: 0},
+       filters: filters,
+       filter_form: to_form(stringify_filters(filters)),
+       filters_active?: false,
+       tab_paths: build_tab_paths(filters, nil),
+       query_result: Query.run([], filters),
        indexed_count: 0,
        focus_model: nil,
        focus_tool: nil,
@@ -58,69 +71,44 @@ defmodule Extensions.Analytics.Live do
     {:noreply, reload_analytics(socket)}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("filter_change", params, socket) do
     next_filters =
       socket.assigns.filters
       |> Format.merge_filter_params(params)
       |> Query.normalize_filters()
 
-    {:noreply,
-     push_patch(socket,
-       to:
-         Format.path_with_filters(
-           Format.current_base_path(socket.assigns),
-           next_filters,
-           Format.extra_params(socket.assigns)
-         )
-     )}
+    {:noreply, patch_current_tab(socket, next_filters)}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("set_window", %{"window" => window}, socket) do
     next_filters = Query.normalize_filters(Map.put(socket.assigns.filters, :window, window))
-
-    {:noreply,
-     push_patch(socket,
-       to:
-         Format.path_with_filters(
-           Format.current_base_path(socket.assigns),
-           next_filters,
-           Format.extra_params(socket.assigns)
-         )
-     )}
+    {:noreply, patch_current_tab(socket, next_filters)}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("reset_filters", _params, socket) do
-    {:noreply, push_patch(socket, to: Format.current_base_path(socket.assigns))}
+    %{tab: tab, session_id: session_id, session_detail: session_detail} = socket.assigns
+    sid = resolved_session_id(session_id, session_detail)
+    {:noreply, push_patch(socket, to: Format.current_base_path(tab, sid))}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("sort_sessions", %{"col" => col}, socket) do
     cur = socket.assigns.filters
-
-    next_dir =
-      if cur.sort_by == col do
-        if cur.sort_dir == "desc", do: "asc", else: "desc"
-      else
-        "desc"
-      end
-
+    next_dir = next_sort_dir(cur.sort_by, col, cur.sort_dir)
     next_filters = Query.normalize_filters(%{cur | sort_by: col, sort_dir: next_dir})
-
-    {:noreply,
-     push_patch(socket,
-       to:
-         Format.path_with_filters(
-           Format.current_base_path(socket.assigns),
-           next_filters,
-           Format.extra_params(socket.assigns)
-         )
-     )}
+    {:noreply, patch_current_tab(socket, next_filters)}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("filter_cwd", %{"cwd" => cwd}, socket) do
     next_filters = Query.normalize_filters(Map.put(socket.assigns.filters, :cwd, cwd))
     {:noreply, push_patch(socket, to: Format.path_with_filters("/ext/analytics", next_filters))}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("drill_workspace", %{"cwd" => cwd}, socket) do
     next_filters = Query.normalize_filters(Map.put(socket.assigns.filters, :cwd, cwd))
 
@@ -128,9 +116,10 @@ defmodule Extensions.Analytics.Live do
      push_patch(socket, to: Format.path_with_filters("/ext/analytics/workspaces", next_filters))}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("focus_model", %{"model" => model}, socket) do
-    next = if socket.assigns.focus_model == model, do: nil, else: model
-    extra = if next, do: %{"focus_model" => next}, else: %{}
+    next = if(socket.assigns.focus_model == model, do: nil, else: model)
+    extra = Format.extra_params(:models, next, nil)
 
     {:noreply,
      push_patch(socket,
@@ -138,22 +127,24 @@ defmodule Extensions.Analytics.Live do
      )}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("chart_select_model", %{"datum" => %{"model" => model}}, socket)
       when is_binary(model) do
+    extra = Format.extra_params(:models, model, nil)
+
     {:noreply,
      push_patch(socket,
-       to:
-         Format.path_with_filters("/ext/analytics/models", socket.assigns.filters, %{
-           "focus_model" => model
-         })
+       to: Format.path_with_filters("/ext/analytics/models", socket.assigns.filters, extra)
      )}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("chart_select_model", _params, socket), do: {:noreply, socket}
 
+  @impl HWeb.Extension.Page
   def handle_event("focus_tool", %{"tool" => tool}, socket) do
-    next = if socket.assigns.focus_tool == tool, do: nil, else: tool
-    extra = if next, do: %{"focus_tool" => next}, else: %{}
+    next = if(socket.assigns.focus_tool == tool, do: nil, else: tool)
+    extra = Format.extra_params(:tools, nil, next)
 
     {:noreply,
      push_patch(socket,
@@ -161,17 +152,18 @@ defmodule Extensions.Analytics.Live do
      )}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("chart_select_tool", %{"datum" => %{"name" => tool}}, socket)
       when is_binary(tool) do
+    extra = Format.extra_params(:tools, nil, tool)
+
     {:noreply,
      push_patch(socket,
-       to:
-         Format.path_with_filters("/ext/analytics/tools", socket.assigns.filters, %{
-           "focus_tool" => tool
-         })
+       to: Format.path_with_filters("/ext/analytics/tools", socket.assigns.filters, extra)
      )}
   end
 
+  @impl HWeb.Extension.Page
   def handle_event("chart_select_tool", _params, socket), do: {:noreply, socket}
 
   @impl HWeb.Extension.Page
@@ -196,41 +188,36 @@ defmodule Extensions.Analytics.Live do
         <nav class="analytics-tabs tabs tabs-border" aria-label="Analytics sections">
           <.link
             id="analytics-tab-overview"
-            patch={Format.path_with_filters("/ext/analytics", @filters)}
-            class={["analytics-tab tab", @tab == :overview && "is-active tab-active"]}
+            patch={@tab_paths.overview}
+            class={["analytics-tab tab", if(@tab == :overview, do: "is-active tab-active")]}
           >
             Overview
           </.link>
           <.link
             id="analytics-tab-models"
-            patch={Format.path_with_filters("/ext/analytics/models", @filters)}
-            class={["analytics-tab tab", @tab == :models && "is-active tab-active"]}
+            patch={@tab_paths.models}
+            class={["analytics-tab tab", if(@tab == :models, do: "is-active tab-active")]}
           >
             Models
           </.link>
           <.link
             id="analytics-tab-tools"
-            patch={Format.path_with_filters("/ext/analytics/tools", @filters)}
-            class={["analytics-tab tab", @tab == :tools && "is-active tab-active"]}
+            patch={@tab_paths.tools}
+            class={["analytics-tab tab", if(@tab == :tools, do: "is-active tab-active")]}
           >
             Tools
           </.link>
           <.link
             id="analytics-tab-workspaces"
-            patch={Format.path_with_filters("/ext/analytics/workspaces", @filters)}
-            class={["analytics-tab tab", @tab == :workspaces && "is-active tab-active"]}
+            patch={@tab_paths.workspaces}
+            class={["analytics-tab tab", if(@tab == :workspaces, do: "is-active tab-active")]}
           >
             Workspaces
           </.link>
           <.link
             :if={@tab == :session_detail and not is_nil(@session_detail)}
             id="analytics-tab-session"
-            patch={
-              Format.path_with_filters(
-                "/ext/analytics/sessions/#{@session_detail.session.session_id}",
-                @filters
-              )
-            }
+            patch={@tab_paths.session_detail}
             class="analytics-tab tab is-active tab-active"
           >
             Session #{Format.short_id(@session_detail.session.session_id)}
@@ -240,26 +227,28 @@ defmodule Extensions.Analytics.Live do
         <Components.filter_bar
           :if={@tab != :session_detail}
           filters={@filters}
+          filter_form={@filter_form}
           filter_options={@query_result.filter_options}
+          filters_active?={@filters_active?}
         />
 
         <%= case @tab do %>
           <% :overview -> %>
-            <Components.overview_tab
+            <OverviewTab.render
               kpis={@query_result.kpis}
               sessions={@query_result.sessions}
               filters={@filters}
               charts={@charts}
             />
           <% :models -> %>
-            <Components.models_tab
+            <ModelsTab.render
               model_breakdown={@query_result.model_breakdown}
               focused_model_breakdown={@query_result.focused_model_breakdown}
               focus_model={@focus_model}
               charts={@charts}
             />
           <% :tools -> %>
-            <Components.tools_tab
+            <ToolsTab.render
               tool_breakdown={@query_result.tool_breakdown}
               focused_tool_row={@focused_tool_row}
               focus_tool={@focus_tool}
@@ -267,13 +256,13 @@ defmodule Extensions.Analytics.Live do
               charts={@charts}
             />
           <% :workspaces -> %>
-            <Components.workspaces_tab
+            <WorkspacesTab.render
               workspace_breakdown={@query_result.workspace_breakdown}
               sessions={@query_result.sessions}
               filters={@filters}
             />
           <% :session_detail -> %>
-            <Components.session_detail_tab
+            <SessionDetailTab.render
               session_detail={@session_detail}
               session_error={@session_error}
               filters={@filters}
@@ -294,6 +283,33 @@ defmodule Extensions.Analytics.Live do
     do: {:session_detail, session_id}
 
   defp resolve_route(_), do: {:overview, nil}
+
+  defp next_sort_dir(col, col, "desc"), do: "asc"
+  defp next_sort_dir(_current_col, _next_col, _current_dir), do: "desc"
+
+  defp patch_current_tab(socket, next_filters) do
+    %{
+      tab: tab,
+      session_id: session_id,
+      session_detail: session_detail,
+      focus_model: focus_model,
+      focus_tool: focus_tool
+    } = socket.assigns
+
+    base_path = Format.current_base_path(tab, resolved_session_id(session_id, session_detail))
+    extra = Format.extra_params(tab, focus_model, focus_tool)
+    push_patch(socket, to: Format.path_with_filters(base_path, next_filters, extra))
+  end
+
+  defp resolved_session_id(_session_id, %{session: %{session_id: sid}})
+       when is_binary(sid) and sid != "",
+       do: sid
+
+  defp resolved_session_id(session_id, _session_detail)
+       when is_binary(session_id) and session_id != "",
+       do: session_id
+
+  defp resolved_session_id(_session_id, _session_detail), do: nil
 
   defp reload_analytics(socket) do
     %{
@@ -332,14 +348,41 @@ defmodule Extensions.Analytics.Live do
       end
 
     assign(socket,
+      filter_form: to_form(stringify_filters(filters)),
+      filters_active?: filters != Query.default_filters(),
+      tab_paths: build_tab_paths(filters, resolved_session_id(session_id, session_detail)),
       query_result: query_result,
-      index_stats: index_stats,
       indexed_count: Format.indexed_session_count(index_stats, query_result),
       focused_tool_row: focused_tool_row,
       session_detail: session_detail,
       session_error: session_error,
       charts: build_charts(tab, query_result, session_detail)
     )
+  end
+
+  defp stringify_filters(filters) do
+    %{
+      "window" => filters.window,
+      "source" => filters.source,
+      "subsessions" => filters.subsessions,
+      "provider" => filters.provider || "all",
+      "model" => filters.model || "all",
+      "cwd" => filters.cwd || "all",
+      "cache" => filters.cache
+    }
+  end
+
+  defp build_tab_paths(filters, session_id) do
+    %{
+      overview: Format.path_with_filters("/ext/analytics", filters),
+      models: Format.path_with_filters("/ext/analytics/models", filters),
+      tools: Format.path_with_filters("/ext/analytics/tools", filters),
+      workspaces: Format.path_with_filters("/ext/analytics/workspaces", filters),
+      session_detail:
+        if(is_binary(session_id),
+          do: Format.path_with_filters("/ext/analytics/sessions/#{session_id}", filters)
+        )
+    }
   end
 
   defp query_opts_for(daemon_opts) do
@@ -376,7 +419,7 @@ defmodule Extensions.Analytics.Live do
     %{session_waterfall: events |> Charts.session_turn_waterfall() |> Jason.encode!()}
   end
 
-  defp build_charts(_, _res, _detail), do: %{}
+  defp build_charts(_tab, _res, _detail), do: %{}
 
   defp non_empty(val) when is_binary(val) do
     trimmed = String.trim(val)

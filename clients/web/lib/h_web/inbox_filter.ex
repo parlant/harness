@@ -55,16 +55,23 @@ defmodule HWeb.InboxFilter do
     |> maybe_put_workspace_params(filter.workspace)
   end
 
+  @doc "Returns `true` when `filter` restricts query, workspace, or tag scope."
+  @spec scoped?(t()) :: boolean()
+  def scoped?(%__MODULE__{query: query, workspace: workspace, tag: tag}) do
+    query != "" or not is_nil(workspace) or not is_nil(tag)
+  end
+
   @doc "Builds the `/inbox` path preserving `filter` query parameters."
   @spec inbox_path(t()) :: String.t()
   def inbox_path(filter), do: ~p"/inbox?#{params(filter)}"
 
   @doc "Builds a `/sessions/:sid` or `/sessions/:sid/conversations/:cid` path preserving `filter`."
   @spec session_path(String.t(), t(), boolean(), String.t() | nil, String.t() | nil) :: String.t()
-  def session_path(sid, filter, from_inbox? \\ true, cid \\ nil, file \\ nil) do
-    params =
-      filter |> params() |> then(&if(from_inbox?, do: Map.put(&1, :from, "inbox"), else: &1))
+  def session_path(sid, filter, from_inbox? \\ true, cid \\ nil, file \\ nil)
 
+  def session_path(sid, filter, from_inbox?, cid, file) do
+    params = params(filter)
+    params = if from_inbox?, do: Map.put(params, :from, "inbox"), else: params
     params = if file, do: Map.put(params, :file, file), else: params
 
     if cid do

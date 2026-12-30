@@ -119,6 +119,14 @@ defmodule HWeb.CatalogState do
     end
   end
 
+  @doc "Normalizes `raw_session` and upserts it into `state` while keeping `sessions` sorted."
+  @spec upsert_session(t(), map()) :: t()
+  def upsert_session(state, raw_session) when is_map(state) and is_map(raw_session) do
+    session = normalize_session(raw_session)
+    by_id = Map.put(state.by_id, session.session_id, session)
+    %{state | by_id: by_id, sessions: sort_sessions(Map.values(by_id))}
+  end
+
   @doc "Normalizes an atom-keyed or string-keyed `SessionSummary` map."
   @spec normalize_session(map()) :: session()
   def normalize_session(raw) when is_map(raw) do

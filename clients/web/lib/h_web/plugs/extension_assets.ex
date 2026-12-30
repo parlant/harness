@@ -41,7 +41,10 @@ defmodule HWeb.Plugs.ExtensionAssets do
     end
   end
 
+  @impl Plug
   def call(%{path_info: ["ext-assets" | _]} = conn, _opts), do: not_found(conn)
+
+  @impl Plug
   def call(conn, _opts), do: conn
 
   defp not_found(conn) do

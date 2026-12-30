@@ -147,6 +147,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     {:reply, {:error, reason}, state}
   end
 
+  @impl true
   def handle_call({:subscribe, subscriber_pid, last_event_id}, from, state) do
     state = add_subscriber(state, subscriber_pid)
 
@@ -190,16 +191,19 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     {:stop, :normal, state}
   end
 
+  @impl true
   def handle_info(:initial_snapshot_timeout, %{snapshot: nil} = state) do
     Registry.unregister(state.cfg.sse_registry, state.reg_key)
     state = fail_waiting_initials(%{state | initial_timer: nil}, :daemon_unavailable)
     {:stop, :normal, state}
   end
 
+  @impl true
   def handle_info(:initial_snapshot_timeout, state) do
     {:noreply, %{state | initial_timer: nil}}
   end
 
+  @impl true
   def handle_info({:DOWN, mon_ref, :process, pid, _reason}, state) do
     cond do
       Map.get(state.subscribers, pid) == mon_ref ->
@@ -234,6 +238,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
+  @impl true
   def handle_info({:fresh_initial_done, op_ref, payload}, state) do
     case Enum.find(state.pending_fresh_initials, fn {_mon, entry} -> entry.op_ref == op_ref end) do
       {mon_ref, entry} ->
@@ -253,6 +258,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
+  @impl true
   def handle_info({ref, _} = msg, %{ref: ref, resp: resp} = state) when not is_nil(resp) do
     case Req.parse_message(resp, msg) do
       {:ok, parts} ->
@@ -264,6 +270,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     end
   end
 
+  @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
   # --- Private helpers ---

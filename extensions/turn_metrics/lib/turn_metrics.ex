@@ -6,13 +6,15 @@ defmodule Extensions.TurnMetrics do
 
   @behaviour H.Extension
 
+  alias Extensions.TurnMetrics.Sidebar
+
   @default_max_turns 24
   @default_position {:after, "session-agent"}
   @allowed_setting_keys ["max_turns", "position"]
 
   @impl H.Extension
   def configure(settings, context) when is_map(settings) and is_map(context) do
-    with [] <- Map.keys(settings) -- @allowed_setting_keys,
+    with :ok <- ensure_allowed_keys(settings, @allowed_setting_keys),
          {:ok, max_turns} <- validate_max_turns(settings),
          {:ok, position} <- validate_position(settings) do
       {:ok,
@@ -23,18 +25,17 @@ defmodule Extensions.TurnMetrics do
                id: "turn-metrics",
                position: position,
                order: 10,
-               module: Extensions.TurnMetrics.Sidebar,
+               module: Sidebar,
                function: render_function(max_turns)
              }
            ],
            stylesheets: ["turn_metrics.css"]
          }
        }}
-    else
-      _ -> {:error, :invalid_turn_metrics_settings}
     end
   end
 
+  @impl H.Extension
   def configure(_settings, _context), do: {:error, :invalid_turn_metrics_settings}
 
   defp render_function(@default_max_turns), do: :render
@@ -43,11 +44,18 @@ defmodule Extensions.TurnMetrics do
     defp render_function(unquote(n)), do: unquote(:"render_#{n}")
   end
 
+  defp ensure_allowed_keys(settings, allowed_keys) do
+    case Map.keys(settings) -- allowed_keys do
+      [] -> :ok
+      _unknown -> {:error, :invalid_turn_metrics_settings}
+    end
+  end
+
   defp validate_max_turns(settings) do
     case Map.fetch(settings, "max_turns") do
       :error -> {:ok, @default_max_turns}
       {:ok, n} when is_integer(n) and n in 4..40 -> {:ok, n}
-      _ -> :error
+      {:ok, _invalid} -> {:error, :invalid_turn_metrics_settings}
     end
   end
 
@@ -62,33 +70,27 @@ defmodule Extensions.TurnMetrics do
   defp parse_position("bottom"), do: {:ok, :bottom}
   defp parse_position(pos) when pos in [:top, :bottom], do: {:ok, pos}
 
-  defp parse_position(%{"before" => id} = map) when map_size(map) == 1 do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:before, id}}, else: :error
-  end
+  defp parse_position(%{"before" => id} = map) when map_size(map) == 1,
+    do: relative_position(:before, id)
 
-  defp parse_position(%{"after" => id} = map) when map_size(map) == 1 do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:after, id}}, else: :error
-  end
+  defp parse_position(%{"after" => id} = map) when map_size(map) == 1,
+    do: relative_position(:after, id)
 
-  defp parse_position(["before", id]) do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:before, id}}, else: :error
-  end
+  defp parse_position(["before", id]), do: relative_position(:before, id)
+  defp parse_position(["after", id]), do: relative_position(:after, id)
+  defp parse_position("before:" <> id), do: relative_position(:before, id)
+  defp parse_position("after:" <> id), do: relative_position(:after, id)
 
-  defp parse_position(["after", id]) do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:after, id}}, else: :error
-  end
+  defp parse_position({dir, id}) when dir in [:before, :after],
+    do: relative_position(dir, id)
 
-  defp parse_position("before:" <> id) do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:before, id}}, else: :error
-  end
+  defp parse_position(_), do: {:error, :invalid_turn_metrics_settings}
 
-  defp parse_position("after:" <> id) do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {:after, id}}, else: :error
+  defp relative_position(dir, id) do
+    if H.Extensions.Web.valid_slug?(id) do
+      {:ok, {dir, id}}
+    else
+      {:error, :invalid_turn_metrics_settings}
+    end
   end
-
-  defp parse_position({dir, id}) when dir in [:before, :after] do
-    if H.Extensions.Web.valid_slug?(id), do: {:ok, {dir, id}}, else: :error
-  end
-
-  defp parse_position(_), do: :error
 end

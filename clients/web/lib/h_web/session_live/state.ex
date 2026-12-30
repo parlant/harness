@@ -1,7 +1,8 @@
 defmodule HWeb.SessionLive.State do
   @moduledoc """
   Session detail, catalog subscription, conversation transcript stream reduction,
-  turn-step tree projection, and derived assign synchronization for `HWeb.SessionLive`.
+  turn-step tree projection, scoped lifecycle resets, and derived assign
+  synchronization for `HWeb.SessionLive`.
   """
 
   use HWeb, :verified_routes
@@ -30,7 +31,21 @@ defmodule HWeb.SessionLive.State do
     Transcript
   }
 
-  alias HWeb.SessionLive.DirectoryPicker
+  alias HWeb.SessionLive.{AgentModal, Composer, DirectoryPicker, FolderNav, TreeState}
+
+  @doc "Trims a binary string, returning `nil` when blank or non-binary."
+  @spec non_empty(term()) :: String.t() | nil
+  def non_empty(val) when is_binary(val) do
+    trimmed = String.trim(val)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  def non_empty(_), do: nil
+
+  @doc "Puts `{key, val}` into `map` unless `val` is `nil`."
+  @spec maybe_put(map(), term(), term()) :: map()
+  def maybe_put(map, _key, nil) when is_map(map), do: map
+  def maybe_put(map, key, val) when is_map(map), do: Map.put(map, key, val)
 
   @doc "Formats backend error tuples and atoms into user-facing banner messages."
   @spec format_error(term()) :: String.t()
@@ -103,23 +118,122 @@ defmodule HWeb.SessionLive.State do
   def tree_kind_label("compaction"), do: "compact"
   def tree_kind_label(other), do: other
 
-  @doc "Projects extension sidebar item context from session assigns."
-  @spec sidebar_context(map()) :: map()
-  def sidebar_context(assigns) when is_map(assigns) do
-    %{
-      session_id: assigns.session_id,
-      conversation_id: assigns.conversation_id,
-      session: assigns.session,
-      session_parent: assigns.session_parent,
-      cursor_seq: assigns.cursor_seq,
-      agent: assigns.agent,
-      usage: assigns.usage,
-      turn_metrics: assigns.turn_metrics,
-      extension_status: assigns.extension_status,
-      run_active?: assigns.run_active?,
-      conversations: assigns.conversations,
-      tasks: assigns.tasks
-    }
+  @doc """
+  Assigns `models`, `model_groups`, and `completion_metadata_json`, re-streaming
+  existing subagent cards when `model_groups` changes.
+  """
+  @spec assign_model_groups(Phoenix.LiveView.Socket.t(), [map()]) ::
+          Phoenix.LiveView.Socket.t()
+  def assign_model_groups(socket, models) when is_list(models) do
+    previous_groups = Map.get(socket.assigns, :model_groups)
+    groups = Enum.group_by(models, & &1.provider)
+
+    socket =
+      assign(socket,
+        models: models,
+        model_groups: groups,
+        completion_metadata_json: Composer.completion_metadata_json(groups)
+      )
+
+    if not is_nil(previous_groups) and previous_groups != groups do
+      restream_subagent_rows(socket)
+    else
+      socket
+    end
+  end
+
+  @doc """
+  Atomically resets all session-scoped and conversation-scoped ephemeral UI state
+  when navigating to a different `session_id`, then loads `session_id` (`url_cid`).
+  """
+  @spec reset_for_session_switch(Phoenix.LiveView.Socket.t(), String.t(), String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def reset_for_session_switch(socket, session_id, url_cid) when is_binary(session_id) do
+    cid = url_cid || "1"
+
+    socket
+    |> unsubscribe_current()
+    |> Composer.reset_composer()
+    |> assign(
+      session_id: session_id,
+      conversation_id: cid,
+      session: nil,
+      session_parent: nil,
+      conversations: [],
+      tasks: [],
+      folder_nav: %FolderNav{},
+      agent_modal: %AgentModal{},
+      picker: %DirectoryPicker{},
+      tree: TreeState.new(cid),
+      fork_edit: nil,
+      error_banner: nil,
+      info_banner: nil,
+      tag_error: nil,
+      cwd_missing?: false,
+      running_context: %{},
+      has_visible_message?: false,
+      show_running_context_override: nil,
+      extension_status: nil,
+      transcript: Transcript.new(session_id: session_id, conversation_id: cid),
+      cursor_seq: nil,
+      ephemeral_live: %{},
+      tail_activity: nil,
+      inbox: [],
+      agent: %{},
+      usage: %{},
+      turn_metrics: [],
+      before_entry_id: nil,
+      has_more: false,
+      run_active?: false
+    )
+    |> load_initial(session_id, url_cid)
+  end
+
+  @doc """
+  Atomically resets conversation-scoped ephemeral UI state when switching to a
+  different conversation branch `cid` within the same session, loads `cid`, and
+  recomputes `open_reply_by_default?`.
+  """
+  @spec reset_for_conversation_switch(Phoenix.LiveView.Socket.t(), String.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def reset_for_conversation_switch(%{assigns: %{conversation_id: cid}} = socket, cid) do
+    recompute_catalog_assigns(socket)
+  end
+
+  def reset_for_conversation_switch(socket, cid) when is_binary(cid) do
+    sid = socket.assigns.session_id
+    %AgentModal{} = agent_modal = socket.assigns.agent_modal
+    %TreeState{} = tree = socket.assigns.tree
+
+    socket
+    |> unsubscribe_current()
+    |> Composer.reset_composer()
+    |> assign(
+      conversation_id: cid,
+      agent_modal: %AgentModal{agent_modal | provider_filter: nil},
+      tree: %TreeState{tree | error: nil},
+      fork_edit: nil,
+      error_banner: nil,
+      info_banner: nil,
+      extension_status: nil,
+      running_context: %{},
+      has_visible_message?: false,
+      show_running_context_override: nil
+    )
+    |> recompute_tree_view()
+    |> recompute_catalog_assigns()
+    |> load_conversation(sid, cid)
+    |> sync_open_reply_default()
+  end
+
+  @doc "Re-streams the active transcript entries (for example when Inbox query params change)."
+  @spec restream_entries(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def restream_entries(socket) do
+    if connected?(socket) do
+      resnapshot(socket)
+    else
+      load_disconnected_entries(socket, socket.assigns.session_id, socket.assigns.conversation_id)
+    end
   end
 
   @doc "Subscribes to (or snapshots) the session catalog and computes folder/inbox assigns."
@@ -166,19 +280,11 @@ defmodule HWeb.SessionLive.State do
     end
   end
 
-  @doc "Normalizes `raw_session`, upserts it into the local catalog state, and recomputes derived assigns."
+  @doc "Upserts `raw_session` into the local catalog state via `CatalogState.upsert_session/2` and recomputes derived assigns."
   @spec apply_session_to_catalog(Phoenix.LiveView.Socket.t(), map()) ::
           Phoenix.LiveView.Socket.t()
-  def apply_session_to_catalog(socket, raw_session) do
-    normalized = CatalogState.normalize_session(raw_session)
-    catalog = socket.assigns.catalog
-    by_id = Map.put(catalog.by_id, normalized.session_id, normalized)
-
-    next_catalog = %{
-      catalog
-      | by_id: by_id,
-        sessions: Enum.sort_by(Map.values(by_id), &{&1.updated_at || 0, &1.session_id}, :desc)
-    }
+  def apply_session_to_catalog(socket, raw_session) when is_map(raw_session) do
+    next_catalog = CatalogState.upsert_session(socket.assigns.catalog, raw_session)
 
     socket
     |> assign_catalog(next_catalog)
@@ -208,26 +314,22 @@ defmodule HWeb.SessionLive.State do
   def load_initial(socket, session_id, cid) do
     case Backend.get_session_detail(session_id) do
       {:ok, detail} ->
-        session = detail.session
+        session = CatalogState.normalize_session(detail.session)
         cid = cid || CatalogState.resume_conversation_id(session)
-
-        cwd_missing? =
-          session.status != "archived" and Map.get(session, :cwd_exists, true) == false
+        cwd_missing? = session.status != "archived" and not session.cwd_exists
 
         socket =
           socket
-          |> assign_session_detail(detail)
-          |> assign(conversation_id: cid, cwd_missing?: cwd_missing?, show_fork_picker?: false)
+          |> assign_session_detail(%{detail | session: session})
+          |> assign(
+            conversation_id: cid,
+            cwd_missing?: cwd_missing?,
+            picker: %DirectoryPicker{}
+          )
           |> recompute_tree_view()
           |> load_conversation(session_id, cid)
           |> recompute_catalog_assigns()
-          |> then(fn s ->
-            assign(
-              s,
-              :open_reply_by_default?,
-              MapSet.size(s.assigns.transcript.reducer.entry_ids) == 0
-            )
-          end)
+          |> sync_open_reply_default()
 
         if cwd_missing? do
           DirectoryPicker.init_directory_picker(socket, session)
@@ -265,12 +367,13 @@ defmodule HWeb.SessionLive.State do
   @spec assign_session_detail(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def assign_session_detail(socket, detail) do
     %{catalog: catalog, session_id: sid} = socket.assigns
+    session = CatalogState.normalize_session(detail.session)
 
     socket
     |> assign(
-      page_title: PageTitle.session(detail.session, sid),
-      session: detail.session,
-      session_parent: resolve_session_parent(detail.session, catalog, sid),
+      page_title: PageTitle.session(session, sid),
+      session: session,
+      session_parent: resolve_session_parent(session, catalog, sid),
       conversations: detail.conversations,
       tasks: detail.tasks
     )
@@ -280,10 +383,15 @@ defmodule HWeb.SessionLive.State do
   @doc "Fetches the current conversation's extension status map from the backend."
   @spec refresh_extension_status(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def refresh_extension_status(socket) do
-    case Backend.get_extension_status(socket.assigns.session_id, socket.assigns.conversation_id) do
-      {:ok, status} when is_map(status) -> assign(socket, :extension_status, status)
-      _ -> assign(socket, :extension_status, nil)
-    end
+    status =
+      case Backend.get_extension_status(socket.assigns.session_id, socket.assigns.conversation_id) do
+        {:ok, map} when is_map(map) -> map
+        _ -> nil
+      end
+
+    socket
+    |> assign(:extension_status, status)
+    |> sync_derived_assigns()
   end
 
   @doc "Loads and subscribes to conversation `cid` of `session_id`."
@@ -314,7 +422,7 @@ defmodule HWeb.SessionLive.State do
     sid = socket.assigns[:session_id]
     cid = socket.assigns[:subscribed_cid]
 
-    if sid && cid do
+    if not is_nil(sid) and not is_nil(cid) do
       Backend.unsubscribe_conversation(sid, cid)
       assign(socket, :subscribed_cid, nil)
     else
@@ -357,6 +465,7 @@ defmodule HWeb.SessionLive.State do
           ephemeral_live: live,
           run_active?: Transcript.run_active?(live)
         )
+        |> sync_derived_assigns()
 
       :ignored ->
         socket
@@ -411,42 +520,52 @@ defmodule HWeb.SessionLive.State do
 
   def fetch_transcript_entry(_session_id, _cid, _entry_id), do: nil
 
-  @doc "Fetches the turn-step session tree from the backend and updates `tree_view`."
+  @doc "Fetches the turn-step session tree from the backend and updates `tree`."
   @spec load_session_tree(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def load_session_tree(socket) do
+    %TreeState{} = tree = socket.assigns.tree
+
     case Backend.get_session_tree(socket.assigns.session_id) do
-      {:ok, tree} ->
+      {:ok, raw_tree} ->
         socket
-        |> assign(tree_raw: tree, tree_error: nil)
+        |> assign(:tree, %TreeState{tree | raw: raw_tree, error: nil})
         |> recompute_tree_view()
 
       {:error, reason} ->
-        assign(socket, :tree_error, format_error(reason))
+        assign(socket, :tree, %TreeState{tree | error: format_error(reason)})
     end
   end
 
-  @doc "Recomputes `tree_view` from `tree_raw`, `tree_filter`, `tree_query`, and `tree_folded_ids`."
+  @doc "Recomputes `tree.view` from `tree.raw`, `tree.filter`, `tree.query`, and `tree.folded_ids`."
   @spec recompute_tree_view(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def recompute_tree_view(socket) do
+    %TreeState{} = tree = socket.assigns.tree
+
     view =
-      SessionTree.project(socket.assigns.tree_raw,
+      SessionTree.project(tree.raw,
         current_conversation_id: socket.assigns.conversation_id,
-        filter: socket.assigns.tree_filter,
-        query: socket.assigns.tree_query,
-        folded_ids: socket.assigns.tree_folded_ids
+        filter: tree.filter,
+        query: tree.query,
+        folded_ids: tree.folded_ids
       )
 
-    assign(socket, :tree_view, view)
+    assign(socket, :tree, %TreeState{tree | view: view})
   end
 
   @doc "Recomputes folder peer sessions, inbox prev/next carets, parent lineage, and derived view assigns."
   @spec recompute_catalog_assigns(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def recompute_catalog_assigns(socket) do
-    %{catalog: catalog, inbox_filter: filter, session_id: sid} = socket.assigns
+    %{
+      catalog: catalog,
+      inbox_filter: filter,
+      session_id: sid,
+      folder_nav: %FolderNav{} = folder_nav
+    } = socket.assigns
+
     current = catalog.by_id[sid] || socket.assigns.session
 
     current_root =
-      if current && CatalogState.subsession?(current) do
+      if not is_nil(current) and CatalogState.subsession?(current) do
         case CatalogState.ancestor_root_id(current, catalog.by_id) do
           nil -> current
           root_id -> catalog.by_id[root_id] || current
@@ -456,12 +575,13 @@ defmodule HWeb.SessionLive.State do
       end
 
     workspace = if current_root, do: {current_root.env_id, current_root.cwd}
-    include_subsessions? = socket.assigns.show_folder_subsessions?
+    include_subsessions? = folder_nav.show_subsessions?
 
     visible_roots =
       Enum.filter(catalog.sessions, fn s ->
         CatalogState.root_session?(s) and workspace == {s.env_id, s.cwd} and
-          (s.session_id == sid or (current_root && s.session_id == current_root.session_id) or
+          (s.session_id == sid or
+             (not is_nil(current_root) and s.session_id == current_root.session_id) or
              not s.archived)
       end)
 
@@ -493,19 +613,24 @@ defmodule HWeb.SessionLive.State do
         |> inbox_neighbors(sid)
       end
 
+    next_folder_nav = %FolderNav{
+      folder_nav
+      | groups: folder_groups,
+        filter: %InboxFilter{workspace: workspace, subsessions: include_subsessions?},
+        subsessions_count: CatalogState.subsession_count(folder_sessions),
+        inbox_neighbors: neighbors
+    }
+
     socket
     |> assign(
       page_title: PageTitle.session(socket.assigns.session, sid),
-      folder_groups: folder_groups,
-      folder_filter: %InboxFilter{workspace: workspace, subsessions: include_subsessions?},
-      folder_subsessions_count: CatalogState.subsession_count(folder_sessions),
-      inbox_neighbors: neighbors,
+      folder_nav: next_folder_nav,
       session_parent: resolve_session_parent(socket.assigns.session, catalog, sid)
     )
     |> sync_derived_assigns()
   end
 
-  @doc "Recomputes derived template assigns (`profile`, `running_context_md`, `show_running_context_pane?`, `session_tags`)."
+  @doc "Recomputes all derived view assigns so HEEx templates track explicit `@assign` keys."
   @spec sync_derived_assigns(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def sync_derived_assigns(socket) do
     a = socket.assigns
@@ -515,7 +640,7 @@ defmodule HWeb.SessionLive.State do
         a.session,
         AgentSettings.cwd_status(a.cwd_missing?),
         a.model_groups,
-        a.provider_filter,
+        a.agent_modal.provider_filter,
         a.agent
       )
 
@@ -538,8 +663,64 @@ defmodule HWeb.SessionLive.State do
       profile: profile,
       running_context_md: context_md,
       show_running_context_pane?: show_context_pane?,
-      session_tags: tags
+      session_tags: tags,
+      sidebar_context: build_sidebar_context(a),
+      usage_summary: usage_summary(a.usage),
+      extension_status_summary: format_extension_status_summary(a.extension_status),
+      composer_destination:
+        Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),
+      close_review_path:
+        InboxFilter.session_path(
+          a.session_id,
+          a.inbox_filter,
+          a.from_inbox?,
+          a.conversation_id,
+          nil
+        ),
+      review_link_fn:
+        build_review_link_fn(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id),
+      can_fork_entries?: not is_nil(a.session) and a.session.status != "archived"
     )
+  end
+
+  defp build_sidebar_context(a) do
+    %{
+      session_id: a.session_id,
+      conversation_id: a.conversation_id,
+      session: a.session,
+      session_parent: a.session_parent,
+      cursor_seq: a.cursor_seq,
+      agent: a.agent,
+      usage: a.usage,
+      turn_metrics: a.turn_metrics,
+      extension_status: a.extension_status,
+      run_active?: a.run_active?,
+      conversations: a.conversations,
+      tasks: a.tasks
+    }
+  end
+
+  defp build_review_link_fn(session_id, inbox_filter, from_inbox?, conversation_id) do
+    fn file ->
+      InboxFilter.session_path(session_id, inbox_filter, from_inbox?, conversation_id, file)
+    end
+  end
+
+  defp sync_open_reply_default(socket) do
+    empty_transcript? = MapSet.size(socket.assigns.transcript.reducer.entry_ids) == 0
+    assign(socket, :open_reply_by_default?, empty_transcript?)
+  end
+
+  defp restream_subagent_rows(socket) do
+    case Map.get(socket.assigns, :transcript) do
+      %Transcript{subagent_rows: rows} when map_size(rows) > 0 ->
+        Enum.reduce(rows, socket, fn {_id, row}, acc ->
+          stream_insert(acc, :entries, row, update_only: true)
+        end)
+
+      _ ->
+        socket
+    end
   end
 
   defp load_catalog_disconnected(socket) do
@@ -568,7 +749,9 @@ defmodule HWeb.SessionLive.State do
 
   # Streams don't retain rendered rows. Reinsert only changed cards, and drop
   # a provisional result-only card if its earlier call is loaded later.
-  defp stream_transcript_rows(socket, rows, transcript, opts \\ []) do
+  defp stream_transcript_rows(socket, rows, transcript, opts \\ [])
+
+  defp stream_transcript_rows(socket, rows, transcript, opts) when is_list(opts) do
     before = socket.assigns.transcript.subagent_rows
     current = transcript.subagent_rows
 
@@ -599,7 +782,8 @@ defmodule HWeb.SessionLive.State do
         {%{status: status} = session, %{title: title}} when status != "archived" ->
           # Don't overwrite a fresher detail read on unrelated catalog updates.
           if title != get_in(previous, [sid, :title]),
-            do: assign(socket, :session, %{session | title: title}),
+            do:
+              assign(socket, :session, CatalogState.normalize_session(%{session | title: title})),
             else: socket
 
         _ ->
@@ -631,6 +815,7 @@ defmodule HWeb.SessionLive.State do
           |> Map.put(:attention, from_cat.attention)
           |> Map.put(:cwd_exists, from_cat.cwd_exists)
           |> Map.put(:loaded, from_cat.loaded)
+          |> CatalogState.normalize_session()
 
         assign(socket, :session, updated)
 
@@ -640,13 +825,20 @@ defmodule HWeb.SessionLive.State do
   end
 
   defp apply_transcript(socket, transcript) do
-    assigns = Transcript.compact_assigns(transcript)
+    assigns =
+      transcript
+      |> Transcript.compact_assigns()
+      |> Map.delete(:committed_docs)
+
     model_changed? = socket.assigns.agent["model"] != assigns.agent["model"]
 
     socket =
-      if model_changed?,
-        do: assign(socket, :provider_filter, nil),
-        else: socket
+      if model_changed? do
+        %AgentModal{} = agent_modal = socket.assigns.agent_modal
+        assign(socket, :agent_modal, %AgentModal{agent_modal | provider_filter: nil})
+      else
+        socket
+      end
 
     socket =
       socket

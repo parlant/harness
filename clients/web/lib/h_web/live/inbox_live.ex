@@ -10,14 +10,22 @@ defmodule HWeb.InboxLive do
     AgentSettings,
     AgentSettingsComponents,
     Backend,
+    CatalogActions,
     CatalogState,
     InboxComponents,
     InboxFilter,
     Layouts
   }
 
+  alias HWeb.AgentSettings.SessionDraft
+
+  @empty_catalog_message "No sessions yet. Open Workspaces to start one in any folder."
+  @empty_filter_message "No sessions match the current filter."
+
   @impl true
   def mount(_params, _session, socket) do
+    default_filter = %InboxFilter{}
+
     socket =
       socket
       |> assign(
@@ -26,6 +34,16 @@ defmodule HWeb.InboxLive do
         catalog_subscribed?: false,
         harnesses: Backend.list_harnesses(),
         models: Backend.list_models(),
+        inbox_filter: default_filter,
+        filter_workspace_exists?: false,
+        scope_filtered?: false,
+        show_subsessions?: false,
+        counts: CatalogState.counts([]),
+        groups: [],
+        filter_options: InboxFilter.options(default_filter, []),
+        catalog_empty?: true,
+        empty_message: @empty_catalog_message,
+        next_attention_path: nil,
         new_session: nil,
         error_banner: nil
       )
@@ -36,13 +54,28 @@ defmodule HWeb.InboxLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
+    filter = InboxFilter.from_params(params)
+
+    workspace_exists? =
+      if filter.workspace == socket.assigns.inbox_filter.workspace do
+        socket.assigns.filter_workspace_exists?
+      else
+        resolve_workspace_exists?(filter.workspace, socket.assigns.catalog.sessions)
+      end
+
     {:noreply,
-     socket |> assign(:inbox_filter, InboxFilter.from_params(params)) |> recompute_view()}
+     socket
+     |> assign(
+       inbox_filter: filter,
+       filter_workspace_exists?: workspace_exists?,
+       scope_filtered?: InboxFilter.scoped?(filter)
+     )
+     |> recompute_view()}
   end
 
   @impl true
   def terminate(_reason, socket) do
-    if socket.assigns[:catalog_subscribed?] do
+    if socket.assigns[:catalog_subscribed?] == true do
       Backend.unsubscribe_sessions()
     end
 
@@ -71,127 +104,79 @@ defmodule HWeb.InboxLive do
 
   @impl true
   def handle_event("set_filter", %{"mode" => mode}, socket) do
-    filter = %{socket.assigns.inbox_filter | mode: mode}
+    %InboxFilter{} = current = socket.assigns.inbox_filter
+    filter = %InboxFilter{current | mode: mode}
     {:noreply, push_patch(socket, to: InboxFilter.inbox_path(filter), replace: true)}
   end
 
+  @impl true
   def handle_event("toggle_subsessions", _params, socket) do
-    filter = %{
-      socket.assigns.inbox_filter
-      | subsessions: not socket.assigns.inbox_filter.subsessions
-    }
-
+    %InboxFilter{} = current = socket.assigns.inbox_filter
+    filter = %InboxFilter{current | subsessions: not current.subsessions}
     {:noreply, push_patch(socket, to: InboxFilter.inbox_path(filter), replace: true)}
   end
 
+  @impl true
   def handle_event("filter_inbox", params, socket) do
     filter = InboxFilter.from_form(socket.assigns.inbox_filter, params)
     {:noreply, push_patch(socket, to: InboxFilter.inbox_path(filter), replace: true)}
   end
 
+  @impl true
   def handle_event("dismiss_error", _params, socket) do
     {:noreply, assign(socket, :error_banner, nil)}
   end
 
-  def handle_event(
-        "toggle_attention",
-        %{"sid" => sid, "needs-attention" => raw_val},
-        socket
-      )
-      when is_binary(sid) do
-    needs_attention = raw_val == "true"
-
-    case Backend.triage_session(sid, %{"needs_attention" => needs_attention}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, format_error(reason))}
-    end
+  @impl true
+  def handle_event("toggle_attention", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.toggle_attention(&1, params))}
   end
 
-  def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
-    case socket.assigns.catalog.by_id[sid] do
-      %{status: "ok", archived: false, root_conversation_id: cid} ->
-        case HWeb.SessionRename.rename(sid, cid, title) do
-          {:ok, %{session: session}} ->
-            {:noreply, apply_session_upsert(socket, session)}
-
-          {:error, reason} ->
-            {:noreply, assign(socket, :error_banner, format_error(reason))}
-        end
-
-      _ ->
-        {:noreply, socket}
-    end
+  @impl true
+  def handle_event("rename_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.rename_session(&1, params))}
   end
 
-  def handle_event("rename_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("triage_branch", %{"sid" => sid, "cid" => cid} = params, socket) do
-    attrs = HWeb.BranchTriage.params(params)
-
-    case Backend.triage_branch(sid, cid, attrs) do
-      {:ok, %{session: session}} -> {:noreply, apply_session_upsert(socket, session)}
-      {:error, reason} -> {:noreply, assign(socket, :error_banner, format_error(reason))}
-    end
+  @impl true
+  def handle_event("triage_branch", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.triage_branch(&1, params))}
   end
 
-  def handle_event("toggle_attention", _params, socket), do: {:noreply, socket}
-
-  def handle_event("stop_session", %{"sid" => sid}, socket) when is_binary(sid) do
-    case Backend.stop_session(sid, %{}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, format_error(reason))}
-    end
+  @impl true
+  def handle_event("stop_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.stop_session(&1, params))}
   end
 
-  def handle_event("stop_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("archive_session", %{"sid" => sid} = params, socket) when is_binary(sid) do
-    stop? = params["stop"] == "true"
-
-    case Backend.archive_session(sid, %{"archived" => true, "stop" => stop?}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, format_error(reason))}
-    end
+  @impl true
+  def handle_event("archive_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.archive_session(&1, params))}
   end
 
-  def handle_event("archive_session", _params, socket), do: {:noreply, socket}
-
-  def handle_event("unarchive_session", %{"sid" => sid}, socket) when is_binary(sid) do
-    case Backend.archive_session(sid, %{"archived" => false}) do
-      {:ok, %{session: session}} ->
-        {:noreply, apply_session_upsert(socket, session)}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, format_error(reason))}
-    end
+  @impl true
+  def handle_event("unarchive_session", params, socket) do
+    {:noreply, run_catalog_action(socket, &CatalogActions.unarchive_session(&1, params))}
   end
 
-  def handle_event("unarchive_session", _params, socket), do: {:noreply, socket}
-
+  @impl true
   def handle_event("new_session", %{"cwd" => cwd} = params, socket)
       when is_binary(cwd) and cwd != "" do
     env_id =
-      if(is_binary(params["env_id"]) and params["env_id"] != "",
-        do: params["env_id"],
-        else: "host"
-      )
+      if is_binary(params["env_id"]) and params["env_id"] != "" do
+        params["env_id"]
+      else
+        "host"
+      end
 
     models = Backend.list_models()
 
     draft =
-      env_id
-      |> AgentSettings.new_session_draft(cwd, socket.assigns.harnesses, models)
-      |> Map.put(:agents, AgentSettings.load_agents(env_id, cwd))
-      |> Map.put(:codex_credits, AgentSettings.load_codex_credits())
+      AgentSettings.new_session_draft(
+        env_id,
+        cwd,
+        socket.assigns.harnesses,
+        models,
+        load_io?: true
+      )
 
     {:noreply,
      socket
@@ -199,10 +184,15 @@ defmodule HWeb.InboxLive do
      |> push_event("open_panel", %{id: "inbox-new-session"})}
   end
 
+  @impl true
   def handle_event("new_session", _params, socket), do: {:noreply, socket}
 
-  def handle_event("edit_session_draft", params, %{assigns: %{new_session: draft}} = socket)
-      when not is_nil(draft) do
+  @impl true
+  def handle_event(
+        "edit_session_draft",
+        params,
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      ) do
     {:noreply,
      assign(
        socket,
@@ -211,63 +201,60 @@ defmodule HWeb.InboxLive do
      )}
   end
 
-  def handle_event("select_session_settings_tab", %{"tab" => tab}, socket)
+  @impl true
+  def handle_event(
+        "select_session_settings_tab",
+        %{"tab" => tab},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
       when tab in ["agent", "agents"] do
-    draft = socket.assigns.new_session
-
-    if draft && (tab == "agent" || draft.agents) do
-      {:noreply, assign(socket, :new_session, %{draft | tab: tab})}
+    if tab == "agent" or not is_nil(draft.agents) do
+      {:noreply, assign(socket, :new_session, AgentSettings.select_draft_tab(draft, tab))}
     else
       {:noreply, socket}
     end
   end
 
-  def handle_event("edit_session_agents", %{"text" => text}, socket) when is_binary(text) do
-    draft = socket.assigns.new_session
-
-    if draft && draft.agents do
-      {:noreply, assign(socket, :new_session, %{draft | agents: %{draft.agents | text: text}})}
-    else
-      {:noreply, socket}
-    end
+  @impl true
+  def handle_event(
+        "edit_session_agents",
+        %{"text" => text},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
+      when is_binary(text) do
+    {:noreply, assign(socket, :new_session, AgentSettings.edit_draft_agents(draft, text))}
   end
 
-  def handle_event("toggle_session_codex_credits", %{"allow_credits" => raw}, socket)
+  @impl true
+  def handle_event(
+        "toggle_session_codex_credits",
+        %{"allow_credits" => raw},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
       when raw in ["true", "false"] do
-    case socket.assigns.new_session do
-      nil ->
-        {:noreply, socket}
+    {next_draft, refreshed_models} =
+      AgentSettings.toggle_draft_codex_credits(draft, raw == "true")
 
-      draft ->
-        case AgentSettings.toggle_codex_credits(draft[:codex_credits], raw == "true") do
-          {:ok, next} ->
-            {:noreply,
-             assign(socket,
-               new_session: Map.put(draft, :codex_credits, next),
-               models: Backend.list_models()
-             )}
-
-          {:error, next} ->
-            {:noreply, assign(socket, :new_session, Map.put(draft, :codex_credits, next))}
-        end
-    end
+    models = refreshed_models || socket.assigns.models
+    {:noreply, assign(socket, new_session: next_draft, models: models)}
   end
 
-  def handle_event("save_session_agents", %{"text" => text}, socket) when is_binary(text) do
-    case socket.assigns.new_session do
-      %{agents: agents} = draft when not is_nil(agents) ->
-        {_, updated_agents} =
-          AgentSettings.save_agents(agents, draft.env_id, draft.cwd, text)
-
-        {:noreply, assign(socket, :new_session, %{draft | agents: updated_agents})}
-
-      _ ->
-        {:noreply, socket}
-    end
+  @impl true
+  def handle_event(
+        "save_session_agents",
+        %{"text" => text},
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      )
+      when is_binary(text) do
+    {:noreply, assign(socket, :new_session, AgentSettings.save_draft_agents(draft, text))}
   end
 
-  def handle_event("start_session", params, %{assigns: %{new_session: draft}} = socket)
-      when not is_nil(draft) do
+  @impl true
+  def handle_event(
+        "start_session",
+        params,
+        %{assigns: %{new_session: %SessionDraft{} = draft}} = socket
+      ) do
     draft = AgentSettings.update_draft(draft, params, socket.assigns.models)
     filter = socket.assigns.inbox_filter
 
@@ -277,18 +264,41 @@ defmodule HWeb.InboxLive do
          push_navigate(socket, to: InboxFilter.session_path(session.session_id, filter))}
 
       {:error, reason} ->
-        {:noreply, assign(socket, :new_session, %{draft | error: format_error(reason)})}
+        {:noreply,
+         assign(
+           socket,
+           :new_session,
+           AgentSettings.put_draft_error(draft, format_error(reason))
+         )}
     end
   end
 
+  @impl true
   def handle_event(event, _params, socket)
       when event in [
              "edit_session_draft",
+             "select_session_settings_tab",
              "edit_session_agents",
+             "toggle_session_codex_credits",
              "save_session_agents",
              "start_session"
            ],
       do: {:noreply, socket}
+
+  defp run_catalog_action(socket, action) do
+    case action.(socket.assigns.catalog) do
+      {:ok, next_catalog} ->
+        socket
+        |> assign(catalog: next_catalog, error_banner: nil)
+        |> recompute_view()
+
+      {:error, reason} ->
+        assign(socket, :error_banner, format_error(reason))
+
+      :noop ->
+        socket
+    end
+  end
 
   defp load_catalog(socket) do
     if connected?(socket) do
@@ -335,7 +345,8 @@ defmodule HWeb.InboxLive do
     groups =
       case {groups, filter.workspace} do
         {[], {env_id, cwd}} ->
-          if existing_workspace_cwd?(all_sessions, env_id, cwd) do
+          if session_has_existing_cwd?(all_sessions, env_id, cwd) or
+               socket.assigns.filter_workspace_exists? do
             [empty_workspace_group(env_id, cwd)]
           else
             []
@@ -346,17 +357,29 @@ defmodule HWeb.InboxLive do
       end
 
     next_attention_path =
-      if session = CatalogState.next_attention_session(filtered) do
-        branch = CatalogState.attention_branch(session)
-        InboxFilter.session_path(session.session_id, filter, true, branch && branch.id)
+      case CatalogState.next_attention_session(filtered) do
+        nil ->
+          nil
+
+        session ->
+          branch_id =
+            case CatalogState.attention_branch(session) do
+              %{id: id} -> id
+              nil -> nil
+            end
+
+          InboxFilter.session_path(session.session_id, filter, true, branch_id)
       end
+
+    catalog_empty? = all_sessions == []
 
     assign(socket,
       show_subsessions?: show_subsessions?,
       counts: CatalogState.counts(scoped),
       groups: groups,
       filter_options: InboxFilter.options(filter, all_sessions),
-      catalog_empty?: all_sessions == [],
+      catalog_empty?: catalog_empty?,
+      empty_message: if(catalog_empty?, do: @empty_catalog_message, else: @empty_filter_message),
       next_attention_path: next_attention_path
     )
   end
@@ -374,30 +397,17 @@ defmodule HWeb.InboxLive do
     }
   end
 
-  defp existing_workspace_cwd?(all_sessions, env_id, cwd) do
-    Enum.any?(all_sessions, fn s ->
+  defp resolve_workspace_exists?(nil, _sessions), do: false
+
+  defp resolve_workspace_exists?({env_id, cwd}, sessions) do
+    session_has_existing_cwd?(sessions, env_id, cwd) or
+      match?({:ok, _}, Backend.browse_workspace(%{"env_id" => env_id, "path" => cwd}))
+  end
+
+  defp session_has_existing_cwd?(sessions, env_id, cwd) do
+    Enum.any?(sessions, fn s ->
       s.env_id == env_id and s.cwd == cwd and Map.get(s, :cwd_exists, true)
-    end) or workspace_dir_exists?(env_id, cwd)
-  end
-
-  defp workspace_dir_exists?(env_id, cwd) do
-    match?({:ok, _}, Backend.browse_workspace(%{"env_id" => env_id, "path" => cwd}))
-  end
-
-  defp apply_session_upsert(socket, raw_session) do
-    session = CatalogState.normalize_session(raw_session)
-    catalog = socket.assigns.catalog
-    by_id = Map.put(catalog.by_id, session.session_id, session)
-
-    next_catalog = %{
-      catalog
-      | by_id: by_id,
-        sessions: Enum.sort_by(Map.values(by_id), &{&1.updated_at || 0, &1.session_id}, :desc)
-    }
-
-    socket
-    |> assign(catalog: next_catalog, error_banner: nil)
-    |> recompute_view()
+    end)
   end
 
   defp format_error({:bad_request, msg}), do: msg

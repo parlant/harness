@@ -29,12 +29,26 @@ defmodule HWeb.ExtensionLive do
 
       :error ->
         {:ok,
-         assign(socket, page_title: "Extension not found", __ext_page__: nil, ext_slug: slug)}
+         assign(socket,
+           page_title: "Extension not found",
+           __ext_page__: nil,
+           ext_slug: slug,
+           ext_section: :extension,
+           ext_subpath: []
+         )}
     end
   end
 
+  @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, page_title: "Extension not found", __ext_page__: nil, ext_slug: nil)}
+    {:ok,
+     assign(socket,
+       page_title: "Extension not found",
+       __ext_page__: nil,
+       ext_slug: nil,
+       ext_section: :extension,
+       ext_subpath: []
+     )}
   end
 
   @impl true
@@ -53,6 +67,7 @@ defmodule HWeb.ExtensionLive do
     end
   end
 
+  @impl true
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
 
   @impl true
@@ -64,6 +79,7 @@ defmodule HWeb.ExtensionLive do
     end
   end
 
+  @impl true
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   @impl true
@@ -75,6 +91,7 @@ defmodule HWeb.ExtensionLive do
     end
   end
 
+  @impl true
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   @impl true
@@ -82,10 +99,11 @@ defmodule HWeb.ExtensionLive do
     mod.render(assigns)
   end
 
+  @impl true
   def render(assigns) do
     ~H"""
     <div class="workbench-shell">
-      <Layouts.app_bar title="Not found" section={:extension} />
+      <Layouts.app_bar title="Not found" section={@ext_section} />
       <main class="ext-page-main">
         <section class="empty-state">
           <h2>Extension not found</h2>

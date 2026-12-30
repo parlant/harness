@@ -13,6 +13,7 @@ defmodule Extensions.Analytics.Observer do
     Store.mark_dirty(sid)
   end
 
+  @impl H.Extension.Observer
   def command_committed(_), do: :ok
 
   @impl H.Extension.Observer
@@ -20,5 +21,6 @@ defmodule Extensions.Analytics.Observer do
     Store.mark_dirty(sid)
   end
 
+  @impl H.Extension.Observer
   def work_settled(_), do: :ok
 end

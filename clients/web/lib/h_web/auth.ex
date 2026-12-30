@@ -32,7 +32,11 @@ defmodule HWeb.Auth do
     token = Map.get(session, @session_string_key)
 
     if verify_session_token(token) do
-      {:cont, Phoenix.Component.assign(socket, :authenticated_owner?, true)}
+      {:cont,
+       Phoenix.Component.assign(socket,
+         authenticated_owner?: true,
+         inspector_enabled?: not is_nil(Application.get_env(:harness_web, :inspector_workspace))
+       )}
     else
       target =
         if Phoenix.LiveView.connected?(socket) do

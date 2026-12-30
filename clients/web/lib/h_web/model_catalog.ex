@@ -198,12 +198,24 @@ defmodule HWeb.ModelCatalog do
         supports_tools: true,
         supports_reasoning: spec["supports_reasoning"] == true,
         supports_images: spec["supports_images"] == true,
-        price_per_million_tokens: spec["price_per_million_tokens"]
+        price_per_million_tokens: normalize_rates(spec["price_per_million_tokens"])
       }
     end)
   end
 
   defp staged_provider_models(_, _), do: []
+
+  defp normalize_rates(rates) when is_map(rates) do
+    H.Schema.extract_fields(rates, [
+      {:input, omit_nil: true},
+      {:output, omit_nil: true},
+      {:cache_read, omit_nil: true},
+      {:cache_write, omit_nil: true},
+      {:reasoning, omit_nil: true}
+    ])
+  end
+
+  defp normalize_rates(_), do: nil
 
   defp icon("openai_codex"), do: "/assets/images/catalog/openai.svg"
   defp icon("google_vertex"), do: "/assets/images/catalog/google_vertex.svg"
