@@ -21,6 +21,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :profile, :map, default: nil
   attr :cursor_seq, :any, default: nil
   attr :usage_summary, :string, default: nil
+  attr :usage_details, :map, default: %{}
   attr :extension_status_summary, :string, default: ""
   attr :conversations, :list, default: []
   attr :inbox_filter, InboxFilter, required: true
@@ -64,6 +65,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
         profile={@profile}
         cursor_seq={@cursor_seq}
         usage_summary={@usage_summary}
+        usage_details={@usage_details}
         extension_status_summary={@extension_status_summary}
         conversations={@conversations}
         inbox_filter={@inbox_filter}
@@ -85,6 +87,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :profile, :map, default: nil
   attr :cursor_seq, :any, default: nil
   attr :usage_summary, :string, default: nil
+  attr :usage_details, :map, default: %{}
   attr :extension_status_summary, :string, default: ""
   attr :conversations, :list, default: []
   attr :inbox_filter, InboxFilter, required: true
@@ -104,6 +107,10 @@ defmodule HWeb.SessionLive.SidebarComponents do
         </div>
         <div :if={@session} class="session-cwd">{@session.env_id}: {@session.cwd}</div>
         <div :if={@usage_summary} id="hdr-usage">{@usage_summary}</div>
+        <div id="hdr-cost">{@usage_details[:cost]}</div>
+        <div id="hdr-cache">{@usage_details[:cache]}</div>
+        <div id="hdr-coverage">{@usage_details[:coverage]}</div>
+        <div class="session-usage-scope">Cumulative conversation usage · current run unavailable</div>
         <div :if={@extension_status_summary != ""} id="hdr-extension-status">
           extensions: {@extension_status_summary}
         </div>

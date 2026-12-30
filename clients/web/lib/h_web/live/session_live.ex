@@ -91,6 +91,7 @@ defmodule HWeb.SessionLive do
         agent: %{},
         usage: %{},
         usage_summary: nil,
+        usage_details: HWeb.SessionLive.UsageDisplay.details(nil),
         running_context: %{},
         running_context_md: nil,
         show_running_context_pane?: false,

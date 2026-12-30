@@ -67,6 +67,7 @@ defmodule HWeb.SessionLive.DialogComponents do
         active_model: active_model,
         formatted_policy: formatted_policy,
         budget_summary: AgentSettings.format_budget_summary(budget),
+        monetary_budget?: is_map(budget) and is_number(budget["max_cost_usd"]),
         max_turns: get_in(agent, ["budget", "max_turns"]),
         max_cost_usd: get_in(agent, ["budget", "max_cost_usd"]),
         max_elapsed_ms: get_in(agent, ["budget", "max_elapsed_ms"]),
@@ -163,6 +164,10 @@ defmodule HWeb.SessionLive.DialogComponents do
             <span class="section-title">Run budget</span>
             <span class="mono" id="current-run-budget">{@budget_summary}</span>
           </div>
+          <p :if={@monetary_budget?} id="monetary-budget-warning" class="muted">
+            Monetary budget is based on reported, priced usage. Missing usage or unknown prices
+            mean the cost limit is not guaranteed to prevent charges.
+          </p>
           <.form
             for={@budget_form}
             id="budget-config-form"

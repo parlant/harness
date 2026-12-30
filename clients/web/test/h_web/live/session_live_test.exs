@@ -1535,7 +1535,37 @@ defmodule HWeb.SessionLiveTest do
 
       send(view.pid, {:commit_frame, seq, json})
       assert has_element?(view, "#hdr-usage", label)
+      assert has_element?(view, "#hdr-coverage", "Price/usage coverage unknown")
+      assert has_element?(view, "#session-details", "current run unavailable")
     end
+  end
+
+  test "sidebar shows updated cumulative cost, cache and coverage after a usage frame", ctx do
+    {:ok, %{session: session}} =
+      Daemon.create_session(%{"cwd" => ctx.projects_dir}, ctx.daemon_opts)
+
+    {:ok, view, _} =
+      live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{session.session_id}")
+
+    usage = %{
+      "input_tokens" => 10,
+      "output_tokens" => 5,
+      "cost" => 0.125,
+      "cache_read_tokens" => 8,
+      "cache_write_tokens" => 3,
+      "priced_count" => 1,
+      "reported_count" => 2,
+      "unknown_price_count" => 1,
+      "missing_usage_count" => 0,
+      "coverage_incomplete" => true
+    }
+
+    json = JSON.encode!(%{seq: 2, appended_entries: [], doc_ops: %{usage: [["replace", usage]]}})
+    send(view.pid, {:commit_frame, 2, json})
+
+    assert has_element?(view, "#hdr-cost", "$0.1250 USD")
+    assert has_element?(view, "#hdr-cache", "8 read / 3 write")
+    assert has_element?(view, "#hdr-coverage", "Incomplete price/usage coverage")
   end
 
   test "stock SessionLive does not render #session-metrics-chart without the turn_metrics extension",

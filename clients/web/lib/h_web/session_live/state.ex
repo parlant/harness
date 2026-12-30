@@ -31,7 +31,14 @@ defmodule HWeb.SessionLive.State do
     Transcript
   }
 
-  alias HWeb.SessionLive.{AgentModal, Composer, DirectoryPicker, FolderNav, TreeState}
+  alias HWeb.SessionLive.{
+    AgentModal,
+    Composer,
+    DirectoryPicker,
+    FolderNav,
+    TreeState,
+    UsageDisplay
+  }
 
   @doc "Trims a binary string, returning `nil` when blank or non-binary."
   @spec non_empty(term()) :: String.t() | nil
@@ -666,6 +673,7 @@ defmodule HWeb.SessionLive.State do
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
       usage_summary: usage_summary(a.usage),
+      usage_details: UsageDisplay.details(a.usage),
       extension_status_summary: format_extension_status_summary(a.extension_status),
       composer_destination:
         Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),

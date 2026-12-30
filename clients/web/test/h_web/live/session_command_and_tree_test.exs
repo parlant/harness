@@ -128,12 +128,14 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> render_submit()
 
     wait_until(fn -> has_element?(view, "#current-run-budget", "turns=5") end)
+    assert has_element?(view, "#monetary-budget-warning", "not guaranteed")
 
     view
     |> element("#clear-budget-btn")
     |> render_click()
 
     wait_until(fn -> has_element?(view, "#current-run-budget", "none") end)
+    refute has_element?(view, "#monetary-budget-warning")
 
     # /model fake:chat
     view
