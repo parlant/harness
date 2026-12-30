@@ -570,6 +570,21 @@ including Anthropic and Google, are not assigned synthetic cache options.
 The proposed account/model/prefix cohort study still needs separate approval and
 observations; provider cache retention/routing and billing remain provider-dependent.
 
+**Google check (after the P1 propagation):** the installed ReqLLM Google Developer
+API and Vertex Gemini stream encoders have no equivalent per-conversation cache
+routing key. Google implicit prefix caching requires no `session_id` or
+`prompt_cache_key` option in these request bodies. `cached_content` instead names a
+previously created, provider-managed cache resource; it must not be populated with
+H's derived identity. The Developer API's `google_cache_control` controls whether
+the provider writes cache entries, not which conversation owns them. H leaves both
+unset unless explicitly configured. Fake-transport wire tests check the default
+and explicit `cached_content` behavior on both Google routes and explicit
+`google_cache_control` on the Developer API. ReqLLM exposes a reported-cache-read
+fact when Google supplies `cachedContentTokenCount`; its absence is not a proven
+zero or a provider invoice. This check does **not** establish a cache hit,
+guarantee prefix retention, or justify creating an explicit cache and replaying
+its contents on behalf of a session.
+
 ## 9. External research and provenance
 
 Primary provider documentation was fetched read-only on **2026-12-30**:

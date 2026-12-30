@@ -606,6 +606,73 @@ defmodule H.Provider.ReqLLMTest do
       end
     end
 
+    test "Google and Vertex keep implicit caching independent of conversation identity" do
+      for {model, provider, credentials, cache_name} <- [
+            {"google:gemini-4-neon", ReqLLM.Providers.Google, [api_key: "fixture-google-key"],
+             "cachedContents/fixture-cache"},
+            {"google_vertex:gemini-4-neon", ReqLLM.Providers.GoogleVertex,
+             [
+               access_token: "fixture-vertex-token",
+               project_id: "test-project",
+               region: "us-east5"
+             ], "projects/test-project/locations/us-east5/cachedContents/fixture-cache"}
+          ] do
+        request =
+          Context.build_request([], %{model: model})
+          |> Map.merge(%{session_id: "private-session", conversation_id: 2})
+
+        owner = self()
+
+        stream_fn = fn resolved_model, context, opts ->
+          assert opts[:max_retries] == 0
+          assert {:ok, wire} = provider.attach_stream(resolved_model, context, opts, nil)
+          send(owner, {:google_wire, JSON.decode!(IO.iodata_to_binary(wire.body))})
+          {:ok, [StreamEvent.new(:text_delta, "ok")]}
+        end
+
+        config = %{stream_fn: stream_fn, credentials_opts: credentials}
+        assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+        assert_receive {:google_wire, body}
+        refute Map.has_key?(body, "cachedContent")
+        refute Map.has_key?(body, "cacheControl")
+        refute Map.has_key?(body, "prompt_cache_key")
+        refute JSON.encode!(body) =~ "private-session"
+
+        # An explicit cached-content resource is a separately created provider
+        # object, not a routing key derived from our session identity.
+        explicit = Map.put(config, :provider_options, cached_content: cache_name)
+        assert {:ok, _} = Adapter.stream_turn(explicit, request, fn _ -> :ok end)
+        assert_receive {:google_wire, cached_body}
+        assert cached_body["cachedContent"] == cache_name
+      end
+    end
+
+    test "explicit Google cache policy is forwarded without generating a synthetic identity" do
+      request =
+        Context.build_request([], %{model: "google:gemini-4-neon"})
+        |> Map.merge(%{session_id: "private-session", conversation_id: 2})
+
+      owner = self()
+
+      stream_fn = fn model, context, opts ->
+        assert {:ok, wire} = ReqLLM.Providers.Google.attach_stream(model, context, opts, nil)
+        send(owner, {:cache_policy_body, JSON.decode!(IO.iodata_to_binary(wire.body))})
+        {:ok, [StreamEvent.new(:text_delta, "ok")]}
+      end
+
+      config = %{
+        stream_fn: stream_fn,
+        credentials_opts: [api_key: "fixture-google-key"],
+        provider_options: [google_cache_control: %{mode: "OFF"}]
+      }
+
+      assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+      assert_receive {:cache_policy_body, body}
+      assert body["cacheControl"] == %{"mode" => "OFF"}
+      refute Map.has_key?(body, "cachedContent")
+      refute JSON.encode!(body) =~ "private-session"
+    end
+
     test "builds Gemini 4 Neon Developer API requests with xhigh thinking and synchronous output cap" do
       for {thinking, expected_level} <- [{"high", "high"}, {"xhigh", "xhigh"}] do
         owner = self()
