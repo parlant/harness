@@ -77,7 +77,12 @@ defmodule H.CodeMode.Prompt do
           "\n" <>
           continuation(read_only?)
 
-      base = prefix <> inventory
+      model_hint =
+        if read_only? or "subagent" not in Map.get(scope, :capabilities, []),
+          do: "",
+          else: Keyword.get(opts, :subagent_model_hint, "")
+
+      base = prefix <> inventory <> model_hint
 
       if read_only?,
         do: base,

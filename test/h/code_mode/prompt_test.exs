@@ -152,6 +152,25 @@ defmodule H.CodeMode.PromptTest do
       refute text =~ "MissingRuntimeModule"
     end
 
+    test "model guidance appears only for authorized executable subagents" do
+      scope = %{
+        capabilities: ["subagent"],
+        tools: %{"subagent" => H.Tools.Subagent}
+      }
+
+      hint =
+        " Available tool-capable models with lower published input and output prices: fake:small."
+
+      text = Prompt.render(scope, subagent_model_hint: hint)
+      assert text =~ hint
+      assert text =~ "agents.start"
+      assert byte_size(text) <= 16_384
+
+      refute Prompt.render(@scope, subagent_model_hint: hint) =~ hint
+      refute Prompt.render(scope, purpose: :compaction, subagent_model_hint: hint) =~ hint
+      refute Prompt.render(scope, execution_available: false, subagent_model_hint: hint) =~ hint
+    end
+
     test "exposure is a trusted option, not scope metadata" do
       assert Prompt.render(@scope, code_mode_exposure: :on) =~ "Exposed mode: on"
       assert Prompt.render(@scope, code_mode_exposure: :only) =~ "Exposed mode: only"

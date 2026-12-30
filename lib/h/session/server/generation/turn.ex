@@ -5,6 +5,7 @@ defmodule H.Session.Server.Generation.Turn do
 
   alias H.{Context, Document, Schema, Storage, Task}
   alias H.Session.Compaction
+  alias H.Session.Subagents.ModelGuidance
   alias H.Session.Server.Generation.{Budget, CompactionRun, Retry}
 
   alias H.Session.Server.{
@@ -214,6 +215,16 @@ defmodule H.Session.Server.Generation.Turn do
       send(server_pid, {:gen_chunk, inc, gen_task_id, attempt_id, cid, ev})
     end
 
+    hint =
+      if Enum.any?(request.tools, &(&1.name == "subagent")) or
+           "subagent" in get_in(harness_opts, [:code_mode_scope, :capabilities]) do
+        ModelGuidance.hint(request[:model], provider_mod, config)
+      else
+        ""
+      end
+
+    harness_opts = Keyword.put(harness_opts, :subagent_model_hint, hint)
+
     res =
       with {:ok, harness_mod} <- H.Harness.resolve(harness_id, harness_opts),
            projection = %{
@@ -230,7 +241,11 @@ defmodule H.Session.Server.Generation.Turn do
                request,
                harness_opts
              ) do
-        case provider_mod.stream_turn(config, prepared_request, emit) do
+        case provider_mod.stream_turn(
+               config,
+               enrich_subagent_request(prepared_request, hint),
+               emit
+             ) do
           {:ok, resp} when is_map(resp) ->
             scope = %{
               session_id: session_id,
@@ -261,6 +276,12 @@ defmodule H.Session.Server.Generation.Turn do
     send(server_pid, {:worker_done, inc, gen_task_id, attempt_id, {:generation_result, res}})
   end
 
+  defp enrich_subagent_request(%{tools: specs} = request, hint) when is_list(specs) do
+    Map.put(request, :tools, ModelGuidance.append_hint(specs, hint))
+  end
+
+  defp enrich_subagent_request(request, _hint), do: request
+
   defp start_generation_attempt(cid, gen_task, state, request) do
     gen_task_id = gen_task.id
     now = System.system_time(:millisecond)
@@ -283,8 +304,7 @@ defmodule H.Session.Server.Generation.Turn do
       {:ok, %{seqs: [batch_seq]}, committed_store} ->
         state = %{state | store: committed_store, seq: batch_seq}
 
-        harness_opts =
-          H.Session.CodeMode.context_options(state, cid)
+        harness_opts = H.Session.CodeMode.context_options(state, cid)
 
         worker_spec = %{
           server_pid: self(),

@@ -3,6 +3,7 @@ defmodule H.Session.Subagents.Dispatch do
 
   alias H.{Catalog, Daemon, Document, ExecutionEnv, Schema, Storage, Task}
   alias H.Session.CodeMode
+  alias H.Session.Subagents.ModelGuidance
   alias H.Session.Server.{State, Stream, Tools}
   alias H.Session.Subagents.{Settlement, Watches}
 
@@ -10,12 +11,59 @@ defmodule H.Session.Subagents.Dispatch do
 
   @spec spawn_or_dispatch(pos_integer(), map(), map(), map(), ([term()], map() -> map())) :: map()
   def spawn_or_dispatch(cid, tool_task, validated_args, state, apply_effects_fn) do
-    now = System.system_time(:millisecond)
-    mode = Map.get(validated_args, "mode") || "wait"
+    ctx = %{
+      cid: cid,
+      task: tool_task,
+      args: validated_args,
+      now: System.system_time(:millisecond),
+      apply_effects: apply_effects_fn,
+      mode: Map.get(validated_args, "mode") || "wait"
+    }
+
+    case ctx.mode do
+      "models" -> dispatch_models(ctx, state)
+      _ -> dispatch_mode(ctx, state)
+    end
+  end
+
+  defp dispatch_models(%{args: args} = ctx, state) do
+    if Enum.any?(
+         ~w(prompt session_id model thinking cwd title read_only request_id reason),
+         &Map.has_key?(args, &1)
+       ) do
+      output = %{
+        content: [
+          %{"type" => "text", "text" => "mode=models accepts only query; no child was started."}
+        ],
+        details: %{"mode" => "models", "diagnostic" => "invalid_arguments"},
+        is_error: true,
+        diagnostic: "invalid_arguments"
+      }
+
+      commit_tool_result(Map.put(ctx, :output, output), state)
+    else
+      output = %{
+        content: [
+          %{
+            "type" => "text",
+            "text" => ModelGuidance.list(state.provider_mod, state.provider_config, args["query"])
+          }
+        ],
+        details: %{"mode" => "models"},
+        is_error: false,
+        diagnostic: nil
+      }
+
+      commit_tool_result(Map.put(ctx, :output, output), state)
+    end
+  end
+
+  defp dispatch_mode(%{cid: cid, task: tool_task, args: validated_args, mode: mode} = ctx, state) do
     prompt = Map.get(validated_args, "prompt")
     target_sid = Map.get(validated_args, "session_id")
 
     with :ok <- validate_mode_args(mode, prompt, target_sid, validated_args),
+         :ok <- validate_spawn_model(validated_args, target_sid, state),
          {:ok, target_entry} <- resolve_target_and_guards(mode, target_sid, state),
          {:ok, validated_args} <- resolve_spawn_cwd(validated_args, target_entry, state) do
       ctx = %{
@@ -23,8 +71,8 @@ defmodule H.Session.Subagents.Dispatch do
         task: tool_task,
         args: validated_args,
         target: target_entry,
-        now: now,
-        apply_effects: apply_effects_fn
+        now: ctx.now,
+        apply_effects: ctx.apply_effects
       }
 
       case mode do
@@ -37,18 +85,13 @@ defmodule H.Session.Subagents.Dispatch do
     else
       {:error, diagnostic, message} ->
         commit_tool_result(
-          %{
-            cid: cid,
-            task: tool_task,
-            now: now,
-            apply_effects: apply_effects_fn,
-            output: %{
-              content: [%{"type" => "text", "text" => message}],
-              details: %{"diagnostic" => diagnostic, "mode" => mode},
-              is_error: true,
-              diagnostic: diagnostic
-            }
-          },
+          ctx
+          |> Map.put(:output, %{
+            content: [%{"type" => "text", "text" => message}],
+            details: %{"diagnostic" => diagnostic, "mode" => mode},
+            is_error: true,
+            diagnostic: diagnostic
+          }),
           state
         )
     end
@@ -153,6 +196,7 @@ defmodule H.Session.Subagents.Dispatch do
     mode = args["mode"]
 
     with :ok <- validate_mode_args(mode, args["prompt"], args["session_id"], args),
+         :ok <- validate_spawn_model(args, args["session_id"], state),
          {:ok, target} <- resolve_target_and_guards(mode, args["session_id"], state),
          {:ok, args} <- resolve_spawn_cwd(args, target, state) do
       nonce = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -919,6 +963,25 @@ defmodule H.Session.Subagents.Dispatch do
         :ok
     end
   end
+
+  defp validate_spawn_model(%{"model" => _}, target_sid, _state) when is_binary(target_sid) do
+    {:error, "invalid_arguments",
+     "model only configures a newly spawned subagent; an existing child keeps its own model"}
+  end
+
+  defp validate_spawn_model(%{"thinking" => _}, target_sid, _state)
+       when is_binary(target_sid) do
+    {:error, "invalid_arguments",
+     "thinking only configures a newly spawned subagent; an existing child keeps its own thinking level"}
+  end
+
+  defp validate_spawn_model(%{"model" => model}, nil, state) do
+    provider = state.provider_mod
+
+    ModelGuidance.validate(model, provider, state.provider_config)
+  end
+
+  defp validate_spawn_model(_, _, _), do: :ok
 
   defp resolve_spawn_cwd(%{"cwd" => cwd} = args, nil, state) do
     case ExecutionEnv.bind_canonical_cwd(state.execution_env, cwd) do

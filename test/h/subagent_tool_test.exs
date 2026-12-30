@@ -14,8 +14,8 @@ defmodule H.SubagentToolTest do
     end
 
     @impl true
-    def list_models(_config) do
-      [
+    def list_models(config) do
+      Map.get(config, :models, [
         %{
           id: "fake:coder",
           provider: "fake",
@@ -25,7 +25,7 @@ defmodule H.SubagentToolTest do
           supports_tools: true,
           supports_reasoning: true
         }
-      ]
+      ])
     end
   end
 
@@ -141,12 +141,218 @@ defmodule H.SubagentToolTest do
                  "thinking" => "high"
                })
 
+      assert {:ok, _} = Tool.validate_args(Subagent, %{"mode" => "models", "query" => "fake:"})
+
+      assert {:error, _} =
+               Tool.validate_args(Subagent, %{
+                 "mode" => "models",
+                 "query" => String.duplicate("x", 81)
+               })
+
       assert {:error, _} = Tool.validate_args(Subagent, %{"mode" => "bogus"})
       assert {:error, _} = Tool.validate_args(Subagent, %{"extra" => true})
       assert {:error, _} = Tool.validate_args(Subagent, %{"session_id" => "../escape"})
 
       assert {:error, %{is_error: true, diagnostic: "unsupported_context"}} =
                Subagent.execute(%{"prompt" => "hi"}, %{})
+    end
+  end
+
+  describe "explicit child model selection" do
+    test "models mode lists catalog facts without creating a child" do
+      owner = self()
+
+      handler = fn req, _emit ->
+        case {first_user_text(req), tool_messages(req)} do
+          {"discover", []} ->
+            delegate("discover-models", %{"mode" => "models", "query" => "fake:"})
+
+          {"discover", [result]} ->
+            send(owner, {:model_list, result.is_error, hd(result.content).text})
+            {:ok, %{content: [%{type: "text", text: "done"}]}}
+        end
+      end
+
+      models = [
+        %{
+          id: "fake:coder",
+          supports_tools: true,
+          supports_reasoning: true,
+          price_per_million_tokens: %{input: 2, output: 4}
+        },
+        %{id: "other:coder", supports_tools: true}
+      ]
+
+      env = start_env(handler)
+
+      env = %{
+        env
+        | opts: Keyword.put(env.opts, :provider_config, %{handler: handler, models: models})
+      }
+
+      sid = "parent-discover-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
+      assert {:ok, _} = submit(env, sid, "discover-models", "1", "discover")
+      assert_receive {:model_list, false, text}, 2_000
+      assert text =~ "fake:coder | USD/1M in=2 out=4"
+      refute text =~ "other:coder"
+
+      refute Enum.any?(
+               Catalog.list_sessions(env.catalog_table),
+               &(get_in(&1, [:parent, :session_id]) == sid)
+             )
+    end
+
+    test "wrong model order returns candidate IDs before any child is created" do
+      owner = self()
+
+      handler = fn req, _emit ->
+        case {first_user_text(req), tool_messages(req)} do
+          {"delegate", []} ->
+            delegate("wrong-id", %{"prompt" => "do not start", "model" => "small:fake"})
+
+          {"delegate", [result]} ->
+            send(owner, {:invalid_model_result, result.is_error, hd(result.content).text})
+            {:ok, %{content: [%{type: "text", text: "done"}]}}
+
+          {"do not start", _} ->
+            flunk("wrong model ID spawned a child")
+        end
+      end
+
+      models = [
+        %{id: "fake:coder", supports_tools: true},
+        %{id: "fake:small", supports_tools: true}
+      ]
+
+      env = start_env(handler)
+
+      env = %{
+        env
+        | opts: Keyword.put(env.opts, :provider_config, %{handler: handler, models: models})
+      }
+
+      sid = "parent-wrong-id-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
+      assert {:ok, _} = submit(env, sid, "wrong-model-id", "1", "delegate")
+      assert_receive {:invalid_model_result, true, text}, 2_000
+      assert text =~ "fake:small"
+      assert text =~ "provider:model ID (not model:provider)"
+
+      refute Enum.any?(
+               Catalog.list_sessions(env.catalog_table),
+               &(get_in(&1, [:parent, :session_id]) == sid)
+             )
+    end
+
+    test "advertises cheaper choices and runs the requested model and thinking rather than inheriting" do
+      owner = self()
+
+      handler = fn req, _emit ->
+        case {first_user_text(req), tool_messages(req)} do
+          {"delegate", []} ->
+            spec = Enum.find(req.tools, &(&1.name == "subagent"))
+            send(owner, {:tool_description, spec.description})
+
+            delegate("choose-small", %{
+              "mode" => "wait",
+              "prompt" => "small job",
+              "model" => "fake:small",
+              "thinking" => "low"
+            })
+
+          {"small job", []} ->
+            send(owner, {:child_settings, req.model, req.thinking})
+            {:ok, %{content: [%{type: "text", text: "done"}]}}
+
+          {"delegate", [_]} ->
+            {:ok, %{content: [%{type: "text", text: "finished"}]}}
+        end
+      end
+
+      models = [
+        %{
+          id: "fake:coder",
+          supports_tools: true,
+          price_per_million_tokens: %{input: 10, output: 20}
+        },
+        %{
+          id: "fake:small",
+          supports_tools: true,
+          price_per_million_tokens: %{input: 1, output: 2}
+        }
+      ]
+
+      env = start_env(handler, provider_config: %{handler: handler, models: models})
+
+      env = %{
+        env
+        | opts: Keyword.put(env.opts, :provider_config, %{handler: handler, models: models})
+      }
+
+      sid = "parent-model-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
+      assert {:ok, _} = submit(env, sid, "model-selection", "1", "delegate")
+
+      assert_receive {:tool_description, description}, 2_000
+      assert description =~ "fake:small"
+      assert description =~ "lower published input and output prices"
+      assert_receive {:child_settings, "fake:small", "low"}, 2_000
+
+      assert %{status: "done"} =
+               wait_until(fn ->
+                 {:ok, sub} = Daemon.get_submission(sid, "model-selection", env.opts)
+                 if sub.status == "done", do: sub
+               end)
+
+      assert {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{}, env.opts)
+      result = Enum.find(items, &(&1.kind == "tool_result"))
+      assert result.data["details"]["model"] == "fake:small"
+      assert result.data["details"]["thinking"] == "low"
+    end
+
+    test "rejects known unavailable models without creating a child" do
+      owner = self()
+
+      handler = fn req, _emit ->
+        case {first_user_text(req), tool_messages(req)} do
+          {"delegate", []} ->
+            delegate("unavailable", %{
+              "prompt" => "do not start",
+              "model" => "fake:unavailable"
+            })
+
+          {"delegate", [result]} ->
+            send(owner, {:model_rejected, result.is_error, hd(result.content).text})
+            {:ok, %{content: [%{type: "text", text: "finished"}]}}
+
+          {"do not start", _} ->
+            flunk("unavailable model spawned a child")
+        end
+      end
+
+      models = [
+        %{id: "fake:coder", supports_tools: true},
+        %{id: "fake:unavailable", supports_tools: true, unavailable_reason: "Sign-in required"}
+      ]
+
+      env = start_env(handler, provider_config: %{handler: handler, models: models})
+
+      env = %{
+        env
+        | opts: Keyword.put(env.opts, :provider_config, %{handler: handler, models: models})
+      }
+
+      sid = "parent-unavailable-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
+      assert {:ok, _} = submit(env, sid, "model-rejection", "1", "delegate")
+
+      assert_receive {:model_rejected, true, message}, 2_000
+      assert message =~ "Sign-in required"
+
+      refute Enum.any?(Catalog.list_sessions(env.catalog_table), fn entry ->
+               get_in(entry, [:parent, :session_id]) == sid
+             end)
     end
   end
 

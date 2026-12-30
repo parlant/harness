@@ -52,8 +52,24 @@ non-mutating, coordinator-managed tool. Its standalone `execute/2` returns
 | `await` | Park on an existing child's `request_id`, or the latest eligible request tracked in the parent's tool memos. Requires `session_id`; it does not select the child's globally latest submission. |
 | `steer` | Submit steering input to a busy direct child and return its receipt; an idle child is an error. Requires `session_id` and `prompt`. |
 | `abort` | Send a conversation-wide abort to the direct child's root conversation, optionally with `reason`. Requires `session_id`. |
+| `models` | List up to 20 currently cataloged, tool-capable `provider:model` IDs, optionally filtered by `query`; reports USD per million input/output tokens when known, reasoning support, and context size. No child is created. |
 
 `title`, `cwd`, `model`, `thinking`, and `read_only` configure new spawns.
+An omitted model or thinking level inherits the parent's current conversation settings;
+no automatic cheaper-model selection occurs. The direct tool describes the exact
+`provider:model` format and, when catalog prices permit a comparison, offers a
+bounded list of available, tool-capable alternatives whose published input **and**
+output rates are lower than the parent's. Unknown parent pricing is explicitly
+labeled unverified. Code Mode includes this hint in its authorized execution
+prompt. This is guidance, not a cost guarantee or a credential check: known
+unavailable/non-tool catalog entries are rejected before creating a child. An
+unlisted explicit ID is accepted only when ReqLLM resolves it (including a
+configured compatible model); unknown IDs fail with up to three similar
+available candidates. A provider with no catalog rejects unknown explicit IDs
+rather than silently inheriting. Proficiency has no defensible universal rating
+in the current catalog: reasoning support and context size are shown as
+capability indicators, not a ranking. Supplying `model` or `thinking` for an
+existing child is rejected rather than silently ignored.
 `wait`/`start` use normal `submit` with `when_busy: follow_up`, `when_idle: start`;
 `steer` uses `when_busy: steer`, `when_idle: reject`. There is no separate
 `subagent_signal` tool or command. External callers use ordinary commands and

@@ -16,7 +16,7 @@ defmodule H.Tools.Subagent do
 
   @impl true
   def description do
-    "Spawn or coordinate a child session (wait, start, await, steer, abort). For parallel edits, prepare separate Git worktrees with bash and pass each child its own cwd. Use read_only for shared-directory exploration."
+    "Spawn or coordinate a child session (wait, start, await, steer, abort) or list model choices (mode=models, optional query; no child started). Use exact provider:model IDs, never model:provider. New spawns inherit this conversation's model and thinking unless explicitly set. For simpler tasks, consider a lower-priced tool-capable model; catalog prices are not quality benchmarks and there is no automatic downgrade. Existing children keep their own settings. For parallel edits, prepare separate Git worktrees with bash and pass each child its own cwd. Use read_only for shared-directory exploration."
   end
 
   @impl true
@@ -26,9 +26,9 @@ defmodule H.Tools.Subagent do
       "properties" => %{
         "mode" => %{
           "type" => "string",
-          "enum" => ["wait", "start", "await", "steer", "abort"],
+          "enum" => ["wait", "start", "await", "steer", "abort", "models"],
           "description" =>
-            "Execution mode: wait (default, spawn/follow-up and await answer), start (spawn/follow-up asynchronously), await (wait for a started child submission), steer (deliver steering input to a busy child), or abort (cancel active child work)."
+            "Execution mode: wait (default, spawn/follow-up and await), start (spawn/follow-up asynchronously), await (observe a submission), steer (message a busy child), abort (cancel child work), or models (list available tool-capable provider:model IDs, prices and capability indicators; no child spawned)."
         },
         "prompt" => %{
           "type" => "string",
@@ -57,17 +57,24 @@ defmodule H.Tools.Subagent do
           "description" =>
             "New spawns only. Existing absolute directory in the parent's environment. Defaults to the parent's session workspace. Pass the root of a separate Git worktree for parallel mutations; this tool does not create worktrees."
         },
+        "query" => %{
+          "type" => "string",
+          "maxLength" => 80,
+          "description" =>
+            "Optional case-insensitive ID substring filter for mode=models; results are bounded, refine to see more."
+        },
         "model" => %{
           "type" => "string",
           "minLength" => 1,
+          "maxLength" => 256,
           "description" =>
-            "Model identifier for a new child subsession (defaults to parent conversation model)."
+            "Exact provider:model ID for a NEW child, not model:provider. Use mode=models (optional query) to inspect catalog USD input/output prices and capability indicators. Omit to inherit the parent model; existing children cannot be reconfigured. Unknown catalog IDs report similar candidates; unlisted ReqLLM IDs that resolve remain allowed."
         },
         "thinking" => %{
           "type" => "string",
           "minLength" => 1,
           "description" =>
-            "Thinking level for a new child subsession (defaults to parent conversation thinking level)."
+            "Thinking level for a NEW child (defaults to parent conversation thinking level). Set it explicitly if a simpler task needs less reasoning. Does not reconfigure an existing child."
         },
         "read_only" => %{
           "type" => "boolean",
