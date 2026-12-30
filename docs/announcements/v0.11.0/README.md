@@ -1,10 +1,17 @@
 # H 0.11.0 release preparation
 
-**Status: 0.11.0 native release and Hex published; both mirrors and isolated
-upgrade verified. Website promotion is in progress.** Native publication took
-place December 29 at 23:59 UTC; independent verification completed December 30.
-The owner authorized H.app publication after publishing Hex. The original
-preparation record below is historical, not the current publication checklist.
+**Status: 0.11.0 native release, Hex and both websites published and verified.**
+Native publication took place December 29 at 23:59 UTC; independent verification
+and website deployment completed December 30. The owner authorized H.app
+publication after publishing Hex. The original preparation record below is
+historical, not the current publication checklist.
+
+Promotion commit `e6210fa80a40ca3f4b3f4ba8e88fb0a8848105c1` passed all five test
+jobs and both Cloudflare deploys in
+[pipeline 3262126002](https://gitlab.com/parlant-co/harness/-/pipelines/3262126002).
+Both live domains, their install/release pages, checksums/installer links and the
+latest Sparkle feed were verified at 00:14 UTC. No further owner publishing
+command is required.
 
 ## Publication verification
 
