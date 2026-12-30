@@ -1,6 +1,11 @@
 # H 0.11.0 — Live Code Mode and branch-aware workspaces
 
-Release candidate; not published. Public downloads remain on 0.10.0.
+Published December 29, 2026: [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.11.0),
+[GitHub](https://github.com/parlant/harness/releases/tag/v0.11.0),
+[hiness on Hex](https://hex.pm/packages/hiness/0.11.0) and
+[HexDocs](https://hiness.hexdocs.pm/0.11.0/overview.html).
+Both websites were deployed and verified December 30. See the
+[publication summary](README.md) for the exact tag, evidence and CI publication exception.
 
 ## Live async Code Mode
 
@@ -80,6 +85,10 @@ No persistence or transport dependency is added.
 
 Back up the data directory and let active work finish before upgrading. Do not
 downgrade a store while Code Mode invocations or child-cleanup obligations are
-active. The signed 0.10.0 → 0.11.0 app/Sparkle upgrade, permission continuity and
-three-platform native distribution checks remain publication gates, not claims
-established by source tests.
+active. The three native target builds and published artifacts passed the checks
+recorded in the [publication evidence](../../../websites/shared/docs/v0.11.0-promotion-preparation.md).
+On macOS arm64, an isolated signed shell-installer upgrade from 0.10.0 preserved
+exact display-only history, and the Sparkle enclosure verified against the
+previous app's key. **Interactive Sparkle installation/relaunch and protected-folder
+permission persistence were not exercised.** No active/ambiguous-effect upgrade,
+all-supported-macOS coverage or downgrade guarantee is claimed.

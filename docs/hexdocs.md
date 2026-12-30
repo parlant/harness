@@ -10,7 +10,7 @@ For binary installation (`hi`, `h-daemon`, `hiweb`, `H.app`), interactive walkth
 
 ## Why `:harness`
 
-- **Durable branched sessions**: Every session is backed by an append-only WAL and snapshots (`H.Storage.File`). Conversations branch without copying transcripts, and interrupted work recovers cleanly across daemon restarts without replaying unsafe external side effects.
+- **Durable branched sessions**: The default `H.Storage.File` backend uses an append-only WAL and snapshots. Conversations branch without copying transcripts; recovery uses committed intent and replay policy, leaving unsafe interrupted effects interrupted rather than replaying them.
 - **Process-per-session runtime**: Each active session runs under `H.Session.Supervisor` with explicit state transitions, workspace leasing (`H.WorkspaceLease`), cooperative draining, and idle unloading.
 - **Multi-client by design**: Terminal (`hi`), web (`hiweb`), and in-VM Elixir callers share the same conversation over `H.Daemon` or local HTTP/SSE; disconnecting a client never stops a run.
 - **Pluggable OTP contracts**: Implement `H.Extension`, `H.Harness`, `H.Tool`, `H.Storage`, `H.Provider`, `H.Provider.AccountPolicy`, or `H.ExecutionEnv` to customize behavior without forking the daemon.
@@ -19,9 +19,10 @@ For binary installation (`hi`, `h-daemon`, `hiweb`, `H.app`), interactive walkth
 
 Use Elixir 1.20, Erlang/OTP 29, and Rust/Cargo 1.91+ with a native linker to build the Scandir NIF. Add this dependency to `mix.exs` and run `mix deps.get`. The dependency key is the OTP application (`:harness`); `hex: :hiness` selects the package on Hex.
 
-This reference targets **0.11.0**. Before that version is published, use the
-[latest published package](https://hex.pm/packages/hiness) and its matching
-versioned documentation rather than assuming a source candidate is available.
+This reference targets **0.11.0**, published as
+[hiness 0.11.0 on Hex](https://hex.pm/packages/hiness/0.11.0) with
+[versioned API documentation](https://hiness.hexdocs.pm/0.11.0/overview.html).
+Use documentation matching the version in your application's lockfile.
 
 ```elixir
 def deps do

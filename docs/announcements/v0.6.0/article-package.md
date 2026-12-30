@@ -11,6 +11,10 @@ updated: 2026-11-30
 
 # Personal article package for H 0.6.0
 
+> **Historical editorial handoff (November 30, 2026).** Release publication does
+> not establish that these assets, approvals or editorial gates were completed.
+> The draft and checklist below remain a preparation record; see [package status](README.md).
+
 This handoff follows the `www.lukasrieder.com` editorial and Show and tell contracts inspected on 2026-11-30. Stage the eventual draft in that repository's `_drafts/` with no publication date, `review_status: awaiting-human-review`, `tags: [show-and-tell, elixir, otp, rust, coding-agents, open-source]`, `series: show-and-tell`, and `privacy: public-safe`. Do not move it to `_posts/` until every publish-gate item passes and Lukas explicitly approves the rendered article.
 
 ## Editorial direction

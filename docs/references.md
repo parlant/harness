@@ -1,6 +1,13 @@
 # Design references
 
-Pinned source links are design inputs, not runtime dependencies or descriptions of implemented H features.
+Pinned source links are design inputs, not runtime dependencies or descriptions of implemented H features. They identify the reviewed revisions; they do not assert that upstream still recommends the same design or that external links were rechecked in this audit.
+
+For implemented behavior, start with [H's architecture](architecture.md),
+[the consolidated Code Mode guide](architecture/code-mode.md), and
+[release records](announcements/README.md). The research comparisons below are
+point-in-time analyses: a gap or proposal there is not a current feature-status
+claim. Local transcripts preserve source context; proposals need their own
+implementation and verification evidence.
 
 ## Pi Durable
 

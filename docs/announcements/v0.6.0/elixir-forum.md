@@ -9,6 +9,9 @@ derived_from: docs/announcements/v0.6.0/article-package.md
 
 # H 0.6.0: separate lifetimes for sessions, Workspace scans, and optional hiweb views
 
+> **Historical forum draft.** Preserved from the 0.6.0 preparation, not approved
+> publication copy or evidence of a live post. See [package status](README.md).
+
 Hi Elixir Forum,
 
 I'm preparing H 0.6.0. H is a local Elixir/OTP daemon for coding-agent sessions, paired with a Rust terminal client (`hi`) and a Phoenix LiveView workbench (`hiweb`).

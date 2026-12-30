@@ -1,5 +1,9 @@
 # H v0.7.1 — patch release candidate
 
+> **Historical, unpublished candidate.** The macOS bundle failed before signing
+> and the pipeline was canceled, as recorded in the [0.7.2 handoff](../v0.7.2/release-notes.md).
+> This is not a published release; see the [release-record index](../README.md).
+
 Base: v0.7.0. Scope: H.app update-dialog release notes, web workbench presentation/copy fixes, daemon network bind preflight, and a Plug security patch. No domain storage or provider behavior changes are intended.
 
 - The Sparkle update dialog includes this version's changelog rather than only a link to the release page. Future appcast generation fails if neither version-specific notes nor a published ledger entry with highlights exists. This does not retroactively alter the already published v0.7.0 appcast.

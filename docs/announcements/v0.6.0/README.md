@@ -1,5 +1,11 @@
 # H 0.6.0 publication package
 
+> **Historical preparation and editorial drafts.** The status and unchecked gates
+> below describe the pre-tag stage. The [shared release ledger](../../../websites/shared/data/releases.yml)
+> records 0.6.0 publication on December 1, 2026; it does not establish publication
+> or approval of this article or social copy. See the [release-record index](../README.md)
+> for later releases.
+
 Status: **draft, awaiting owner approval**. The notes and social copy describe the candidate at the repository `HEAD` after `v0.5.3`. They do not state that 0.6.0 is tagged, published on Hex, or available as a download. Follow [the release procedure](../../releasing.md); do not publish from this directory.
 
 ## Confirmed source scope

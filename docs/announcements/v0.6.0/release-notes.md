@@ -1,5 +1,9 @@
 # H 0.6.0 release notes draft
 
+> **Historical release-copy draft.** The candidate statements and publication
+> checklist below are preserved from preparation. The release was subsequently
+> published; see the [package status](README.md) and [release-record index](../README.md).
+
 **Proposed title:** Faster Workspace browsing, provider visibility, and optional hiweb analytics
 
 H 0.6.0 makes the local Workspace picker useful sooner in large directories. It streams bounded directory batches through the source-built Scandir NIF, paints folders before project-marker enrichment finishes, and can reuse a short-lived completed listing from Scandir 0.2.0. H still owns admission, filtering, deadlines and metadata work in Elixir. A blocked native filesystem call remains uninterruptible until the OS returns it.

@@ -1,5 +1,12 @@
 # H 0.11.0 release candidate handoff
 
+> **Historical, superseded preparation.** The status, protocol version and gates
+> below belong to the original sequential-plan candidate, not the published live
+> bridge. See the [completed publication summary](README.md) and
+> [later pre-publication records](pre-publication.md). “Remain on 0.10.0” describes
+> that earlier stage. This document is not a current Code Mode contract; use the
+> [consolidated guide](../../architecture/code-mode.md).
+
 **Status: original candidate superseded by subsequent work; not approved for
 tagging or publication.** The evidence below describes the original preparation.
 Progressive discovery and concurrent main changes require a fresh exact-SHA release

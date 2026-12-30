@@ -1,5 +1,9 @@
 # H v0.9.0 — release candidate
 
+> **Historical candidate notes.** “Not yet published” below describes preparation.
+> The [shared release ledger](../../../websites/shared/data/releases.yml) records
+> publication on December 25, 2026. See the [historical handoff](README.md).
+
 Base: v0.8.0. This source candidate is **not yet tagged, published, or available as a verified download**. Keep the public release ledger and download links at the last verified release until artifacts are checked.
 
 ## Session-history fixes

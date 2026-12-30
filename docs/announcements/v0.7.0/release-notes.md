@@ -1,5 +1,10 @@
 # H 0.7.0
 
+> **Historical candidate notes.** The rollout instructions below describe the
+> preparation stage. The [shared release ledger](../../../websites/shared/data/releases.yml)
+> records publication on December 21, 2026. See the [release-record index](../README.md)
+> for later releases.
+
 Draft for publication after verification. Base release: `v0.6.0`; source scope: `git log --no-merges v0.6.0..HEAD` on the release candidate.
 
 ## Models stay current between app updates

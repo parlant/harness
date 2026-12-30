@@ -1,5 +1,9 @@
 # H v0.7.2 — patch release candidate
 
+> **Historical candidate notes.** The gates below describe preparation, not
+> outstanding publication tasks. The [shared release ledger](../../../websites/shared/data/releases.yml)
+> records publication on December 22, 2026. See the [release-record index](../README.md).
+
 Base: v0.7.0. The v0.7.1 tag did not publish a release: its macOS bundle failed before signing, and the pipeline was canceled. Scope: H.app update-dialog release notes, web workbench presentation/copy fixes, queued manual compaction, simpler extension examples, daemon network bind preflight, and a Plug security patch. The compaction command now persists a waiting task and schedules it before follow-up inputs; provider transport and session-history formats are unchanged.
 
 - The Sparkle update dialog includes this version's changelog rather than only a link to the release page. Future appcast generation fails if neither version-specific notes nor a published ledger entry with highlights exists. This does not retroactively alter the already published v0.7.0 appcast.

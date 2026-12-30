@@ -1,5 +1,10 @@
 # 0.11.0 Code Mode native review
 
+> **Historical review, not a current advisory scan.** This December 29 disposition
+> predates signed-artifact verification and publication; those later results and
+> their GUI/TCC limits are in the [publication record](README.md). References below
+> to outstanding platform or notice gates describe the review's original scope.
+
 Review performed 2026-12-29 UTC (local worktree dated 2026-12-30), macOS arm64,
 Rust/Cargo 1.100.0. Scope: optional native Code Mode runner, not the published
 Hex source/runtime. No `.ex` changes, new dependencies, global installation,

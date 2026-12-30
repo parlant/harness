@@ -1,5 +1,9 @@
 # hiness 0.3.0 on Hex: a local Elixir/OTP daemon for coding-agent sessions
 
+> **Historical announcement copy for 0.3.0.** Retained as written, not a current
+> installation guide or evidence that this forum post was published. See the
+> [release-record index](README.md) for later releases.
+
 Hi Elixir Forum!
 
 I built H because I wanted to close my terminal in the middle of a coding-agent run without stopping it. Now I can start a session in `hi`, close the client, and pick up the same conversation in the Phoenix LiveView workbench. The daemon keeps running; the terminal and browser are two ways to work with it.

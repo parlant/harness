@@ -9,6 +9,9 @@ derived_from: docs/announcements/v0.6.0/article-package.md
 
 # LinkedIn draft
 
+> **Historical social draft.** Preserved from the 0.6.0 preparation, not approved
+> publication copy or evidence of a live post. See [package status](README.md).
+
 A coding-agent run often starts in a terminal, then becomes easier to follow or review in a browser. In H, closing the terminal does not end the run because neither client owns the session. The local daemon does.
 
 For H 0.6.0, I wrote up the design trade-off behind that workflow: continuity comes less from keeping every process alive than from giving durable work, navigation, and views separate lifetimes.

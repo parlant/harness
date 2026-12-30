@@ -1,5 +1,9 @@
 # H v0.8.0 — release candidate
 
+> **Historical candidate notes.** “Not published” below describes preparation.
+> The [shared release ledger](../../../websites/shared/data/releases.yml) records
+> publication on December 23, 2026. See the [historical handoff](README.md).
+
 Base: v0.7.2. This candidate adds a shell-accessible HTTPS MCP API client. It is **not tagged, published, or available as a verified download**. Public website version and download links remain at their previously published values until release verification and approval.
 
 - Run `hi-mcp` or `hi mcp` to inspect configured remote MCP servers, discover advertised tools, and call a tool with JSON arguments. The bundled CLI is available to an agent through H's existing `bash` tool, **not** through a new registered H model tool.

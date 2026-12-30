@@ -1,6 +1,12 @@
 # H v0.10.0 release handoff
 
-**Status: published.** Native artifacts were published on December 25, 2026; the owner published hiness 0.10.0 and HexDocs on December 26. Release tag `v0.10.0` points to `60f9841057a7b2d5779248c3377268ea3b780db3`. Both sites advertise 0.10.0. See the [verification record](../../../websites/shared/docs/v0.10.0-promotion-preparation.md) for publication and testing evidence.
+**Status: published.** Native artifacts were published on December 25, 2026;
+the owner published hiness 0.10.0 and HexDocs on December 26. Release tag
+`v0.10.0` points to `60f9841057a7b2d5779248c3377268ea3b780db3`. Both sites were
+promoted to 0.10.0 during that rollout; [0.11.0](../v0.11.0/README.md) later
+superseded it as the advertised release. See the
+[verification record](../../../websites/shared/docs/v0.10.0-promotion-preparation.md)
+for publication and testing evidence.
 
 ## Preparation record
 
