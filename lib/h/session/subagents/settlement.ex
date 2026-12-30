@@ -119,6 +119,8 @@ defmodule H.Session.Subagents.Settlement do
               "child_session_id" => child_sid,
               "request_id" => child_req_id,
               "mode" => memos["mode"],
+              "model" => memos["model"],
+              "thinking" => memos["thinking"],
               "diagnostic" => diagnostic
             }
             |> Enum.reject(fn {_k, v} -> is_nil(v) end)
@@ -187,6 +189,7 @@ defmodule H.Session.Subagents.Settlement do
       "mode" => memos["mode"],
       "cwd" => memos["cwd"],
       "model" => memos["model"],
+      "thinking" => memos["thinking"],
       "read_only" => memos["read_only"] == true,
       "at_entry_id" => if(memos["at_entry_id"], do: to_string(memos["at_entry_id"]), else: nil)
     }

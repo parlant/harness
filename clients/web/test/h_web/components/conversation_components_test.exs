@@ -232,8 +232,8 @@ defmodule HWeb.ConversationComponentsTest do
 
       assert LazyHTML.query(doc, ".subagent-card-title") |> LazyHTML.text() == "Check tests"
 
-      assert LazyHTML.query(doc, ".subagent-card-head .badge") |> LazyHTML.text() ==
-               "subagentrunning"
+      assert LazyHTML.query(doc, ".subagent-card-head .badge") |> LazyHTML.text() == "running"
+      assert LazyHTML.query(doc, ".subagent-model-profile") |> LazyHTML.to_tree() == []
 
       preview = LazyHTML.query(doc, ".subagent-card-preview") |> LazyHTML.text()
       assert String.length(preview) == 160
@@ -246,6 +246,73 @@ defmodule HWeb.ConversationComponentsTest do
                ["25"]
 
       assert LazyHTML.query(doc, ".subagent-card a, details[open]") |> LazyHTML.to_tree() == []
+    end
+
+    test "shows the selected provider, model and thinking level when available" do
+      doc =
+        render_component(&ConversationComponents.subagent_card/1,
+          id: "model-subagent",
+          card: %{
+            title: "Audit",
+            prompt: "Check the UI",
+            status: "running",
+            child_id: nil,
+            entry_id: "15",
+            model: "openai/example-model",
+            thinking: "high"
+          },
+          model_groups: %{
+            "openai" => [
+              %{id: "openai/example-model", name: "Example Model", provider_name: "OpenAI"}
+            ]
+          }
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.query(doc, ".subagent-model-profile") |> LazyHTML.text() |> String.trim() ==
+               "OpenAI · Example Model · High"
+
+      assert LazyHTML.query(doc, ".subagent-card-head .badge") |> LazyHTML.text() == "running"
+    end
+
+    test "falls back to known provider prefixes when the model catalogue is unavailable" do
+      doc =
+        render_component(&ConversationComponents.subagent_card/1,
+          id: "known-model-subagent",
+          card: %{
+            title: "Audit",
+            prompt: "Check the UI",
+            status: "done",
+            child_id: nil,
+            entry_id: "15",
+            model: "openai_codex:gpt-5.4",
+            thinking: "high"
+          }
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.query(doc, ".subagent-model-profile") |> LazyHTML.text() |> String.trim() ==
+               "OpenAI Codex · openai_codex:gpt-5.4 · High"
+    end
+
+    test "falls back to the model identifier without guessing a provider" do
+      doc =
+        render_component(&ConversationComponents.subagent_card/1,
+          id: "unknown-model-subagent",
+          card: %{
+            title: "Audit",
+            prompt: "Check the UI",
+            status: "done",
+            child_id: nil,
+            entry_id: "15",
+            model: "custom/model",
+            thinking: "xhigh"
+          }
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.query(doc, ".subagent-model-profile") |> LazyHTML.text() |> String.trim() ==
+               "custom/model · Extra high"
     end
   end
 

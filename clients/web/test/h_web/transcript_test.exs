@@ -282,6 +282,81 @@ defmodule HWeb.TranscriptTest do
   end
 
   describe "subagent tool_call and tool_result projection" do
+    test "keeps the selected model and thinking through live and settled subagent cards" do
+      call = %{
+        "id" => "call",
+        "name" => "subagent",
+        "arguments" => %{"prompt" => "Audit", "model" => "openai/example", "thinking" => "high"}
+      }
+
+      {:ok, [%{"subagent" => waiting}], snapshot} =
+        Transcript.apply_snapshot(Transcript.new(), %{
+          "seq" => 1,
+          "entries" => [
+            %{"id" => "2", "kind" => "assistant", "data" => %{"tool_calls" => [call]}}
+          ],
+          "docs" => %{
+            "live" => %{
+              "tools" => %{
+                "call" => %{
+                  "id" => "call",
+                  "name" => "subagent",
+                  "status" => "waiting",
+                  "model" => "openai/example",
+                  "thinking" => "high"
+                }
+              }
+            }
+          }
+        })
+
+      assert %{model: "openai/example", thinking: "high", status: "waiting"} = waiting
+
+      {:ok, [], settled} =
+        Transcript.apply_commit(snapshot, %{
+          "seq" => 2,
+          "appended_entries" => [
+            %{
+              "id" => "3",
+              "kind" => "tool_result",
+              "data" => %{
+                "name" => "subagent",
+                "tool_call_id" => "call",
+                "details" => %{"model" => "openai/example", "thinking" => "high"}
+              }
+            }
+          ],
+          "doc_ops" => %{"live" => [["replace", %{}]]}
+        })
+
+      assert %{"subagent" => %{model: "openai/example", thinking: "high", status: "done"}} =
+               settled.subagent_rows["subagent-call-2-0"]
+    end
+
+    test "does not attribute spawn-only model arguments to an existing child" do
+      call = %{
+        "id" => "call",
+        "name" => "subagent",
+        "arguments" => %{
+          "mode" => "await",
+          "session_id" => "child",
+          "model" => "openai/parent-model",
+          "thinking" => "high"
+        }
+      }
+
+      {:ok, [%{"subagent" => card}], _} =
+        Transcript.apply_snapshot(Transcript.new(), %{
+          "seq" => 1,
+          "entries" => [
+            %{"id" => "2", "kind" => "assistant", "data" => %{"tool_calls" => [call]}}
+          ],
+          "docs" => %{"live" => %{}}
+        })
+
+      assert %{child_id: "child", model: nil, thinking: nil} = card
+    end
+
     test "keeps parked subagents in their own cards without adding activity rows or a spinner" do
       {:ok, rows, t1} =
         Transcript.apply_snapshot(Transcript.new(session_id: "p1", conversation_id: "1"), %{

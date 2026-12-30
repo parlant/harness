@@ -2,7 +2,7 @@ defmodule HWeb.ConversationComponents do
   @moduledoc "Stateless rendering for committed messages and in-flight conversation activity."
   use HWeb, :html
 
-  alias HWeb.{Activity, CodeMode, Markdown}
+  alias HWeb.{Activity, AgentSettings, CodeMode, Markdown}
 
   def message?(%{"kind" => "user"}), do: true
 
@@ -547,6 +547,7 @@ defmodule HWeb.ConversationComponents do
   attr(:id, :string, required: true)
   attr(:card, :map, required: true)
   attr(:child, :map, default: nil)
+  attr(:model_groups, :map, default: %{})
   attr(:can_fork?, :boolean, default: false)
   attr(:active_task_id, :string, default: nil)
 
@@ -574,6 +575,7 @@ defmodule HWeb.ConversationComponents do
         status: status,
         status_class: status_class,
         status_icon: subagent_status_icon(status),
+        model_profile: subagent_model_profile(card, assigns.model_groups),
         abortable_task_id: assigns.active_task_id
       )
 
@@ -597,8 +599,10 @@ defmodule HWeb.ConversationComponents do
         <article class="entry-card">
           <div class="subagent-card">
             <div class="subagent-card-head">
-              <span class="badge mono">subagent</span>
               <span class={["badge mono subagent-status-pill", @status_class]}>{@status}</span>
+              <span :if={@model_profile} class="subagent-model-profile mono" title={@model_profile}>
+                {@model_profile}
+              </span>
               <button
                 :if={@abortable_task_id}
                 id={"abort-subagent-#{@abortable_task_id}"}
@@ -720,6 +724,37 @@ defmodule HWeb.ConversationComponents do
       aria-label={if @status == :retrying, do: "Retrying", else: "Working"}
     />
     """
+  end
+
+  defp subagent_model_profile(%{model: model, thinking: thinking}, groups)
+       when is_binary(model) do
+    match =
+      Enum.find_value(groups, fn {provider, models} ->
+        if found = Enum.find(models, &(&1.id == model)), do: {provider, found}
+      end)
+
+    {provider, label} =
+      case match do
+        {provider, found} -> {AgentSettings.provider_label(provider, [found]), found.name}
+        nil -> {subagent_provider_from_id(model), model}
+      end
+
+    [provider, label, if(is_binary(thinking), do: AgentSettings.thinking_label(thinking))]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp subagent_model_profile(_, _), do: nil
+
+  defp subagent_provider_from_id(model) do
+    case String.split(model, [":", "/"], parts: 2) do
+      [provider, _]
+      when provider in ~w(openai openai_codex anthropic google google_vertex deepseek openrouter) ->
+        AgentSettings.provider_label(provider, [])
+
+      _ ->
+        nil
+    end
   end
 
   defp subagent_status_icon(status) when status in ["pending", "running", "sleeping", "retrying"],

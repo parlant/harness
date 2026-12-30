@@ -15,6 +15,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :entries, :any, required: true
   attr :review_link_fn, :any, required: true
   attr :catalog_by_id, :map, required: true
+  attr :model_groups, :map, default: %{}
   attr :can_fork_entries?, :boolean, default: false
   attr :ephemeral_live, :map, required: true
   attr :inbox, :list, required: true
@@ -53,6 +54,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
             session_id={@session_id}
             review_link={@review_link_fn}
             catalog_by_id={@catalog_by_id}
+            model_groups={@model_groups}
             can_fork?={@can_fork_entries?}
           />
         </div>
@@ -84,6 +86,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :session_id, :string, required: true
   attr :review_link, :any, required: true
   attr :catalog_by_id, :map, required: true
+  attr :model_groups, :map, default: %{}
   attr :can_fork?, :boolean, default: false
 
   def transcript_row(%{entry: %{"activity" => activity}} = assigns)
@@ -109,6 +112,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
       card={@card}
       active_task_id={@card.active_task_id}
       child={@child}
+      model_groups={@model_groups}
       can_fork?={@can_fork?}
     />
     """

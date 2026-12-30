@@ -365,6 +365,7 @@ defmodule H.Session.Subagents.Dispatch do
                   "mode" => "start",
                   "cwd" => memos["cwd"],
                   "model" => memos["model"],
+                  "thinking" => memos["thinking"],
                   "read_only" => memos["read_only"]
                 },
                 is_error: false,
@@ -654,8 +655,9 @@ defmodule H.Session.Subagents.Dispatch do
       "child_request_id" => "sub:#{state.session_id}:#{task.id}",
       "at_entry_id" => task.checkpoint["assistant_entry_id"],
       "cwd" => if(target, do: target.cwd, else: args["cwd"]),
-      "model" => args["model"] || agent["model"],
-      "thinking" => args["thinking"] || agent["thinking"],
+      "model" =>
+        if(target, do: nil, else: args["model"] || agent["model"] || state.default_model),
+      "thinking" => if(target, do: nil, else: args["thinking"] || agent["thinking"] || "medium"),
       "read_only" => args["read_only"] == true,
       "title" => args["title"],
       "prompt" => args["prompt"]
@@ -808,7 +810,9 @@ defmodule H.Session.Subagents.Dispatch do
         status: "waiting",
         child_session_id: child_sid,
         mode: mode,
-        task_id: waiting_task.id
+        task_id: waiting_task.id,
+        model: waiting_task.memos["model"],
+        thinking: waiting_task.memos["thinking"]
       })
 
     state =
@@ -857,7 +861,9 @@ defmodule H.Session.Subagents.Dispatch do
         status: "running",
         child_session_id: memos["child_session_id"],
         mode: memos["mode"],
-        task_id: tool_task.id
+        task_id: tool_task.id,
+        model: memos["model"],
+        thinking: memos["thinking"]
       })
 
     state =
@@ -1058,7 +1064,7 @@ defmodule H.Session.Subagents.Dispatch do
            child_session_id: child_sid,
            mode: mode,
            task_id: task_id
-         }
+         } = info
        ) do
     existing =
       get_in(live, ["tools", call_id]) ||
@@ -1070,6 +1076,8 @@ defmodule H.Session.Subagents.Dispatch do
       |> maybe_put("task_id", if(task_id, do: to_string(task_id)))
       |> maybe_put("child_session_id", child_sid)
       |> maybe_put("mode", mode)
+      |> maybe_put("model", info[:model])
+      |> maybe_put("thinking", info[:thinking])
 
     tools = Map.get(live || %{}, "tools") || %{}
     Map.put(live || %{}, "tools", Map.put(tools, call_id, updated_slot))

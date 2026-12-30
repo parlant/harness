@@ -23,12 +23,15 @@ defmodule HWeb.SubagentCards do
   def call_event(entry_id, call, index) do
     args = call["arguments"] || call["args"] || call["input"]
     args = if is_map(args), do: args, else: %{}
+    child_id = present(args["session_id"])
 
     %{
       id: "subagent-call-#{entry_id}-#{index}",
       entry_id: entry_id,
       call_id: call["id"],
-      child_id: present(args["session_id"]),
+      child_id: child_id,
+      model: if(is_nil(child_id), do: present(args["model"])),
+      thinking: if(is_nil(child_id), do: present(args["thinking"])),
       title: present(args["title"]),
       prompt: present(args["prompt"]),
       status: nil
@@ -50,6 +53,8 @@ defmodule HWeb.SubagentCards do
           present(data["child_session_id"]) ||
           get_in(previous_slots, [call_id, :child_id]),
       title: present(details["title"]),
+      model: present(details["model"]),
+      thinking: present(details["thinking"]),
       prompt: present(details["prompt"]),
       status:
         cond do
@@ -103,6 +108,8 @@ defmodule HWeb.SubagentCards do
         entry_id: (result && result.entry_id) || event.entry_id,
         child_id: (result && result.child_id) || (slot && slot.child_id) || event.child_id,
         title: event.title || (result && result.title),
+        model: (slot && slot.model) || (result && result.model) || event.model,
+        thinking: (slot && slot.thinking) || (result && result.thinking) || event.thinking,
         prompt: event.prompt || (result && result.prompt),
         active_task_id:
           if(slot && slot.status in ["pending", "running", "sleeping", "retrying", "waiting"],
@@ -118,6 +125,8 @@ defmodule HWeb.SubagentCards do
         %{
           first
           | title: first.title || card.title,
+            model: card.model || first.model,
+            thinking: card.thinking || first.thinking,
             prompt: first.prompt || card.prompt,
             status: card.status,
             active_task_id: card.active_task_id
@@ -132,6 +141,8 @@ defmodule HWeb.SubagentCards do
       {id,
        %{
          child_id: present(slot["child_session_id"]),
+         model: present(slot["model"]),
+         thinking: present(slot["thinking"]),
          status: present(slot["status"]),
          task_id: present(slot["task_id"])
        }}
