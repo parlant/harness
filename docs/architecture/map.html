@@ -12,7 +12,7 @@
 <header><div class="brand"><b class="mark">H</b><div><h1>Architecture atlas</h1><div class="sub">Field guide to the local coding-agent engine</div></div></div>
 <nav aria-label="Focus a diagram"><button data-board="0">01 · Session</button><button data-board="1">02 · Execution</button><button data-board="2">03 · Lifetimes</button></nav></header>
 <main><svg id="map" tabindex="0" aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg"><title id="title">How H runs a coding session</title><desc id="desc">Three diagrams: client connections, the commit and effect cycle, and four different lifetimes. Drag or use arrow keys to pan. Scroll, pinch or press plus and minus to zoom. Press 0 to see all diagrams.</desc><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8z" fill="#9cb9a9"/></marker></defs><g id="world"></g></svg></main>
-<footer><div class="tools" aria-label="Map controls"><button id="minus" aria-label="Zoom out">−</button><output id="zoom" aria-label="Zoom level"></output><button id="plus" aria-label="Zoom in">+</button><button id="fit">Fit all</button></div><span class="help">Drag to pan · Scroll or pinch to zoom · Select a chapter to recenter</span><a href="../architecture.md">Architecture notes ↗</a></footer>
+<footer><div class="tools" aria-label="Map controls"><button id="minus" aria-label="Zoom out">−</button><output id="zoom" aria-label="Zoom level"></output><button id="plus" aria-label="Zoom in">+</button><button id="fit">Fit all</button></div><span class="help">Drag to pan · Scroll or pinch to zoom · Select a chapter to recenter</span><nav aria-label="Architecture notes"><a href="../architecture.md">Overview</a> · <a href="subagents.md">Subagents</a> · <a href="code-mode.md">Code Mode</a> · <a href="macos-permissions.md">macOS permissions</a></nav></footer>
 <script>
 'use strict';
 const map = document.querySelector('#map'), world = document.querySelector('#world');
@@ -40,29 +40,29 @@ function card(g,x,y,w,h,color,tag,title,lines) {
 }
 function arrow(g,d){ el(g,'path',{d,class:'signal'}); }
 function note(g,str){ el(g,'path',{d:'M34 468H1026',stroke:'#3c5047'}); text(g,35,500,'aside',str); }
-const a = board(0,'SESSION','Two interfaces. One session.','The engine owns the run. A client can leave, reconnect, or follow the same conversation from another screen.');
+const a = board(0,'SESSION','Shared engine. Independent clients.','The engine owns the run. A client can leave, reconnect, or follow the same conversation from another screen.');
 card(a,34,156,274,115,blue,'CLIENT / RUST','hi · terminal',['Local JSON API + SSE events']);
-card(a,34,314,274,115,blue,'CLIENT / PHOENIX','Web workbench',['LiveView → in-VM backend']);
+card(a,34,302,274,136,blue,'CLIENT / PHOENIX','Web workbench',['LiveView → backend adapter','In-VM or local HTTP + SSE']);
 arrow(a,'M308 213 H346 V264 H392'); arrow(a,'M308 371 H346 V312 H392');
 card(a,394,219,246,143,mint,'ENGINE / ADMISSION','H.Daemon',['Validate the command.','Route it by session ID.']);
 arrow(a,'M640 289 H737');text(a,661,276,'caption','route');
-card(a,739,205,286,175,mint,'ENGINE / SINGLE WRITER','H.Session.Server',['Order session transitions.','Commit batches of entries,','tasks and documents.']);
+card(a,739,205,286,175,mint,'ENGINE / SINGLE WRITER','H.Session.Server',['Order session transitions.','Commit entries, submissions,','tasks and documents.']);
 note(a,'Client navigation is local. Closing a browser tab or detaching the terminal does not cancel a run.');
-const b = board(1,'EXECUTION','Commit first. Then act.','Follow a generation through the session coordinator. Only the coordinator commits the worker’s outcome.');
+const b = board(1,'EXECUTION','Commit first. Then act.','The coordinator owns durable transitions. Live Code Mode calls are not individually checkpointed.');
 card(b,34,164,305,117,mint,'01 / STAGE','Session coordinator',['Record task intent and policy.']);
 card(b,439,164,586,117,blue,'02 / COMMIT','H.Storage.File',['Per-session CRC-framed log and rename-based snapshots.']);
 arrow(b,'M339 223 H437');text(b,357,211,'caption','batch');
-arrow(b,'M738 281 V330');text(b,752,312,'caption','after commit');
-card(b,439,332,586,116,amber,'03 / DISPATCH','Supervised worker',['H.Context → provider request, or a tool → execution environment.']);
+arrow(b,'M738 281 V320');text(b,752,312,'caption','after commit');
+card(b,439,322,586,126,amber,'03 / EFFECT','Workers and parked waits',['H.Context → provider; tools → execution environment.','Direct waits park; live code retains its worker.']);
 card(b,34,332,305,116,mint,'04 / SETTLE','Session coordinator',['Check attempt; commit outcome.']);
 arrow(b,'M439 390 H341');text(b,357,378,'caption','result');
-note(b,'Recovery reads stored checkpoints. An interrupted write, edit or shell command is not automatically replayed.');
+note(b,'Recovery reads checkpoints, not PubSub messages. Interrupted unsafe effects are not automatically replayed.');
 const c = board(2,'LIFETIMES','Four different questions.','A branch, a task, a process and a cursor can refer to the same run without sharing a lifetime.');
-card(c,34,145,482,140,blue,'01 / HISTORY ANCESTRY','Which entries can I see?',['A fork inherits a visible prefix through one entry.','Later entries on either branch stay on that branch.']);
+card(c,34,145,482,140,blue,'01 / HISTORY ANCESTRY','Which entries can I see?',['A fork inherits a visible prefix through one entry.','Later branch entries stay on their branch.','Subsessions: fresh history + a launch anchor.']);
 card(c,544,145,482,140,amber,'02 / WORK OWNERSHIP','Which run owns this work?',['A generation can own tool-call tasks.','Forking history neither copies nor cancels them.']);
-card(c,34,304,482,140,mint,'03 / OTP SUPERVISION','Which processes restart together?',['A per-session supervisor groups the coordinator','with its task supervisor. Restart is not replay.']);
+card(c,34,304,482,140,mint,'03 / OTP SUPERVISION','Which processes restart together?',['Coordinator + task supervisor restart together.','A subsession has its own supervision boundary.']);
 card(c,544,304,482,140,blue,'04 / CLIENT NAVIGATION','Where am I looking?',['Each client selects its own branch and page.','Moving its cursor does not rewrite shared history.']);
-note(c,'The catalog indexes sessions for browsing; opening an inbox need not load every session coordinator.');
+note(c,'Supervision is not persistence. Catalog browsing need not load every session coordinator.');
 
 // Camera coordinates map world units to CSS pixels; all gestures share the same transform.
 let scale=1, tx=0, ty=0, focused=0;

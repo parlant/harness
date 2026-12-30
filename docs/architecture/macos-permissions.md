@@ -2,8 +2,9 @@
 
 ## Implemented
 
-H.app owns a native entry point and helper, rather than asking users to approve a
-changing release directory:
+H.app ships a native entry point and helper at stable app-relative paths. This
+is an execution/signing boundary, not a claim that H controls macOS permission
+attribution:
 
 - Install and update in place at `/Applications/H.app`.
 - `Contents/MacOS/HApp` is the menu-bar controller (bundle ID
@@ -12,18 +13,19 @@ changing release directory:
   `co.parlant.harness.hi-exec`). It remains the parent of the embedded daemon,
   forwards termination signals to its own child, and preserves its exit status.
 - The embedded standalone bundle's `bin/hi-exec` symlink points to that same
-  executable. `H_FS_EXECUTABLE` selects it for host directory enumeration.
-  Standalone bundles use their adjacent helper; source-checkout runs without
-  that variable use local OTP primitives instead.
+  executable. `H_FS_EXECUTABLE` selects it for snapshot/recursive host directory
+  listings, **not** the progressive Workspace picker. Standalone bundles use
+  their adjacent helper; source-checkout listings without that variable use
+  local OTP primitives instead.
 - OTP's `erlexec` and `beam.smp` remain real, separately signed runtime binaries.
   `hi-exec` does **not** reimplement or rename OTP, inject into it, or claim its
   privileges. Nested Mach-O signing identifiers are explicit and independent of
   release directory names. Production updates must retain the same Developer ID
   team and identifiers; ad-hoc signing cannot promise permission continuity.
 
-A stable pathname is necessary for an understandable setup, not sufficient proof
-of stable TCC authorization. macOS selects the responsible process using its
-attribution/signing rules. It can still name H, hi-exec, erlexec, a runtime, or a
+A stable pathname makes setup understandable; it is not proof of stable TCC
+authorization. macOS selects the responsible process using its attribution and
+signing rules. It can still name H, hi-exec, erlexec, a runtime, or a
 terminal depending on how work was launched. Files opened directly by BEAM or a
 shell are not magically converted into native-helper access. The helper is not a
 sandbox and grants are not agent tool approvals.
@@ -38,29 +40,36 @@ to a BEAM Task would not isolate that shared server.
 Host filesystem operations now avoid that server: metadata and file handles use
 raw APIs; operations without a public raw variant use local `:prim_file`
 primitives. This internal OTP dependency is deliberately confined to
-`H.ExecutionEnv.Host.FileSystem` and covered by a no-file-server regression test.
-Persistence is unchanged. No generic platform plugin framework is introduced.
+[`H.ExecutionEnv.Host.FileSystem`](../../lib/h/execution_env/host/file_system.ex)
+and covered by a no-file-server regression test. This does not change storage's
+I/O path.
 
-The progressive local Workspace picker enumerates in-process via Scandir on
-bounded dirty I/O workers, not via `hi-exec`. An unanswered prompt does not send
-any contents for the directory being opened; users can navigate elsewhere and
-late results are discarded. That operation may be attributed differently by
-macOS and needs signed-app verification. Legacy bundled snapshot/recursive
-directory enumeration still runs in a separate `hi-exec fs` worker. Its native
-parent enforces a two-second deadline and reaps its own worker; the BEAM port has
-an additional three-second response deadline and an 8 MiB output cap. Errors
-cross as a finite string vocabulary, never input-derived atoms or process
-handles. Timeout is not reported as a missing directory or permission denial.
-It may be a privacy prompt, unavailable mount, or other slow filesystem.
+The progressive local Workspace picker enumerates in-process via Scandir, not
+via `hi-exec`. [`H.Daemon.WorkspaceScan`](../../lib/h/daemon/workspace_scan.ex)
+admits at most four workers by default and leaves at least one dirty I/O
+scheduler outside that pool (with only one, scans return
+busy). An `open` that has not returned publishes no directory contents; a later
+blocked read can follow already-delivered batches. Navigation discards late
+results, but disconnect/timeout cannot cancel an in-flight syscall: its worker
+keeps the slot until the operation returns and cleanup completes. This bounds
+Workspace admission, not all VM I/O or native failures. Actual TCC prompt behavior
+and attribution still require manual signed-app testing.
+
+Bundled snapshot/recursive directory listings use a separate `hi-exec fs` worker.
+Its native parent enforces a two-second deadline and reaps its own worker; the
+BEAM port has an outer three-second response deadline and an 8 MiB output cap.
+Errors cross as a finite string vocabulary, never input-derived atoms or process
+handles. Timeout is not reported as a missing directory or permission denial:
+it may be a privacy prompt, unavailable mount, or other slow filesystem.
 
 Automatic project-marker decoration skips macOS Desktop, Documents, Downloads,
 and Library beneath the user's home. Browsing a parent folder must not open
 these children merely to look for `.git` or `mix.exs`. Explicit access remains
 allowed. This is a UX policy, not canonical-path confinement or comprehensive
-TCC detection. Raw operations can still block their caller/dirty I/O thread; this
-change does not give every filesystem syscall a hard deadline or protect against
-unlimited concurrent blocked calls. File contents and mutations are not yet
-native-helper capabilities. Interrupted unsafe tools retain existing persisted
+TCC detection. Raw operations can still block their caller/dirty I/O thread;
+bypassing the shared server does not give every filesystem syscall a hard
+deadline or protect against unlimited concurrent blocked calls. File contents
+and mutations are not native-helper capabilities. Interrupted unsafe tools retain existing persisted
 intent and no-replay rules.
 
 ### User-managed setup
@@ -104,18 +113,43 @@ operations, not permission logic in session coordinators. Before adding one:
 
 The current guide links to Accessibility and Screen Recording for orientation
 only and explicitly says they are not used/requested for coding. No computer
-control, screen capture, capability grants, or automatic TCC migration ships in
-this change.
+control, screen capture, capability grants, or automatic TCC migration is
+implemented.
 
-## Release verification
+## Evidence and remaining verification
 
-Automated checks cover native worker success/errors/deadlines, child signal and
-exit behavior, raw host filesystem semantics, marker policy, Swift compilation,
-and app structure/signatures. Run the signed app packaging smoke check using a
-disposable HOME/store; never probe real protected folders in unit tests.
+Implementation and automated coverage are separate from macOS privacy tests:
+
+- [`HApp.swift`](../../packaging/macos/HApp.swift) owns launcher selection and the
+  setup guide; [`build-macos-app.sh`](../../scripts/build-macos-app.sh) sets signing
+  identifiers and smoke-checks completed app/DMG copies. Only BEAM and
+  `hi-code-mode` receive the JIT entitlement profile, not `HApp` or `hi-exec`.
+- [Native helper tests](../../clients/tui/tests/hi_exec.rs) cover listing/errors
+  and child signal/exit behavior; the
+  [helper unit test](../../clients/tui/src/bin/hi-exec.rs) covers worker deadlines.
+- [Host filesystem tests](../../test/h/host_file_system_test.exs) cover bypassing
+  the shared file server, marker policy, and finite helper errors.
+  [Workspace scan tests](../../test/h/workspace_scan_test.exs) use controlled
+  blocking operations to check partial delivery and retained worker slots, not
+  real TCC prompts.
+- [Packaging regressions](../../scripts/test-macos-packaging.py) use disposable,
+  inert fixtures and mocked signing commands. They are not signature or GUI tests.
+
+The [published 0.11.0 verification record](../../websites/shared/docs/v0.11.0-promotion-preparation.md)
+records Developer ID, hardened-runtime, stapler and Gatekeeper checks on the
+published DMGs and extracted ZIP apps, plus headless BEAM/Scandir/native-helper
+smoke. A disposable-home **shell-installer** upgrade from signed 0.10.0 to 0.11.0
+preserved display-only history; the new Sparkle enclosure was verified against
+the previous app's key. This was not an interactive Sparkle installation or a
+protected-folder test. **GUI installation/relaunch, TCC grant persistence,
+active/ambiguous-effect upgrade, and all-supported-macOS behavior are not proven
+by that record.** No new release or privacy test is implied by this documentation
+audit.
 
 Before claiming permission persistence, manually test a Developer ID signed
-release installed at `/Applications/H.app` on each supported macOS version:
+release installed at `/Applications/H.app` on each supported macOS version.
+Use disposable HOME/stores for automated packaging smoke; never probe real
+protected folders in unit tests:
 
 - Fresh folder grant, denial, revocation, and restart; note the actual process
   named by macOS and the item shown in System Settings.
