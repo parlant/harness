@@ -1,0 +1,691 @@
+{
+  "cutoff_utc": "2026-12-30T08:57:00+00:00",
+  "cohort_count": 393,
+  "month_sessions": 194,
+  "scopes": {
+    "exact": 92,
+    "subtree": 14,
+    "descendant_elsewhere": 88
+  },
+  "roots": 18,
+  "children": 176,
+  "all": {
+    "records": 12063,
+    "input": 1519427880,
+    "cache_read": 1343836889,
+    "cache_write": 1975930,
+    "other_input": 173615061,
+    "cache_share": 0.88443611354558,
+    "output": 7311304,
+    "reasoning": 3284468,
+    "known_priced_cost_usd": 93.033218
+  },
+  "priced": {
+    "records": 1006,
+    "input": 140958188,
+    "cache_read": 135341439,
+    "cache_write": 1975930,
+    "other_input": 3640819,
+    "cache_share": 0.960153084544475,
+    "output": 606238,
+    "reasoning": 246391,
+    "known_priced_cost_usd": 93.033218
+  },
+  "pricing_classes": {
+    "unknown": 11054,
+    "priced": 1006,
+    "absent": 3
+  },
+  "models": {
+    "google:gemini-4-carbon": {
+      "records": 2279,
+      "input": 544082784,
+      "cache_read": 518525402,
+      "cache_write": 0,
+      "other_input": 25557382,
+      "cache_share": 0.9530266666184387,
+      "output": 4005886,
+      "reasoning": 2291669,
+      "known_priced_cost_usd": 0
+    },
+    "google:gemini-4-neon": {
+      "records": 428,
+      "input": 63562903,
+      "cache_read": 59924834,
+      "cache_write": 0,
+      "other_input": 3638069,
+      "cache_share": 0.9427642724247507,
+      "output": 322082,
+      "reasoning": 159293,
+      "known_priced_cost_usd": 24.734169
+    },
+    "openai:gpt-6-astra": {
+      "records": 330,
+      "input": 32780641,
+      "cache_read": 31351119,
+      "cache_write": 1427516,
+      "other_input": 2006,
+      "cache_share": 0.9563912737398881,
+      "output": 181501,
+      "reasoning": 62392,
+      "known_priced_cost_usd": 58.290186
+    },
+    "openai:gpt-6.1-sol": {
+      "records": 248,
+      "input": 44614644,
+      "cache_read": 44065486,
+      "cache_write": 548414,
+      "other_input": 744,
+      "cache_share": 0.9876910818788558,
+      "output": 102655,
+      "reasoning": 24706,
+      "known_priced_cost_usd": 10.008863
+    },
+    "openai_codex:gpt-6-astra": {
+      "records": 2239,
+      "input": 146316960,
+      "cache_read": 129016064,
+      "cache_write": 0,
+      "other_input": 17300896,
+      "cache_share": 0.8817574121277534,
+      "output": 892682,
+      "reasoning": 185047,
+      "known_priced_cost_usd": 0
+    },
+    "openai_codex:gpt-6-sol": {
+      "records": 3576,
+      "input": 362864608,
+      "cache_read": 336388864,
+      "cache_write": 0,
+      "other_input": 26475744,
+      "cache_share": 0.9270368522686016,
+      "output": 802005,
+      "reasoning": 218689,
+      "known_priced_cost_usd": 0
+    },
+    "openai_codex:gpt-6.1-sol": {
+      "records": 1090,
+      "input": 82964155,
+      "cache_read": 55846912,
+      "cache_write": 0,
+      "other_input": 27117243,
+      "cache_share": 0.6731450709044164,
+      "output": 392049,
+      "reasoning": 108345,
+      "known_priced_cost_usd": 0
+    },
+    "openai_codex:gpt-6.2-sol": {
+      "records": 1873,
+      "input": 242241185,
+      "cache_read": 168718208,
+      "cache_write": 0,
+      "other_input": 73522977,
+      "cache_share": 0.6964885347634012,
+      "output": 612444,
+      "reasoning": 234327,
+      "known_priced_cost_usd": 0
+    }
+  },
+  "scope_usage": {
+    "descendant_elsewhere": {
+      "records": 3386,
+      "input": 284166593,
+      "cache_read": 233328972,
+      "cache_write": 1074467,
+      "other_input": 49763154,
+      "cache_share": 0.8210992345606227,
+      "output": 2238699,
+      "reasoning": 724456,
+      "known_priced_cost_usd": 37.660884
+    },
+    "exact": {
+      "records": 8341,
+      "input": 1223178846,
+      "cache_read": 1101082253,
+      "cache_write": 901463,
+      "other_input": 121195130,
+      "cache_share": 0.9001809151627529,
+      "output": 5028563,
+      "reasoning": 2533580,
+      "known_priced_cost_usd": 55.372334
+    },
+    "subtree": {
+      "records": 336,
+      "input": 12082441,
+      "cache_read": 9425664,
+      "cache_write": 0,
+      "other_input": 2656777,
+      "cache_share": 0.7801125616917972,
+      "output": 44042,
+      "reasoning": 26432,
+      "known_priced_cost_usd": 0
+    }
+  },
+  "children_usage": {
+    "records": 6054,
+    "input": 578311941,
+    "cache_read": 479727981,
+    "cache_write": 1214942,
+    "other_input": 97369018,
+    "cache_share": 0.8295315157602806,
+    "output": 4642895,
+    "reasoning": 2593391,
+    "known_priced_cost_usd": 47.626109
+  },
+  "root_usage": {
+    "records": 6009,
+    "input": 941115939,
+    "cache_read": 864108908,
+    "cache_write": 760988,
+    "other_input": 76246043,
+    "cache_share": 0.9181747669879811,
+    "output": 2668409,
+    "reasoning": 691077,
+    "known_priced_cost_usd": 45.407109
+  },
+  "compaction_usage": {
+    "records": 71,
+    "input": 3088837,
+    "cache_read": 246754,
+    "cache_write": 56779,
+    "other_input": 2785304,
+    "cache_share": 0.07988573045453677,
+    "output": 290809,
+    "reasoning": 1603,
+    "known_priced_cost_usd": 1.344965
+  },
+  "input_distribution": {
+    "p50": 91999,
+    "p90": 273269,
+    "p95": 347755,
+    "p99": 564884,
+    "max": 763467
+  },
+  "input_average": 125957.71201193733,
+  "tool_result_count": 14411,
+  "tool_text_bytes": 80500854,
+  "tool_errors": 1116,
+  "tools": {
+    "bash": {
+      "count": 6487,
+      "bytes": 40272425,
+      "p50": 2425,
+      "p90": 17306,
+      "p95": 26109,
+      "p99": 51327,
+      "max": 51406,
+      "errors": 617,
+      "truncation_detector_count": 89
+    },
+    "edit": {
+      "count": 1303,
+      "bytes": 70687,
+      "p50": 52,
+      "p90": 70,
+      "p95": 74,
+      "p99": 96,
+      "max": 600,
+      "errors": 67,
+      "truncation_detector_count": null
+    },
+    "read": {
+      "count": 5605,
+      "bytes": 38899368,
+      "p50": 4055,
+      "p90": 16659,
+      "p95": 22980,
+      "p99": 46304,
+      "max": 59967,
+      "errors": 297,
+      "truncation_detector_count": 54
+    },
+    "search_history": {
+      "count": 29,
+      "bytes": 20304,
+      "p50": 366,
+      "p90": 1494,
+      "p95": 2051,
+      "p99": 2660,
+      "max": 2660,
+      "errors": 0,
+      "truncation_detector_count": null
+    },
+    "subagent": {
+      "count": 542,
+      "bytes": 1212463,
+      "p50": 103,
+      "p90": 4598,
+      "p95": 10575,
+      "p99": 32864,
+      "max": 32864,
+      "errors": 53,
+      "truncation_detector_count": null
+    },
+    "wait_signal": {
+      "count": 81,
+      "bytes": 5240,
+      "p50": 65,
+      "p90": 68,
+      "p95": 78,
+      "p99": 78,
+      "max": 78,
+      "errors": 81,
+      "truncation_detector_count": null
+    },
+    "write": {
+      "count": 364,
+      "bytes": 20367,
+      "p50": 55,
+      "p90": 73,
+      "p95": 78,
+      "p99": 94,
+      "max": 102,
+      "errors": 1,
+      "truncation_detector_count": null
+    }
+  },
+  "request_count": 11989,
+  "components": {
+    "system": 30020958,
+    "user": 56470272,
+    "tool": 4188683333,
+    "thinking": 80815547,
+    "images": 3843,
+    "image_base64_bytes": 1357845432,
+    "assistant_text": 30920897,
+    "assistant_args": 617465694
+  },
+  "text_denominator": 4923561154,
+  "tool_replay_by_name": {
+    "bash": 2492220292,
+    "edit": 5483471,
+    "subagent": 162172152,
+    "wait_signal": 282759,
+    "write": 1297430,
+    "read": 1526396498,
+    "search_history": 830731
+  },
+  "arg_replay_by_name": {
+    "bash": 220436467,
+    "edit": 188142680,
+    "subagent": 42080397,
+    "wait_signal": 238359,
+    "write": 149546036,
+    "read": 16988934,
+    "search_history": 32821
+  },
+  "cap_potentials": {
+    "4096": {
+      "repeated_text_excess": 2396344570,
+      "share": 0.48670961831217663
+    },
+    "8192": {
+      "repeated_text_excess": 1551606383,
+      "share": 0.3151390496570645
+    },
+    "16384": {
+      "repeated_text_excess": 731167695,
+      "share": 0.14850383129820266
+    }
+  },
+  "schema_measurement": {
+    "coding": 8029,
+    "code_on": 15353,
+    "code_only": 10575,
+    "code_prompt": 5084
+  },
+  "top_sessions": [
+    {
+      "sid": "diy-harness-72a0d6",
+      "scope": "exact",
+      "child": false,
+      "compactions": 5,
+      "records": 920,
+      "input": 286701292,
+      "cache_read": 278223862,
+      "cache_write": 0,
+      "other_input": 8477430,
+      "cache_share": 0.9704311412729874,
+      "output": 797445,
+      "reasoning": 215349,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-96dc31",
+      "scope": "exact",
+      "child": false,
+      "compactions": 2,
+      "records": 757,
+      "input": 135078174,
+      "cache_read": 102208256,
+      "cache_write": 0,
+      "other_input": 32869918,
+      "cache_share": 0.7566600359877533,
+      "output": 251960,
+      "reasoning": 84192,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-faf431",
+      "scope": "exact",
+      "child": false,
+      "compactions": 1,
+      "records": 576,
+      "input": 81386265,
+      "cache_read": 78089600,
+      "cache_write": 0,
+      "other_input": 3296665,
+      "cache_share": 0.9594935951416372,
+      "output": 133998,
+      "reasoning": 27323,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-e1108c",
+      "scope": "exact",
+      "child": false,
+      "compactions": 2,
+      "records": 563,
+      "input": 77136512,
+      "cache_read": 73836544,
+      "cache_write": 0,
+      "other_input": 3299968,
+      "cache_share": 0.9572191182302876,
+      "output": 120294,
+      "reasoning": 29944,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-fe2309",
+      "scope": "exact",
+      "child": false,
+      "compactions": 5,
+      "records": 640,
+      "input": 68623743,
+      "cache_read": 64562274,
+      "cache_write": 424312,
+      "other_input": 3637157,
+      "cache_share": 0.9408153967934976,
+      "output": 248830,
+      "reasoning": 43677,
+      "known_priced_cost_usd": 21.668367
+    },
+    {
+      "sid": "diy-harness-ad17ba",
+      "scope": "exact",
+      "child": false,
+      "compactions": 0,
+      "records": 286,
+      "input": 57619374,
+      "cache_read": 54275511,
+      "cache_write": 336676,
+      "other_input": 3007187,
+      "cache_share": 0.9419663427790799,
+      "output": 86061,
+      "reasoning": 23692,
+      "known_priced_cost_usd": 8.279552
+    },
+    {
+      "sid": "diy-harness-029088",
+      "scope": "exact",
+      "child": false,
+      "compactions": 1,
+      "records": 484,
+      "input": 51816303,
+      "cache_read": 47982336,
+      "cache_write": 0,
+      "other_input": 3833967,
+      "cache_share": 0.926008480381165,
+      "output": 164085,
+      "reasoning": 51036,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-d1eb60",
+      "scope": "exact",
+      "child": false,
+      "compactions": 2,
+      "records": 363,
+      "input": 41118246,
+      "cache_read": 38286464,
+      "cache_write": 0,
+      "other_input": 2831782,
+      "cache_share": 0.9311307685643984,
+      "output": 89390,
+      "reasoning": 23935,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-07e56f",
+      "scope": "exact",
+      "child": false,
+      "compactions": 24,
+      "records": 475,
+      "input": 38635230,
+      "cache_read": 34202307,
+      "cache_write": 0,
+      "other_input": 4432923,
+      "cache_share": 0.8852621558096069,
+      "output": 279815,
+      "reasoning": 3834,
+      "known_priced_cost_usd": 0
+    },
+    {
+      "sid": "diy-harness-58865f",
+      "scope": "exact",
+      "child": false,
+      "compactions": 28,
+      "records": 436,
+      "input": 28662525,
+      "cache_read": 25817728,
+      "cache_write": 0,
+      "other_input": 2844797,
+      "cache_share": 0.9007485558233268,
+      "output": 186491,
+      "reasoning": 22440,
+      "known_priced_cost_usd": 0
+    }
+  ],
+  "code_mode_sessions": [
+    {
+      "sid": "diy-harness-daea1e",
+      "records": 13,
+      "input": 348248,
+      "cache_read": 259417,
+      "cache_write": 0,
+      "other_input": 88831,
+      "cache_share": 0.7449202866922423,
+      "output": 9542,
+      "reasoning": 2838,
+      "known_priced_cost_usd": 0,
+      "tools": {
+        "bash": 9,
+        "read": 8,
+        "subagent": 5
+      },
+      "text_bytes": 104562,
+      "truncation_detector_count": 1
+    },
+    {
+      "sid": "diy-harness-e39c27",
+      "records": 65,
+      "input": 4194353,
+      "cache_read": 3805824,
+      "cache_write": 0,
+      "other_input": 388529,
+      "cache_share": 0.9073685500481242,
+      "output": 17930,
+      "reasoning": 5542,
+      "known_priced_cost_usd": 0,
+      "tools": {
+        "bash": 35,
+        "edit": 28
+      },
+      "text_bytes": 301549,
+      "truncation_detector_count": 0
+    }
+  ],
+  "call_count_distribution": {
+    "1": 10636,
+    "0": 423,
+    "4": 269,
+    "3": 186,
+    "2": 308,
+    "6": 80,
+    "7": 32,
+    "5": 88,
+    "10": 12,
+    "11": 4,
+    "8": 15,
+    "9": 8,
+    "13": 2
+  },
+  "copied_month_entries_excluded": 778,
+  "image_results": 250,
+  "image_original_base64_bytes": 103559240,
+  "priced_cost_components": {
+    "images": 0.0,
+    "input_cost": 77.98106300000013,
+    "output_cost": 15.052155000000003,
+    "reasoning_cost": 0.0,
+    "storage": 0.0,
+    "tokens": 93.03321799999998,
+    "tools": 0.0,
+    "total": 93.03321799999998
+  },
+  "bash_commands": {
+    "test_command": {
+      "count": 836,
+      "bytes": 4147796
+    },
+    "read_command": {
+      "count": 4688,
+      "bytes": 33533177
+    }
+  },
+  "read_default_count": 1837,
+  "repeated_large_output": {
+    "extra_results": 100,
+    "extra_bytes": 603016,
+    "method": "within-session same tool/length/phash2; collision possible"
+  },
+  "notes": [
+    "Window: December 1, 2026 00:00 CET through December 30, 2026 09:57 CET; cutoff precedes this audit.",
+    "known_priced_cost_usd is the subtotal of recorded model-priced values only; zero means no priced contribution, NOT confirmed free inference. Not a bill or total monthly spend.",
+    "Cache reads and reported writes are included in input. Do not add again. Reasoning is not automatically additional to output.",
+    "Projection bytes use installed H 0.11.0, omit tool schemas/dynamic harness prompts/provider wrappers, and are not token or money estimates.",
+    "Hypothetical cap removal fixes original decisions and compaction boundaries; it does not account for rereads, quality or cache changes.",
+    "No raw transcript content, commands, images, account identities, tokens or provider credentials are included.",
+    "Truncation detector uses known bash/read flags and bash notices; it does not detect every tool-specific truncation, including subagent-answer truncation. Null means not measured.",
+    "High-thinking count refers to completion-time agent settings, not actual dispatched effort; compaction explicitly requests low/off.",
+    "Cache-write figures are normalized stored counters; wire-level provider reporting provenance was not independently verified.",
+    "Stable session IDs and example timestamps are operational metadata, not anonymized. Use aliases before external publication.",
+    "Extraction scripts/private stores remain local, not committed; aggregate arithmetic is inspectable, but this repository alone cannot reproduce extraction."
+  ],
+  "compaction_reconstruction": {
+    "boundaries": 71,
+    "automatic": 56,
+    "less_than_10_percent_reduction": 26,
+    "automatic_retaining_images_less_than_10_percent_reduction": 26,
+    "examples": [
+      {
+        "id": 1246,
+        "at": 1798039729133,
+        "sid": "diy-harness-07e56f",
+        "after": {
+          "json_bytes": 1959266,
+          "image_bytes": 1903844,
+          "images": 2,
+          "tool_text_bytes": 20027
+        },
+        "before": {
+          "json_bytes": 22652347,
+          "image_bytes": 22570708,
+          "images": 28,
+          "tool_text_bytes": 22298
+        },
+        "kept_from": 1225,
+        "next_input": 18238,
+        "next_input_id": 1249,
+        "automatic": true,
+        "model": "google:gemini-4-carbon",
+        "compaction_input": 11497,
+        "compaction_output": 7969
+      },
+      {
+        "id": 1238,
+        "at": 1798039666089,
+        "sid": "diy-harness-07e56f",
+        "after": {
+          "json_bytes": 22642399,
+          "image_bytes": 22570708,
+          "images": 28,
+          "tool_text_bytes": 13343
+        },
+        "before": {
+          "json_bytes": 22651037,
+          "image_bytes": 22570708,
+          "images": 28,
+          "tool_text_bytes": 21571
+        },
+        "kept_from": 1103,
+        "next_input": 48200,
+        "next_input_id": 1241,
+        "automatic": true,
+        "model": "google:gemini-4-carbon",
+        "compaction_input": 8731,
+        "compaction_output": 7744
+      },
+      {
+        "id": 41,
+        "at": 1798179497747,
+        "sid": "diy-harness-58865f",
+        "after": {
+          "json_bytes": 40658,
+          "image_bytes": 0,
+          "images": 0,
+          "tool_text_bytes": 22294
+        },
+        "before": {
+          "json_bytes": 1070319,
+          "image_bytes": 1028920,
+          "images": 1,
+          "tool_text_bytes": 23139
+        },
+        "kept_from": 36,
+        "next_input": 8841,
+        "next_input_id": 44,
+        "automatic": true,
+        "model": "openai_codex:gpt-6-astra",
+        "compaction_input": 1818,
+        "compaction_output": 1630
+      },
+      {
+        "id": 33,
+        "at": 1798179357814,
+        "sid": "diy-harness-58865f",
+        "after": {
+          "json_bytes": 1047065,
+          "image_bytes": 1028920,
+          "images": 1,
+          "tool_text_bytes": 845
+        },
+        "before": {
+          "json_bytes": 1089938,
+          "image_bytes": 1028920,
+          "images": 1,
+          "tool_text_bytes": 45908
+        },
+        "kept_from": 18,
+        "next_input": 6507,
+        "next_input_id": 36,
+        "automatic": true,
+        "model": "openai_codex:gpt-6-astra",
+        "compaction_input": 1825,
+        "compaction_output": 1081
+      }
+    ]
+  },
+  "high_thinking_agent_setting_records": 12026,
+  "tool_truncation_detector_count": 143
+}
