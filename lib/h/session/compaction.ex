@@ -89,8 +89,8 @@ defmodule H.Session.Compaction do
   def validate_limits!(_),
     do: raise(ArgumentError, "auto_compaction must be a map of scoped thresholds")
 
-  @doc "Returns a safe cut when the projected request exceeds its scoped token budget."
-  @spec auto_boundary([map()], map(), auto_boundary_opts()) :: pos_integer() | nil
+  @doc "Returns a useful cut, `:no_progress` for an oversized uncuttable request, or nil below budget."
+  @spec auto_boundary([map()], map(), auto_boundary_opts()) :: pos_integer() | :no_progress | nil
   def auto_boundary(
         entries,
         %{model: model} = request,
@@ -113,10 +113,12 @@ defmodule H.Session.Compaction do
          estimated_json_bytes_exceed?(Map.take(request, [:messages, :tools]), 4 * limit) do
       case prepare(entries, keep_recent_context_bytes: min(keep_chars, 2 * limit)) do
         {:ok, prep} ->
-          if useful_auto_cut?(entries, request, prep, limit), do: prep.kept_from_id
+          if useful_auto_cut?(entries, request, prep, limit),
+            do: prep.kept_from_id,
+            else: :no_progress
 
         {:error, _no_cut} ->
-          nil
+          :no_progress
       end
     end
   end
@@ -331,13 +333,21 @@ defmodule H.Session.Compaction do
 
   defp image_context_bytes(_), do: 4 * @image_base_tokens
 
-  defp useful_auto_cut?(_entries, _request, _prep, limit) when limit < 5_000, do: true
-
   defp useful_auto_cut?(entries, request, prep, limit) do
+    # The summarization prompt aims for 2,000 words; plan for a typical
+    # 4,000-character checkpoint, scaled down for deliberately small budgets.
+    # The fit check still applies at every limit. For small limits skip only
+    # the 10% reduction rule, not the fit rule: a large retained turn or fixed
+    # tool overhead cannot be made smaller by cutting history.
+    summary_chars = min(4_000, max(64, div(limit, 5)))
+
     marker = %{
       id: (entry_id(List.last(entries)) || 0) + 1,
       kind: "compaction",
-      data: %{"summary" => String.duplicate("s", 4_000), "kept_from_id" => prep.kept_from_id}
+      data: %{
+        "summary" => String.duplicate("s", summary_chars),
+        "kept_from_id" => prep.kept_from_id
+      }
     }
 
     original = Context.build_request(entries, %{}, []).messages
@@ -345,7 +355,7 @@ defmodule H.Session.Compaction do
     before = context_bytes(Map.take(request, [:messages, :tools]))
     after_size = before - context_bytes(original) + context_bytes(projected)
 
-    after_size <= 4 * limit and after_size * 10 <= before * 9
+    after_size <= 4 * limit and (limit < 5_000 or after_size * 10 <= before * 9)
   end
 
   defp context_bytes(term),
@@ -458,16 +468,20 @@ defmodule H.Session.Compaction do
 
   defp estimate_image_bytes(image, remaining, mode) do
     data = Schema.get_field(image, :data, nil, prefer: :atom)
-    # URL-only images also need a nonzero allowance. Keep metadata/URL visible
-    # to the estimator, but replace only the opaque binary payload.
-    without_data =
-      image
-      |> Map.delete(:data)
-      |> Map.delete("data")
-      |> Map.delete(:type)
-      |> Map.delete("type")
+    url = Schema.get_field(image, :url, nil, prefer: :atom)
 
-    estimate_json_bytes(without_data, remaining - image_context_bytes(data), mode)
+    cond do
+      is_binary(data) ->
+        without_data = image |> Map.drop([:data, "data", :type, "type"])
+        estimate_json_bytes(without_data, remaining - image_context_bytes(data), mode)
+
+      is_binary(url) and String.starts_with?(url, "data:image/") ->
+        estimate_image_url_bytes(image, remaining, mode)
+
+      true ->
+        without_type = Map.drop(image, [:type, "type"])
+        estimate_json_bytes(without_type, remaining - image_context_bytes(nil), mode)
+    end
   end
 
   defp estimate_image_url_bytes(image, remaining, mode) do
@@ -827,7 +841,8 @@ defmodule H.Session.Compaction do
   defp visual_omission(blocks) do
     count =
       Enum.count(blocks, fn block ->
-        is_map(block) and Map.get(block, :type) in ["image", "image_url"]
+        is_map(block) and
+          Schema.get_field(block, :type, nil, prefer: :atom) in ["image", "image_url"]
       end)
 
     if count > 0, do: " [#{count} image(s) omitted; visual contents not summarized]", else: ""

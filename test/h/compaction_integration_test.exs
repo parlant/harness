@@ -207,6 +207,76 @@ defmodule H.CompactionIntegrationTest do
     end
   end
 
+  test "oversized uncuttable submission settles without dispatch and survives coordinator reopen" do
+    %{opts: opts, cwd: cwd, fake: fake, registry: registry} = start_daemon_env([])
+    opts = Keyword.put(opts, :auto_compaction, %{default: 100})
+    sid = "no-progress-single"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    command =
+      cmd("oversized", "submit", "1", %{
+        "type" => "input",
+        "content" => String.duplicate("x", 8_000)
+      })
+
+    {:ok, _} = Daemon.execute_command(sid, command, opts)
+
+    failure =
+      wait_until(fn ->
+        {:ok, {:snapshot, _, bin}} = Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
+        get_in(JSON.decode!(bin), ["docs", "live", "run_failure"])
+      end)
+
+    assert failure["code"] == "compaction_no_progress"
+    assert {:ok, %{status: "unanswered"}} = Daemon.execute_command(sid, command, opts)
+    assert Fake.requests(fake) == []
+    assert {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+    assert Enum.map(items, & &1.kind) == ["user"]
+
+    H.Session.Supervisor.stop_session(registry, opts[:runtime_sup], sid)
+    {:ok, _} = Daemon.get_session_detail(sid, opts)
+    assert {:ok, %{status: "unanswered"}} = Daemon.execute_command(sid, command, opts)
+    assert Fake.requests(fake) == []
+  end
+
+  test "oversized retained follow-up fails once after a successful first response" do
+    %{opts: opts, cwd: cwd, fake: fake} =
+      start_daemon_env([
+        {:reply, [], %{content: [%{type: "text", text: "First reply"}]}}
+      ])
+
+    opts = Keyword.put(opts, :auto_compaction, %{default: 3_000})
+    sid = "no-progress-followup"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    first = cmd("first", "submit", "1", %{"type" => "input", "content" => "Hello"})
+    {:ok, _} = Daemon.execute_command(sid, first, opts)
+
+    assert {:ok, %{status: "done"}} =
+             wait_until(fn ->
+               case Daemon.execute_command(sid, first, opts) do
+                 {:ok, %{status: "done"}} = done -> done
+                 _ -> nil
+               end
+             end)
+
+    second =
+      cmd("second", "submit", "1", %{"type" => "input", "content" => String.duplicate("x", 8_000)})
+
+    {:ok, _} = Daemon.execute_command(sid, second, opts)
+
+    assert {:ok, %{status: "unanswered"}} =
+             wait_until(fn ->
+               case Daemon.execute_command(sid, second, opts) do
+                 {:ok, %{status: "unanswered"}} = unanswered -> unanswered
+                 _ -> nil
+               end
+             end)
+
+    assert length(Fake.requests(fake)) == 1
+    assert {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
+    refute Enum.any?(items, &(&1.kind == "compaction"))
+  end
+
   test "automatic compaction keeps the live Code Mode outer budget without inner reservations" do
     calls = [%{"function" => "fs.read", "arguments" => %{"path" => "large.txt"}}]
 
@@ -231,7 +301,7 @@ defmodule H.CompactionIntegrationTest do
     opts =
       Keyword.put(opts, :auto_compaction, %{
         :default => 100_000,
-        {:cwd, cwd, "fake:coder"} => 3_000
+        {:cwd, cwd, "fake:coder"} => 7_000
       })
 
     File.write!(Path.join(cwd, "large.txt"), String.duplicate("detail ", 1_300))
@@ -242,6 +312,13 @@ defmodule H.CompactionIntegrationTest do
         %{"session_id" => sid, "cwd" => cwd, "agent" => %{"budget" => %{"max_cost_usd" => 1.0}}},
         opts
       )
+
+    [{server, _}] = Registry.lookup(registry, {:session, sid})
+
+    {:ok, _} =
+      H.Session.Server.seed_entries(server, [
+        %{kind: "user", data: %{"text" => String.duplicate("earlier context ", 1_000)}}
+      ])
 
     {:ok, _} =
       Daemon.execute_command(
@@ -294,12 +371,19 @@ defmodule H.CompactionIntegrationTest do
     opts =
       Keyword.put(opts, :auto_compaction, %{
         :default => 100_000,
-        {:cwd, cwd, "fake:coder"} => 2_000
+        {:cwd, cwd, "fake:coder"} => 7_000
       })
 
     File.write!(Path.join(cwd, "large.txt"), String.duplicate("detail ", 2_000))
     sid = "auto-compact"
     {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    [{server, _}] = Registry.lookup(opts[:registry], {:session, sid})
+
+    {:ok, _} =
+      H.Session.Server.seed_entries(server, [
+        %{kind: "user", data: %{"text" => String.duplicate("earlier context ", 800)}}
+      ])
+
     command = cmd("one", "submit", "1", %{"type" => "input", "content" => "Read large.txt"})
     {:ok, _} = Daemon.execute_command(sid, command, opts)
 
@@ -312,6 +396,7 @@ defmodule H.CompactionIntegrationTest do
       end)
 
     assert Enum.map(entries, & &1.kind) == [
+             "user",
              "user",
              "assistant",
              "tool_result",
@@ -574,12 +659,18 @@ defmodule H.CompactionIntegrationTest do
     opts =
       Keyword.put(opts, :auto_compaction, %{
         :default => 100_000,
-        {:cwd, cwd, "fake:coder"} => 2_000
+        {:cwd, cwd, "fake:coder"} => 7_000
       })
 
     File.write!(Path.join(cwd, "large.txt"), String.duplicate("detail ", 2_000))
     sid = "auto-queued-manual"
     {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    [{server, _}] = Registry.lookup(opts[:registry], {:session, sid})
+
+    {:ok, _} =
+      H.Session.Server.seed_entries(server, [
+        %{kind: "user", data: %{"text" => String.duplicate("earlier context ", 800)}}
+      ])
 
     {:ok, _} =
       Daemon.execute_command(
@@ -618,6 +709,7 @@ defmodule H.CompactionIntegrationTest do
         {:ok, %{items: items}} = Daemon.scan_entries(sid, "1", %{"order" => "asc"}, opts)
 
         if Enum.map(items, & &1.kind) == [
+             "user",
              "user",
              "assistant",
              "tool_result",
@@ -1835,7 +1927,7 @@ defmodule H.CompactionIntegrationTest do
                retryable: false
              }}
           ],
-          auto_compaction: %{:default => 150}
+          auto_compaction: %{:default => 3_000}
         )
 
       sid = "automatic-failure"
@@ -1844,7 +1936,10 @@ defmodule H.CompactionIntegrationTest do
       {:ok, _} =
         Daemon.execute_command(
           sid,
-          cmd("first", "submit", "1", %{"type" => "input", "content" => "First question"}),
+          cmd("first", "submit", "1", %{
+            "type" => "input",
+            "content" => String.duplicate("First question ", 140)
+          }),
           opts
         )
 
@@ -1856,7 +1951,7 @@ defmodule H.CompactionIntegrationTest do
       command =
         cmd("second", "submit", "1", %{
           "type" => "input",
-          "content" => String.duplicate("x", 1_000)
+          "content" => String.duplicate("x", 2_000)
         })
 
       assert {:ok, %{status: "placed"}} = Daemon.execute_command(sid, command, opts)

@@ -15,16 +15,16 @@ defmodule H.Session.CompactionTest do
 
   test "automatic thresholds resolve by qualified model and exact workspace before broader scopes" do
     entries = [
-      entry(1, "user", %{"text" => String.duplicate("a", 800)}),
+      entry(1, "user", %{"text" => String.duplicate("a", 20_000)}),
       entry(2, "user", %{"text" => "next"})
     ]
 
     limits =
       Compaction.validate_limits!(%{
         :default => :off,
-        {:provider, "one"} => 50,
+        {:provider, "one"} => 2_000,
         {:model, "one:b"} => :off,
-        {:cwd, "/work"} => 50,
+        {:cwd, "/work"} => 2_000,
         {:cwd, "/work", "one:b"} => :off
       })
 
@@ -108,6 +108,63 @@ defmodule H.Session.CompactionTest do
                provider: Fake
              }
            )
+  end
+
+  test "oversized single retained input reports no progress even with a small limit" do
+    entries = [entry(1, "user", %{"text" => String.duplicate("x", 8_000)})]
+
+    assert Compaction.auto_boundary(
+             entries,
+             Context.build_request(entries, %{model: "fake:chat"}),
+             %{
+               cwd: "/work",
+               limits: %{default: 100},
+               keep_recent_chars: 0,
+               provider: Fake
+             }
+           ) == :no_progress
+  end
+
+  test "small limits reject ineffective cuts instead of repeating compaction" do
+    entries = [
+      entry(1, "user", %{"text" => "earlier"}),
+      entry(2, "user", %{"text" => String.duplicate("x", 8_000)})
+    ]
+
+    assert Compaction.auto_boundary(
+             entries,
+             Context.build_request(entries, %{model: "fake:chat"}),
+             %{
+               cwd: "/work",
+               limits: %{default: 100},
+               keep_recent_chars: 0,
+               provider: Fake
+             }
+           ) == :no_progress
+  end
+
+  test "image URLs on projected image blocks use image allowance and string-keyed images are omitted" do
+    entries = [
+      entry(1, "user", %{
+        "content" => [
+          %{"type" => "image", "url" => "data:image/png;base64,#{String.duplicate("A", 600_000)}"}
+        ]
+      }),
+      entry(2, "user", %{"text" => "follow up"})
+    ]
+
+    request = Context.build_request(entries, %{model: "fake:chat"})
+    assert get_in(request, [:messages, Access.at(0), :content, Access.at(0), :type]) == "image"
+
+    refute Compaction.auto_boundary(entries, request, %{
+             cwd: "/work",
+             limits: %{default: 10_000},
+             keep_recent_chars: 0,
+             provider: Fake
+           })
+
+    assert Compaction.serialize_messages([%{role: "user", content: [%{"type" => "image"}]}]) =~
+             "image(s) omitted"
   end
 
   test "production retention cuts image rounds once, keeps complete call/result groups and explicit omission" do
@@ -819,6 +876,8 @@ defmodule H.Session.CompactionTest do
 
       low_limit = max(1, div(exact_bytes - 1, 4))
 
+      # The synthetic request crosses the tiny threshold. The estimated
+      # post-cut request fits once the summary allowance scales to that limit.
       assert Compaction.auto_boundary(entries, base_req, %{
                cwd: "/repo",
                limits: %{default: low_limit},
@@ -826,8 +885,8 @@ defmodule H.Session.CompactionTest do
                provider: Fake
              }) == 3
 
-      # Heavy JSON escaping (quotes, backslashes, newlines, control chars \u0000) expands serialized
-      # JSON well past raw byte_size(bin); exact mode must catch the expansion and trigger cut!
+      # JSON escaping expands the request enough to trip the limit; the
+      # compacted transcript would be smaller even with the summary allowance.
       escaped_text = String.duplicate("\"\\\n\t" <> <<0, 1>>, 30)
 
       escaped_req = %{
@@ -861,13 +920,13 @@ defmodule H.Session.CompactionTest do
                provider: Fake
              }) == 3
 
-      # Exceeds threshold but nothing to compact (single user entry) -> nil
+      # Exceeds threshold but nothing to compact (single user entry) -> no progress
       assert Compaction.auto_boundary([hd(entries)], escaped_req, %{
                cwd: "/repo",
                limits: %{default: 5},
                keep_recent_chars: 10,
                provider: Fake
-             }) == nil
+             }) == :no_progress
 
       # Missing model -> nil
       assert Compaction.auto_boundary(entries, %{messages: []}, %{

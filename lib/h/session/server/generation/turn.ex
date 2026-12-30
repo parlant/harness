@@ -10,6 +10,7 @@ defmodule H.Session.Server.Generation.Turn do
 
   alias H.Session.Server.{
     ConversationEvents,
+    Effects,
     StagedBatch,
     State,
     Stream,
@@ -45,6 +46,9 @@ defmodule H.Session.Server.Generation.Turn do
              }) do
           nil ->
             start_generation_attempt(cid, gen_task, state, request)
+
+          :no_progress ->
+            fail_oversized_generation(gen_task, cid, state)
 
           kept_from_id ->
             checkpoint =
@@ -281,6 +285,34 @@ defmodule H.Session.Server.Generation.Turn do
   end
 
   defp enrich_subagent_request(request, _hint), do: request
+
+  defp fail_oversized_generation(gen_task, cid, state) do
+    prev_state = state
+
+    error = %{
+      code: "compaction_no_progress",
+      message:
+        "Request exceeds the context budget, but automatic compaction cannot reduce it enough. Shorten the retained input or raise the limit.",
+      retryable: false
+    }
+
+    {:batch, staged, state} =
+      stage_generation_error(gen_task, cid, error, state, System.system_time(:millisecond))
+
+    case Storage.commit(state.store, [staged.writes]) do
+      {:ok, %{seqs: [batch_seq]}, committed_store} ->
+        state =
+          Stream.apply_committed_batches([staged], [batch_seq], %{state | store: committed_store})
+
+        next_state = Effects.apply_effects_list(staged.effects, state)
+        State.maybe_report_catalog_runtime(prev_state, next_state)
+        next_state
+
+      {:error, io_err} ->
+        send(self(), {:stop_storage_failed, io_err})
+        %{state | storage_failed: true}
+    end
+  end
 
   defp start_generation_attempt(cid, gen_task, state, request) do
     gen_task_id = gen_task.id
