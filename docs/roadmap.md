@@ -46,7 +46,7 @@ and failure tests before it is described as shipped.
   signed-app permission tests. Folder grants do not imply these capabilities.
 - **Manual platform validation:** headless signing, notarization and upgrade
   checks do not establish TCC grant persistence or interactive Sparkle relaunch.
-  Retain those [manual checks](architecture/macos-permissions.md#release-verification)
+  Retain those [manual checks](architecture/macos-permissions.md#evidence-and-remaining-verification)
   and [terminal trials](hi/trial.md) as usability/platform work, not missing core
   runtime features.
 - **Native runtime maintenance:** monitor Code Mode's upstream advisories and

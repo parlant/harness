@@ -68,7 +68,8 @@ try {
     return {incomplete: true, diagnostic: file.diagnostic, content: file.content};
   }
   const history = await tools.history.search({query: input.query, limit: 5});
-  return {formatted_text: file.value?.content, matches: history.value?.matches,
+  return {formatted_text: file.value?.content ?? null,
+          matches: history.value?.matches ?? [],
           history_incomplete: history.truncated};
 } catch (error) {
   return {code: error.code, message: error.message};
@@ -78,10 +79,13 @@ try {
 `tools.call(id, arguments)` and the documented built-in helpers return
 `Promise<Result>` and perform live host I/O. Await the promise to inspect its
 result before deciding the next action. Return a JSON value as the outer answer.
-Tool failures reject with an error carrying `{code, message}`. Bash retains its
-existing `is_error`/exit-code semantics; a nonzero exit code must not be assumed
-to imply rejection. Inspect `is_error`, `diagnostic`, and `truncated` as well as
-`value`.
+Dispatch/validation failures reject with an error carrying `{code, message}`.
+A completed tool result can instead resolve with `is_error: true`: this includes
+Bash nonzero exits and `agents.wait`/`agents.await` outcomes marked `unanswered`
+or `withdrawn`. Those do not automatically enter `catch` or reject `Promise.all`.
+Inspect `is_error`, `diagnostic`, and `truncated` as well as `value`. The outer
+return must be strict JSON; use explicit null/default values rather than leaving
+`undefined` properties after optional chaining.
 
 The live envelope is exactly:
 
@@ -398,7 +402,9 @@ workflow. Ordinary direct-tool abort propagation is unchanged.
 const reviews = await Promise.all(input.prompts.map(prompt =>
   tools.agents.wait({prompt, read_only: true})
 ));
-return reviews.map(r => ({answer: r.value?.answer, truncated: r.truncated}));
+return reviews.map(r => ({answer: r.value?.answer ?? null,
+                         is_error: r.is_error, diagnostic: r.diagnostic,
+                         truncated: r.truncated}));
 ```
 
 ```javascript

@@ -134,7 +134,7 @@ In contrast, live Code Mode owns or observes **exact submissions**. When its
 detaches; `wait` cleans up its memoized request off coordinator. Ambiguous active
 ownership fails closed rather than falling back to a conversation-wide abort.
 For the ownership records, cleanup/recovery limits, and live wait lifetime, use
-[Code Mode's canonical contract](code-mode.md#signal-waits-and-child-ownership).
+[Code Mode's canonical contract](code-mode.md#subagent-ownership-and-cleanup).
 
 ## Evidence and scope
 
