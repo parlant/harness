@@ -12,6 +12,8 @@ defmodule HWeb.Backend do
   @callback list_files(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback list_session_files(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback list_sessions(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  @callback change_session_harness(String.t(), String.t(), keyword()) ::
+              {:ok, %{session: map()}} | {:error, term()}
   @callback create_session(map(), keyword()) ::
               {:ok, %{session: map(), seq: non_neg_integer()}} | {:error, term()}
   @callback read_workspace_agents(String.t(), String.t(), keyword()) ::
@@ -115,6 +117,9 @@ defmodule HWeb.Backend do
     do: impl().list_session_files(session_id, params, opts)
 
   def list_sessions(params \\ %{}, opts \\ []), do: impl().list_sessions(params, opts)
+
+  def change_session_harness(session_id, harness_id, opts \\ []),
+    do: impl().change_session_harness(session_id, harness_id, opts)
 
   def create_session(params, opts \\ []), do: impl().create_session(params, opts)
 

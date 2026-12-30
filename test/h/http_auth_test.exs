@@ -21,6 +21,17 @@ defmodule H.HTTP.AuthTest do
 
     def create_session(_body, _opts), do: {:error, {:bad_request, "invalid session payload"}}
 
+    def change_session_harness("missing", _harness_id, _opts), do: {:error, :not_found}
+
+    def change_session_harness("busy", _harness_id, _opts),
+      do: {:error, {:conflict, "session is not empty"}}
+
+    def change_session_harness(_sid, "unknown", _opts),
+      do: {:error, {:bad_request, "unknown harness: unknown"}}
+
+    def change_session_harness(sid, harness_id, _opts),
+      do: {:ok, %{session: %{session_id: sid, harness_id: harness_id}}}
+
     def get_session_detail("missing", _opts), do: {:error, :not_found}
     def get_session_detail("broken", _opts), do: {:error, {:quarantined, "corrupt log"}}
 
@@ -89,6 +100,37 @@ defmodule H.HTTP.AuthTest do
 
     {:ok,
      req: req, token: token, router_opts: router_opts, auth_server: server, auth_table: table}
+  end
+
+  test "harness route returns updated session and validates missing, busy and unknown profiles",
+       %{
+         req: req,
+         token: token
+       } do
+    headers = [{"authorization", "Bearer #{token}"}]
+
+    assert %{status: 200, body: %{"session" => %{"harness_id" => "code_mode"}}} =
+             Req.post!(req,
+               url: "/api/v1/sessions/demo/harness",
+               headers: headers,
+               json: %{"harness_id" => "code_mode"}
+             )
+
+    for {sid, id, status} <- [
+          {"missing", "code_mode", 404},
+          {"busy", "code_mode", 409},
+          {"demo", "unknown", 422}
+        ] do
+      assert %{status: ^status} =
+               Req.post!(req,
+                 url: "/api/v1/sessions/#{sid}/harness",
+                 headers: headers,
+                 json: %{"harness_id" => id}
+               )
+    end
+
+    assert %{status: 422} =
+             Req.post!(req, url: "/api/v1/sessions/demo/harness", headers: headers, json: %{})
   end
 
   describe "Host guard (anti-DNS-rebinding)" do

@@ -64,6 +64,18 @@ defmodule H.Session.Server do
   def code_subagent_target(server, operation),
     do: GenServer.call(server, {:code_subagent_target, operation}, 30_000)
 
+  @doc "Changes the harness of a strictly empty root session, committing metadata and agent together."
+  @spec change_harness(GenServer.server(), String.t()) :: {:ok, map()} | {:error, term()}
+  def change_harness(server, harness_id) when is_binary(harness_id) do
+    GenServer.call(server, {:change_harness, harness_id}, 30_000)
+  end
+
+  @doc false
+  @spec mark_forked(GenServer.server(), String.t()) :: :ok | {:error, term()}
+  def mark_forked(server, source_id) when is_binary(source_id) do
+    GenServer.call(server, {:mark_forked, source_id}, 30_000)
+  end
+
   @doc "Returns session metadata, conversations, and active/completed tasks."
   @spec get_detail(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def get_detail(server) do
@@ -509,6 +521,14 @@ defmodule H.Session.Server do
   end
 
   # Private call router
+
+  defp dispatch_call({:mark_forked, source_id}, _from, state) do
+    H.Session.Server.HarnessChange.mark_forked(state, source_id)
+  end
+
+  defp dispatch_call({:change_harness, harness_id}, _from, state) do
+    H.Session.Server.HarnessChange.change(state, harness_id)
+  end
 
   defp dispatch_call({:command, cmd}, from, state) do
     DrainBatch.process_with_drain({:command, from, cmd}, state)

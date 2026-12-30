@@ -317,6 +317,48 @@ defmodule H.Daemon.Coordinator do
   end
 
   defp build_session_sup_opts(entry, opts, initial_agent) do
+    with {:ok, entry} <- reconcile_harness_index(entry, opts) do
+      do_build_session_sup_opts(entry, opts, initial_agent)
+    end
+  end
+
+  defp reconcile_harness_index(entry, opts) do
+    if Keyword.get(opts, :storage_mod, H.Storage.File) == H.Storage.File do
+      storage_opts = H.Session.Server.Recovery.build_storage_opts(opts, entry.session_id)
+
+      with {:ok, store} <- H.Storage.File.open_read_only(storage_opts) do
+        result = H.Storage.read_bootstrap(store)
+        H.Storage.close(store)
+
+        case result do
+          {:ok, %{session_meta: meta}, _} ->
+            id =
+              Map.get(meta || %{}, :harness_id) || Map.get(meta || %{}, "harness_id") ||
+                entry.harness_id
+
+            if id == entry.harness_id do
+              {:ok, entry}
+            else
+              with {:ok, updated} <-
+                     Catalog.set_harness(
+                       Keyword.get(opts, :catalog, @default_catalog),
+                       entry.session_id,
+                       id
+                     ) do
+                {:ok, updated}
+              end
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end
+    else
+      {:ok, entry}
+    end
+  end
+
+  defp do_build_session_sup_opts(entry, opts, initial_agent) do
     registry = Keyword.get(opts, :registry, @default_registry)
     pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
     catalog = Keyword.get(opts, :catalog, @default_catalog)

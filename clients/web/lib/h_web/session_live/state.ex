@@ -669,6 +669,7 @@ defmodule HWeb.SessionLive.State do
       extension_status_summary: format_extension_status_summary(a.extension_status),
       composer_destination:
         Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),
+      empty_root_session?: Composer.empty_root_session?(socket),
       close_review_path:
         InboxFilter.session_path(
           a.session_id,
@@ -809,6 +810,7 @@ defmodule HWeb.SessionLive.State do
       {%{status: status} = current, %{session_id: _} = from_cat} when status != "archived" ->
         updated =
           current
+          |> Map.put(:harness_id, from_cat.harness_id)
           |> Map.put(:needs_attention, from_cat.needs_attention)
           |> Map.put(:branches, from_cat.branches)
           |> Map.put(:archived, from_cat.archived)
@@ -845,6 +847,7 @@ defmodule HWeb.SessionLive.State do
       |> assign(:transcript, transcript)
       |> assign(assigns)
       |> sync_derived_assigns()
+      |> sync_open_reply_default()
 
     if connected?(socket) and (model_changed? or is_nil(socket.assigns.extension_status)) do
       refresh_extension_status(socket)

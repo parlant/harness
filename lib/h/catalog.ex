@@ -94,6 +94,14 @@ defmodule H.Catalog do
     GenServer.call(server, {:insert_session, attrs})
   end
 
+  @doc "Updates the harness index after an empty session's store commits its profile change."
+  @spec set_harness(GenServer.server(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, :not_found}
+  def set_harness(server, session_id, harness_id)
+      when is_binary(session_id) and is_binary(harness_id) do
+    GenServer.call(server, {:set_harness, session_id, harness_id})
+  end
+
   @doc "Applies worker-owned runtime updates without overwriting server-owned fields."
   @spec report_runtime(GenServer.server(), String.t(), map()) ::
           {:ok, map()} | {:error, :not_found}
@@ -282,6 +290,20 @@ defmodule H.Catalog do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:set_harness, session_id, harness_id}, _from, state) do
+    case Map.fetch(state.entries, session_id) do
+      :error ->
+        {:reply, {:error, :not_found}, state}
+
+      {:ok, %{harness_id: ^harness_id} = existing} ->
+        {:reply, {:ok, existing}, state}
+
+      {:ok, existing} ->
+        updated = %{existing | harness_id: harness_id}
+        {:reply, {:ok, updated}, commit_entry(state, session_id, updated)}
     end
   end
 

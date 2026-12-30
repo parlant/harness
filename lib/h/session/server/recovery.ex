@@ -180,7 +180,9 @@ defmodule H.Session.Server.Recovery do
       signals_doc =
         Signals.from_doc(Map.get(bootstrap.docs || %{}, {:session, "signals"}))
 
-      harness_id = Keyword.get(opts, :harness_id) || Map.get(meta, :harness_id) || "coding"
+      harness_id =
+        Map.get(meta, :harness_id) || Map.get(meta, "harness_id") ||
+          Keyword.get(opts, :harness_id) || "coding"
 
       state = %{
         session_id: session_id,
@@ -197,6 +199,8 @@ defmodule H.Session.Server.Recovery do
           |> Map.delete("env_id")
           |> Map.delete("parent")
           |> Map.delete("role")
+          |> Map.delete("harness_id")
+          |> Map.put(:harness_id, harness_id)
           |> Map.put("code_mode_audit_child", audit_child?)
           |> Map.merge(%{
             session_id: session_id,

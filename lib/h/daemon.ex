@@ -42,6 +42,11 @@ defmodule H.Daemon do
   @spec list_harnesses(keyword()) :: [map()]
   defdelegate list_harnesses(opts \\ []), to: Harness
 
+  @doc "Changes a session's harness only while its root conversation has no content or work."
+  @spec change_session_harness(String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  defdelegate change_session_harness(session_id, harness_id, opts \\ []), to: Sessions
+
   @doc "Lists configured execution environments (`\"host\"` plus any custom/remote environments)."
   @spec list_environments(keyword()) :: [map()]
   defdelegate list_environments(opts \\ []), to: EnvRegistry

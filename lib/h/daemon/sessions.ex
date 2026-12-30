@@ -158,6 +158,31 @@ defmodule H.Daemon.Sessions do
     end
   end
 
+  def change_session_harness(session_id, harness_id, opts \\ [])
+
+  def change_session_harness(session_id, harness_id, opts)
+      when is_binary(session_id) and is_binary(harness_id) and is_list(opts) do
+    Maintenance.admit(opts, fn ->
+      table = Keyword.get(opts, :catalog_table, @default_catalog_table)
+
+      with {:ok, _sid} <- Validation.validate_sid_or_not_found(session_id),
+           {:ok, entry} <- Catalog.get_session(session_id, table),
+           :ok <- Validation.ensure_not_quarantined(entry),
+           :ok <- ensure_unarchived(entry),
+           {:ok, harness} <- resolve_harness(harness_id, opts),
+           {:ok, updated} <-
+             Coordinator.call_session(entry, opts, &Server.change_harness(&1, harness.id())) do
+        {:ok, %{session: Catalog.wire_session(updated, opts)}}
+      end
+    end)
+  end
+
+  def change_session_harness(_session_id, _harness_id, _opts),
+    do: {:error, {:bad_request, "expected a session ID and harness ID"}}
+
+  defp ensure_unarchived(%{archived: true}), do: {:error, {:conflict, "session is archived"}}
+  defp ensure_unarchived(_), do: :ok
+
   def triage_session(session_id, params, opts \\ [])
 
   def triage_session(session_id, params, opts)
@@ -681,7 +706,14 @@ defmodule H.Daemon.Sessions do
 
       case Catalog.insert_session(catalog, attrs) do
         {:ok, new_entry} ->
-          with {:ok, %{seq: seq}} <-
+          with :ok <-
+                 Coordinator.call_session(
+                   new_entry,
+                   opts,
+                   &Server.mark_forked(&1, source_session_id),
+                   initial_agent: bootstrapped
+                 ),
+               {:ok, %{seq: seq}} <-
                  Coordinator.call_session(
                    new_entry,
                    opts,

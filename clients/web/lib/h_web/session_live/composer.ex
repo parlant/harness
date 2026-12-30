@@ -18,6 +18,17 @@ defmodule HWeb.SessionLive.Composer do
   alias HWeb.{Backend, ComposerAttachment, InboxFilter, SlashCommands, Transcript}
   alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State}
 
+  @doc "True when the current session is an untouched root with no transcript or tasks."
+  @spec empty_root_session?(Phoenix.LiveView.Socket.t()) :: boolean()
+  def empty_root_session?(socket) do
+    a = socket.assigns
+
+    not is_nil(a.session) and a.session.status == "ok" and not a.session.archived and
+      is_nil(a.session.parent) and a.conversation_id == "1" and
+      length(a.conversations) == 1 and a.tasks == [] and
+      MapSet.size(a.transcript.reducer.entry_ids) == 0 and not a.run_active?
+  end
+
   @doc "Builds the target destination token guarding composer submissions against stale branches."
   @spec composer_destination(String.t(), String.t(), ForkEdit.t() | nil) :: String.t()
   def composer_destination(sid, cid, %ForkEdit{entry_id: id}), do: "#{sid}:#{cid}:edit:#{id}"

@@ -10,6 +10,8 @@ defmodule HWeb.SessionLive.ComposerComponents do
   alias HWeb.{ComposerAttachment, ConversationComponents}
   alias HWeb.SessionLive.{Composer, ForkEdit}
 
+  attr :harnesses, :list, default: []
+  attr :empty_root_session?, :boolean, default: false
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
   attr :session, :map, default: nil
@@ -208,6 +210,28 @@ defmodule HWeb.SessionLive.ComposerComponents do
           <p :if={@attachment_error} role="alert" class="attachment-error">{@attachment_error}</p>
 
           <div class="composer-actions">
+            <label
+              :if={@empty_root_session?}
+              class="composer-harness"
+              for="composer-harness-select"
+            >
+              Harness
+              <select
+                id="composer-harness-select"
+                name="harness_id"
+                aria-label="Harness"
+                class="select"
+                phx-change="select_empty_harness"
+              >
+                <option
+                  :for={harness <- @harnesses}
+                  value={harness.id}
+                  selected={harness.id == @session.harness_id}
+                >
+                  {harness.name || harness.id}
+                </option>
+              </select>
+            </label>
             <label class="bar-button composer-attach" title="Attach files">
               <.icon name={:paperclip} />
               <.live_file_input

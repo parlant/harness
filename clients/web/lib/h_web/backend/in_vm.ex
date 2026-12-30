@@ -83,6 +83,14 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def change_session_harness(session_id, harness_id, opts \\ []) do
+    with {:ok, %{session: session}} <-
+           H.Daemon.change_session_harness(session_id, harness_id, daemon_opts(opts)) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
+  end
+
+  @impl HWeb.Backend
   def create_session(params, opts \\ []) do
     with {:ok, %{session: session} = resp} <- H.Daemon.create_session(params, daemon_opts(opts)) do
       {:ok, %{resp | session: CatalogState.normalize_session(session)}}

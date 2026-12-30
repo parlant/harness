@@ -186,6 +186,16 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def change_session_harness(session_id, harness_id, opts \\ []) do
+    path = "/api/v1/sessions/#{URI.encode(session_id)}/harness"
+
+    with {:ok, %{"session" => session}} <-
+           Transport.post_json(path, %{"harness_id" => harness_id}, opts) do
+      {:ok, %{session: CatalogState.normalize_session(session)}}
+    end
+  end
+
+  @impl HWeb.Backend
   def create_session(params, opts \\ []) do
     with {:ok, %{"session" => session, "seq" => seq}} <-
            Transport.post_json("/api/v1/sessions", params, opts) do

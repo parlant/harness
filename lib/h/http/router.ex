@@ -402,6 +402,21 @@ defmodule H.HTTP.Router do
     end
   end
 
+  post "/api/v1/sessions/:sid/harness" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case conn.body_params do
+      %{"harness_id" => id} when is_binary(id) ->
+        case apply(daemon, :change_session_harness, [sid, id, daemon_opts]) do
+          {:ok, %{session: session}} -> Responses.send_json(conn, 200, %{"session" => session})
+          {:error, reason} -> Responses.send_route_error(conn, reason, "session not found")
+        end
+
+      _ ->
+        Responses.send_route_error(conn, {:bad_request, "harness_id is required"})
+    end
+  end
+
   post "/api/v1/sessions/:sid/triage" do
     {daemon, daemon_opts} = Responses.daemon_config(conn)
 

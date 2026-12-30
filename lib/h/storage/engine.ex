@@ -21,7 +21,9 @@ defmodule H.Storage.Engine do
     "updated_at" => :updated_at,
     "active" => :active,
     "next_wake_at" => :next_wake_at,
-    "status" => :status
+    "status" => :status,
+    "harness_id" => :harness_id,
+    "forked_from" => :forked_from
   }
 
   @session_parent_keys %{

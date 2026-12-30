@@ -6,6 +6,43 @@ defmodule HWeb.SessionLiveTest do
 
   import Phoenix.LiveViewTest
 
+  test "empty session composer changes harness without replacing the session or draft", ctx do
+    {:ok, %{session: session}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+
+    sid = session.session_id
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, "/sessions/#{sid}")
+
+    view |> form("#composer-form", %{"content" => "Unsent draft"}) |> render_change()
+    assert has_element?(view, "#prompt-input", "Unsent draft")
+
+    view
+    |> element("#composer-harness-select")
+    |> render_change(%{"harness_id" => "code_mode"})
+
+    assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"][selected]))
+    assert has_element?(view, "#prompt-input", "Unsent draft")
+
+    assert {:ok, %{session: %{session_id: ^sid, harness_id: "code_mode"}}} =
+             Daemon.get_session_detail(sid, ctx.daemon_opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "first-message",
+                 "conversation_id" => "1",
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "hello"}
+               },
+               ctx.daemon_opts
+             )
+
+    refute has_element?(view, "#composer-harness-select")
+  end
+
   test "conversation sidebar keeps long branch titles and fork provenance in separate truncation targets",
        ctx do
     opts = ctx.daemon_opts
@@ -518,7 +555,8 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, "details#reply #composer-form textarea[name=content]")
     assert has_element?(view, ~s(#composer-form [data-open-panel="agent-options"]))
     assert has_element?(view, "dialog#agent-options #agent-config-form")
-    refute has_element?(view, "#composer-form select")
+    assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
+    assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"]))
   end
 
   test "New creates an empty session in the same folder without starting work", ctx do

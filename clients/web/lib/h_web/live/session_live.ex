@@ -72,6 +72,7 @@ defmodule HWeb.SessionLive do
         picker: %DirectoryPicker{},
         tree: TreeState.new(cid),
         fork_edit: nil,
+        harnesses: Backend.list_harnesses(),
         session_tags: [],
         tag_error: nil,
         open_reply_by_default?: false,
@@ -541,6 +542,31 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_event("remove_attachment", %{"ref" => ref}, socket) do
     {:noreply, socket |> Composer.remove_attachment(ref) |> assign(:attachment_error, nil)}
+  end
+
+  @impl true
+  def handle_event("select_empty_harness", %{"harness_id" => id}, socket) do
+    if Composer.empty_root_session?(socket) and
+         Enum.any?(socket.assigns.harnesses, &(&1.id == id)) do
+      case Backend.change_session_harness(socket.assigns.session_id, id) do
+        {:ok, _} ->
+          {:noreply,
+           socket
+           |> assign(:error_banner, nil)
+           |> State.refresh_detail()
+           |> State.sync_derived_assigns()}
+
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+      end
+    else
+      {:noreply,
+       assign(
+         socket,
+         :error_banner,
+         "Harness can only be changed before the first message in a new session."
+       )}
+    end
   end
 
   @impl true
