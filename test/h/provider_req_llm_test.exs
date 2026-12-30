@@ -118,6 +118,128 @@ defmodule H.Provider.ReqLLMTest do
       assert response.usage.total_tokens == 20
     end
 
+    test "threads stable opaque cache identities through supported stock transports" do
+      for {model_id, key_name, session_name} <- [
+            {"openai:gpt-5.4", :prompt_cache_key, nil},
+            {"openai_codex:gpt-6.2-sol", :prompt_cache_key, :session_id},
+            {"openrouter:openai/gpt-5.4", :openrouter_prompt_cache_key, :openrouter_session_id}
+          ] do
+        request =
+          Context.build_request([], %{model: model_id})
+          |> Map.merge(%{session_id: "local-session", conversation_id: 1})
+
+        # Observe the real request options with a fake transport, without network I/O.
+        owner = self()
+
+        config = %{
+          skip_credentials: true,
+          stream_fn: fn _model, _context, opts ->
+            send(owner, {:cache_opts, opts})
+            {:ok, [StreamEvent.new(:text_delta, "ok")]}
+          end
+        }
+
+        for identity <- [
+              %{session_id: "local-session", conversation_id: 1},
+              %{session_id: "local-session", conversation_id: 1},
+              %{session_id: "local-session", conversation_id: 2},
+              %{session_id: "different-session", conversation_id: 1}
+            ] do
+          assert {:ok, _} =
+                   Adapter.stream_turn(config, Map.merge(request, identity), fn _ -> :ok end)
+        end
+
+        assert_receive {:cache_opts, first}
+        assert_receive {:cache_opts, repeated}
+        assert_receive {:cache_opts, other_branch}
+        assert_receive {:cache_opts, other_session}
+        key = (first[:provider_options] || [])[key_name]
+        assert is_binary(key) and String.starts_with?(key, "h-v1-")
+        refute key =~ "local-session"
+        assert repeated[:provider_options][key_name] == key
+        refute other_branch[:provider_options][key_name] == key
+        refute other_session[:provider_options][key_name] == key
+        if session_name, do: assert(first[:provider_options][session_name] == key)
+
+        # Operator-provided routing keys are respected, not silently overwritten.
+        override = Keyword.put([], key_name, "owner-key")
+        config = Map.put(config, :provider_options, override)
+        assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+        assert_receive {:cache_opts, explicit}
+        assert explicit[:provider_options][key_name] == "owner-key"
+
+        # A request without trusted worker identity does not acquire a key.
+        assert {:ok, _} =
+                 Adapter.stream_turn(
+                   config |> Map.delete(:provider_options),
+                   Map.drop(request, [:session_id, :conversation_id]),
+                   fn _ -> :ok end
+                 )
+
+        assert_receive {:cache_opts, absent}
+        refute Keyword.has_key?(absent[:provider_options] || [], key_name)
+      end
+    end
+
+    test "OpenAI sends the derived cache key in its Responses request" do
+      owner = self()
+      ReqLLM.Providers.initialize()
+
+      request =
+        Context.build_request([], %{model: "openai:gpt-5.4"})
+        |> Map.merge(%{session_id: "private-local-session", conversation_id: 2})
+
+      stream_fn = fn model, context, opts ->
+        assert {:ok, wire} = ReqLLM.Providers.OpenAI.attach_stream(model, context, opts, nil)
+        body = JSON.decode!(IO.iodata_to_binary(wire.body))
+        assert String.starts_with?(body["prompt_cache_key"], "h-v1-")
+        refute IO.iodata_to_binary(wire.body) =~ "private-local-session"
+        send(owner, :openai_cache_key_on_wire)
+        {:ok, [StreamEvent.new(:text_delta, "ok")]}
+      end
+
+      assert {:ok, _} =
+               Adapter.stream_turn(
+                 %{credentials_opts: [api_key: "fixture-openai-key"], stream_fn: stream_fn},
+                 request,
+                 fn _ -> :ok end
+               )
+
+      assert_receive :openai_cache_key_on_wire
+    end
+
+    test "Codex sends the opaque identity on the wire without revealing the local session id" do
+      owner = self()
+      local_sid = "private-local-session"
+
+      request =
+        Context.build_request([], %{model: "openai_codex:gpt-6.2-sol"})
+        |> Map.merge(%{session_id: local_sid, conversation_id: 4})
+
+      stream_fn = fn model, context, opts ->
+        assert {:ok, wire} = ReqLLM.Providers.OpenAICodex.attach_stream(model, context, opts, nil)
+        body = JSON.decode!(IO.iodata_to_binary(wire.body))
+        key = body["prompt_cache_key"]
+        assert String.starts_with?(key, "h-v1-")
+        assert {"session-id", key} in wire.headers
+        refute IO.iodata_to_binary(wire.body) =~ local_sid
+        send(owner, :identity_on_wire)
+        {:ok, [StreamEvent.new(:text_delta, "ok")]}
+      end
+
+      assert {:ok, _} =
+               Adapter.stream_turn(
+                 %{
+                   credentials: %{access_token: "fixture-token", account_id: "fixture-account"},
+                   stream_fn: stream_fn
+                 },
+                 request,
+                 fn _ -> :ok end
+               )
+
+      assert_receive :identity_on_wire
+    end
+
     test "a quiet OpenAI stream gets a five-minute idle budget and returns a retryable timeout" do
       request = Context.build_request([], %{model: "openai:gpt-5.4"})
       owner = self()

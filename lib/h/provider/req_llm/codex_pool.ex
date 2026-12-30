@@ -371,9 +371,18 @@ defmodule H.Provider.ReqLLM.CodexPool do
          },
          credential
        ) do
+    # The managed path intentionally does not inherit arbitrary provider options:
+    # only cache identity overrides survive alongside the selected credential.
+    cache_options =
+      case config[:provider_options] do
+        options when is_list(options) -> Keyword.take(options, [:session_id, :prompt_cache_key])
+        _ -> []
+      end
+
     dispatch =
       config
       |> Map.take([:stream_fn, :close_fn, :receive_timeout])
+      |> Map.put(:provider_options, cache_options)
       |> Map.put(:credentials, credential)
 
     with {:ok, opts} <- ops.build_stream_opts.(dispatch, request, model, tools, %{}),

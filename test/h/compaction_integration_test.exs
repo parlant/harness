@@ -207,6 +207,33 @@ defmodule H.CompactionIntegrationTest do
     end
   end
 
+  test "generation and compaction pass the same trusted conversation identity to the provider" do
+    %{opts: opts, cwd: cwd, fake: fake} =
+      start_daemon_env([
+        {:reply, [], %{content: [%{type: "text", text: "Reply 1"}]}},
+        {:reply, [], %{content: [%{type: "text", text: String.duplicate("Reply 2 ", 15)}]}},
+        {:reply, [], %{content: [%{type: "text", text: "Summary"}]}}
+      ])
+
+    sid = "cache-identity-compaction"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+    seq = seed_two_turns(sid, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("compact-identity", "compact", "1", %{"expected_seq" => seq}),
+        opts
+      )
+
+    wait_until(fn -> length(Fake.requests(fake)) == 3 end)
+
+    for request <- Fake.requests(fake) do
+      assert request.session_id == sid
+      assert request.conversation_id == 1
+    end
+  end
+
   test "oversized uncuttable submission settles without dispatch and survives coordinator reopen" do
     %{opts: opts, cwd: cwd, fake: fake, registry: registry} = start_daemon_env([])
     opts = Keyword.put(opts, :auto_compaction, %{default: 100})

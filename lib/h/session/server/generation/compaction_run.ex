@@ -263,7 +263,8 @@ defmodule H.Session.Server.Generation.CompactionRun do
              H.Harness.apply_prepare_context(harness_mod, projection, req, harness_opts) do
         Compaction.summarize(prep, agent, provider_mod, config,
           instructions: instructions,
-          request: prepared_req
+          request:
+            prepared_req |> Map.put(:session_id, session_id) |> Map.put(:conversation_id, cid)
         )
       else
         {:error, %{code: "context_preparation_failed"} = err} ->

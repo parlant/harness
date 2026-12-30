@@ -57,6 +57,20 @@ defmodule H.Provider.OpenRouterAutoTest do
       assert_receive {:event, %{type: :start, provider: "openrouter", model: "openrouter/auto"}}
     end
 
+    test "threads cache identity into OpenRouter's actual request body" do
+      local_server(%{})
+      sid = "private-local-session"
+
+      config = %{credentials_opts: [env: %{"OPENROUTER_API_KEY" => "fixture-openrouter-key"}]}
+      request = %{model: "openrouter:openrouter/auto", session_id: sid, conversation_id: 1}
+
+      assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
+      assert_receive {:request, "POST", "/v1/chat/completions", _, body}
+      assert String.starts_with?(body["prompt_cache_key"], "h-v1-")
+      assert body["session_id"] == body["prompt_cache_key"]
+      refute JSON.encode!(body) =~ sid
+    end
+
     test "keeps Auto cost unknown when OpenRouter does not report it" do
       local_server(%{})
 

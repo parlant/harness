@@ -556,6 +556,20 @@ VM is not an invoice). The optional analytics extension remains an investigative
 projection, not the source of truth. These gaps must be closed before calling a
 per-provider or per-directory total an exact bill.
 
+**Provider cache-identity propagation (P1, after the P0 update):** generation and
+compaction workers now supply trusted session/conversation identity to ReqLLM dispatch.
+For stock OpenAI, OpenRouter and Codex routes, a bounded opaque key derived from that
+pair is stable across turns, compaction and retries, and distinct across conversations.
+Codex also receives an opaque `session-id`; managed Codex retains only explicit
+`session_id` / `prompt_cache_key` overrides from configured provider options, not
+arbitrary provider settings. Existing explicit keys take precedence. Fake transport
+and coordinator tests verify the threading, including managed retries. The key is
+not persisted in conversation documents or response payloads. Other providers,
+including Anthropic and Google, are not assigned synthetic cache options.
+**No cache-hit improvement or monetary savings is established by these tests.**
+The proposed account/model/prefix cohort study still needs separate approval and
+observations; provider cache retention/routing and billing remain provider-dependent.
+
 ## 9. External research and provenance
 
 Primary provider documentation was fetched read-only on **2026-12-30**:

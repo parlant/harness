@@ -122,6 +122,7 @@ defmodule H.CodexPoolWaitTest do
       accounts: accounts,
       codex_account_policy: policy,
       stream_fn: stream_fn,
+      provider_options: Keyword.get(opts, :provider_options, []),
       credentials_opts: [api_key: "test-key"]
     }
 
@@ -604,6 +605,105 @@ defmodule H.CodexPoolWaitTest do
     recovered_models = Daemon.list_models(opts)
     recovered_codex = Enum.filter(recovered_models, &(&1.provider == "openai_codex"))
     assert Enum.all?(recovered_codex, &(not Map.has_key?(&1, :unavailable_reason)))
+  end
+
+  test "managed Codex derives cache identity without overrides" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+
+    stream_fn = fn model, context, req_opts ->
+      send(owner, {:derived_cache_opts, req_opts})
+
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn -> %{finish_reason: :stop} end)
+
+      {:ok,
+       %ReqLLM.StreamResponse{
+         stream: [ReqLLM.StreamChunk.text("done")],
+         metadata_handle: handle,
+         cancel: fn -> :ok end,
+         model: model,
+         context: context
+       }}
+    end
+
+    %{daemon_opts: opts, cwd: cwd} = setup_env(stream_fn: stream_fn)
+    sid = "managed-derived-identity"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("derived", "submit", "1", %{"type" => "input", "content" => "check identity"}),
+        opts
+      )
+
+    assert_receive {:derived_cache_opts, dispatch}, 2_000
+    provider_opts = dispatch[:provider_options]
+    assert String.starts_with?(provider_opts[:session_id], "h-v1-")
+    assert provider_opts[:prompt_cache_key] == provider_opts[:session_id]
+    refute provider_opts[:session_id] =~ sid
+  end
+
+  test "managed Codex preserves cache identity across retry and respects routing overrides" do
+    FakePoolPolicy.set_state(%{order: ["personal"], unavailable: nil})
+    owner = self()
+    count = :atomics.new(1, [])
+
+    stream_fn = fn model, context, req_opts ->
+      send(owner, {:cache_dispatch, req_opts})
+      attempt = :atomics.add_get(count, 1, 1)
+
+      if attempt == 1 do
+        {:error, %ReqLLM.Error.API.Request{status: 503, reason: "unavailable"}}
+      else
+        {:ok, handle} =
+          ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+            %{finish_reason: :stop, usage: %{input_tokens: 10, output_tokens: 5}}
+          end)
+
+        {:ok,
+         %ReqLLM.StreamResponse{
+           stream: [ReqLLM.StreamChunk.text("done")],
+           metadata_handle: handle,
+           cancel: fn -> :ok end,
+           model: model,
+           context: context
+         }}
+      end
+    end
+
+    %{daemon_opts: opts, cwd: cwd} =
+      setup_env(
+        stream_fn: stream_fn,
+        provider_options: [prompt_cache_key: "owner-override", openai_parallel_tool_calls: false],
+        daemon_opts: [retry_limit: 1, retry_backoff_ms: 20]
+      )
+
+    sid = "managed-cache-identity"
+    {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => cwd}, opts)
+
+    {:ok, _} =
+      Daemon.execute_command(
+        sid,
+        cmd("identity", "submit", "1", %{"type" => "input", "content" => "check identity"}),
+        opts
+      )
+
+    assert_receive {:cache_dispatch, first}, 2_000
+    assert_receive {:cache_dispatch, repeated}, 2_000
+
+    for dispatch <- [first, repeated] do
+      provider_opts = dispatch[:provider_options]
+      assert provider_opts[:prompt_cache_key] == "owner-override"
+      assert String.starts_with?(provider_opts[:session_id], "h-v1-")
+      refute provider_opts[:session_id] =~ sid
+      assert provider_opts[:openai_stream_transport] == :sse
+      refute Keyword.has_key?(provider_opts, :openai_parallel_tool_calls)
+      assert dispatch[:max_retries] == 0
+    end
+
+    assert first[:provider_options][:session_id] == repeated[:provider_options][:session_id]
   end
 
   test "retries transient managed Codex SSE errors and incomplete streams with backoff before succeeding" do

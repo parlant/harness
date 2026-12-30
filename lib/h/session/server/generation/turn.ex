@@ -258,7 +258,10 @@ defmodule H.Session.Server.Generation.Turn do
              ) do
         case provider_mod.stream_turn(
                config,
-               enrich_subagent_request(prepared_request, hint),
+               prepared_request
+               |> enrich_subagent_request(hint)
+               |> Map.put(:session_id, session_id)
+               |> Map.put(:conversation_id, cid),
                emit
              ) do
           {:ok, resp} when is_map(resp) ->
