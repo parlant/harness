@@ -16,6 +16,8 @@ defmodule H.Session.Compaction do
   @default_keep_recent_chars 20_000
   @default_max_summary_tokens 16_384
   @tool_result_max_chars 2_000
+  @image_base_tokens 1_024
+  @image_bytes_per_token 512
 
   @summarization_system_prompt """
   You are a context summarization assistant. Read the conversation history and produce a concise structured checkpoint summary so another assistant can continue the work.
@@ -109,9 +111,12 @@ defmodule H.Session.Compaction do
     # without allocating a serialized JSON copy of the transcript on every turn.
     if is_integer(limit) and limit > 0 and
          estimated_json_bytes_exceed?(Map.take(request, [:messages, :tools]), 4 * limit) do
-      case prepare(entries, keep_recent_chars: min(keep_chars, 2 * limit)) do
-        {:ok, prep} -> prep.kept_from_id
-        {:error, _no_cut} -> nil
+      case prepare(entries, keep_recent_context_bytes: min(keep_chars, 2 * limit)) do
+        {:ok, prep} ->
+          if useful_auto_cut?(entries, request, prep, limit), do: prep.kept_from_id
+
+        {:error, _no_cut} ->
+          nil
       end
     end
   end
@@ -134,7 +139,8 @@ defmodule H.Session.Compaction do
   mutating any entry.
 
   Options:
-    * `:keep_recent_chars` - character budget kept verbatim at the tail (default #{@default_keep_recent_chars})
+    * `:keep_recent_chars` - text character budget kept verbatim at the tail (default #{@default_keep_recent_chars})
+    * `:keep_recent_context_bytes` - automatic context-size budget, including image allowances and tool arguments
     * `:kept_from_id` - explicit entry ID boundary (must be a visible `"user"` or `"assistant"` entry)
     * `:max_tokens` - output token cap for the summarization call (default #{@default_max_summary_tokens})
   """
@@ -315,7 +321,37 @@ defmodule H.Session.Compaction do
 
   def provider_visible_entry?(_), do: false
 
-  # Auto-compaction JSON byte estimation
+  # A planning allowance, not a provider tokenizer or a price estimate. Encoded
+  # image payloads have transport size but are not model-visible base64 text.
+  # The same allowance is used for both triggering and selecting the tail.
+  defp image_context_bytes(data) when is_binary(data) do
+    raw_bytes = div(byte_size(data) * 3, 4)
+    4 * (@image_base_tokens + div(raw_bytes + @image_bytes_per_token - 1, @image_bytes_per_token))
+  end
+
+  defp image_context_bytes(_), do: 4 * @image_base_tokens
+
+  defp useful_auto_cut?(_entries, _request, _prep, limit) when limit < 5_000, do: true
+
+  defp useful_auto_cut?(entries, request, prep, limit) do
+    marker = %{
+      id: (entry_id(List.last(entries)) || 0) + 1,
+      kind: "compaction",
+      data: %{"summary" => String.duplicate("s", 4_000), "kept_from_id" => prep.kept_from_id}
+    }
+
+    original = Context.build_request(entries, %{}, []).messages
+    projected = Context.build_request(entries ++ [marker], %{}, []).messages
+    before = context_bytes(Map.take(request, [:messages, :tools]))
+    after_size = before - context_bytes(original) + context_bytes(projected)
+
+    after_size <= 4 * limit and after_size * 10 <= before * 9
+  end
+
+  defp context_bytes(term),
+    do: 1_000_000_000_000 - estimate_json_bytes(term, 1_000_000_000_000, :fast)
+
+  # Auto-compaction context-size estimation
 
   defp estimated_json_bytes_exceed?(term, max_bytes) do
     rem = estimate_json_bytes(term, max_bytes + 1, :fast)
@@ -374,6 +410,26 @@ defmodule H.Session.Compaction do
     estimate_json_bytes(Map.from_struct(struct), remaining, mode)
   end
 
+  defp estimate_json_bytes(%{type: "image"} = image, remaining, mode),
+    do: estimate_image_bytes(image, remaining, mode)
+
+  defp estimate_json_bytes(%{"type" => "image"} = image, remaining, mode),
+    do: estimate_image_bytes(image, remaining, mode)
+
+  defp estimate_json_bytes(
+         %{type: "image_url", url: "data:image/" <> _} = image,
+         remaining,
+         mode
+       ),
+       do: estimate_image_url_bytes(image, remaining, mode)
+
+  defp estimate_json_bytes(
+         %{"type" => "image_url", "url" => "data:image/" <> _} = image,
+         remaining,
+         mode
+       ),
+       do: estimate_image_url_bytes(image, remaining, mode)
+
   defp estimate_json_bytes(map, remaining, mode) when is_map(map) do
     if map_size(map) == 0 do
       remaining - 2
@@ -399,6 +455,39 @@ defmodule H.Session.Compaction do
   end
 
   defp estimate_json_bytes(_other, remaining, _mode), do: remaining - 4
+
+  defp estimate_image_bytes(image, remaining, mode) do
+    data = Schema.get_field(image, :data, nil, prefer: :atom)
+    # URL-only images also need a nonzero allowance. Keep metadata/URL visible
+    # to the estimator, but replace only the opaque binary payload.
+    without_data =
+      image
+      |> Map.delete(:data)
+      |> Map.delete("data")
+      |> Map.delete(:type)
+      |> Map.delete("type")
+
+    estimate_json_bytes(without_data, remaining - image_context_bytes(data), mode)
+  end
+
+  defp estimate_image_url_bytes(image, remaining, mode) do
+    url = Schema.get_field(image, :url, nil, prefer: :atom)
+
+    case String.split(url, ";base64,", parts: 2) do
+      [_header, data] ->
+        without_url =
+          image
+          |> Map.delete(:url)
+          |> Map.delete("url")
+          |> Map.delete(:type)
+          |> Map.delete("type")
+
+        estimate_json_bytes(without_url, remaining - image_context_bytes(data), mode)
+
+      _ ->
+        estimate_json_bytes(Map.delete(Map.delete(image, :type), "type"), remaining, mode)
+    end
+  end
 
   defp estimate_json_key_bytes(k, remaining, mode) when is_binary(k) or is_atom(k),
     do: estimate_json_bytes(k, remaining, mode)
@@ -592,18 +681,33 @@ defmodule H.Session.Compaction do
             {:error, :nothing_to_compact}
 
           [first_cut | _] ->
-            budget = non_neg_opt(opts, :keep_recent_chars, @default_keep_recent_chars)
-            {:ok, walk_backwards(active_entries, cut_points, first_cut, budget)}
+            case Keyword.fetch(opts, :keep_recent_context_bytes) do
+              {:ok, budget} when is_integer(budget) and budget >= 0 ->
+                {:ok,
+                 walk_backwards(
+                   active_entries,
+                   cut_points,
+                   first_cut,
+                   budget,
+                   &entry_context_bytes/1
+                 )}
+
+              _ ->
+                budget = non_neg_opt(opts, :keep_recent_chars, @default_keep_recent_chars)
+
+                {:ok,
+                 walk_backwards(active_entries, cut_points, first_cut, budget, &entry_chars/1)}
+            end
         end
     end
   end
 
-  defp walk_backwards(active_entries, cut_points, default_cut, budget) do
+  defp walk_backwards(active_entries, cut_points, default_cut, budget, size_fn) do
     active_entries
     |> Enum.with_index()
     |> Enum.reverse()
     |> Enum.reduce_while(0, fn {entry, idx}, acc ->
-      next = acc + entry_chars(entry)
+      next = acc + size_fn.(entry)
 
       if next >= budget do
         chosen = Enum.find(cut_points, &(&1 >= idx)) || List.last(cut_points)
@@ -686,7 +790,8 @@ defmodule H.Session.Compaction do
 
   defp serialize_message(%{role: "user", content: blocks}) do
     text = extract_visible_text(blocks)
-    if text == "", do: [], else: ["[User]: #{text}"]
+    visual = visual_omission(blocks)
+    if text == "" and visual == "", do: [], else: ["[User]: #{text}#{visual}"]
   end
 
   defp serialize_message(%{role: "assistant"} = msg) do
@@ -699,6 +804,9 @@ defmodule H.Session.Compaction do
       |> Enum.map(&format_tool_call/1)
 
     []
+    |> maybe_prepend_line(visual_omission(Map.get(msg, :content, [])) != "", fn ->
+      "[Assistant]: #{visual_omission(Map.get(msg, :content, []))}"
+    end)
     |> maybe_prepend_line(tool_calls != [], fn ->
       "[Assistant tool calls]: #{Enum.join(tool_calls, "; ")}"
     end)
@@ -707,10 +815,23 @@ defmodule H.Session.Compaction do
 
   defp serialize_message(%{role: "tool", content: blocks}) do
     text = extract_visible_text(blocks)
-    if text == "", do: [], else: ["[Tool result]: #{truncate_tool_result(text)}"]
+    visual = visual_omission(blocks)
+
+    if text == "" and visual == "",
+      do: [],
+      else: ["[Tool result]: #{truncate_tool_result(text)}#{visual}"]
   end
 
   defp serialize_message(_), do: []
+
+  defp visual_omission(blocks) do
+    count =
+      Enum.count(blocks, fn block ->
+        is_map(block) and Map.get(block, :type) in ["image", "image_url"]
+      end)
+
+    if count > 0, do: " [#{count} image(s) omitted; visual contents not summarized]", else: ""
+  end
 
   defp maybe_prepend_line(acc, true, build_fn), do: [build_fn.() | acc]
   defp maybe_prepend_line(acc, false, _build_fn), do: acc
@@ -794,6 +915,12 @@ defmodule H.Session.Compaction do
 
   defp byte_size_or_len(val) when is_binary(val), do: String.length(val)
   defp byte_size_or_len(_), do: 0
+
+  defp entry_context_bytes(entry) do
+    # Include tool-call arguments and image payload allowances, not just text
+    # blocks. Entry bookkeeping is small compared with the context payload.
+    max(1, context_bytes(entry_data_map(entry)))
+  end
 
   defp extract_visible_text(blocks) when is_list(blocks) do
     blocks

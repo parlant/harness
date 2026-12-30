@@ -69,6 +69,161 @@ defmodule H.Session.CompactionTest do
     end
   end
 
+  test "image payload is not counted as base64 text for auto trigger" do
+    entries = [
+      entry(1, "user", %{
+        "content" => [%{"type" => "image", "data" => String.duplicate("A", 600_000)}]
+      }),
+      entry(2, "user", %{"text" => "follow up"})
+    ]
+
+    request = Context.build_request(entries, %{model: "fake:chat"})
+
+    refute Compaction.auto_boundary(entries, request, %{
+             cwd: "/work",
+             limits: %{default: 10_000},
+             keep_recent_chars: 20_000,
+             provider: Fake
+           })
+
+    url_entries = [
+      entry(1, "user", %{
+        "content" => [
+          %{
+            "type" => "image_url",
+            "url" => "data:image/png;base64,#{String.duplicate("A", 600_000)}"
+          }
+        ]
+      }),
+      entry(2, "user", %{"text" => "follow up"})
+    ]
+
+    refute Compaction.auto_boundary(
+             url_entries,
+             Context.build_request(url_entries, %{model: "fake:chat"}),
+             %{
+               cwd: "/work",
+               limits: %{default: 10_000},
+               keep_recent_chars: 20_000,
+               provider: Fake
+             }
+           )
+  end
+
+  test "production retention cuts image rounds once, keeps complete call/result groups and explicit omission" do
+    image = String.duplicate("A", 600_000)
+    initial = [entry(1, "user", %{"text" => "Inspect screenshots"})]
+
+    rounds =
+      for n <- 1..8,
+          entry <- [
+            entry(3 * n - 1, "assistant", %{
+              "content" => [],
+              "tool_calls" => [
+                %{
+                  "id" => "read-#{n}",
+                  "name" => "read",
+                  "arguments" => %{"path" => "screen-#{n}.png"}
+                }
+              ]
+            }),
+            entry(3 * n, "tool_result", %{
+              "tool_call_id" => "read-#{n}",
+              "name" => "read",
+              "content" => [
+                %{"type" => "text", "text" => "screen #{n}"},
+                %{"type" => "image", "data" => image, "mime_type" => "image/png"}
+              ]
+            }),
+            entry(3 * n + 1, "user", %{"text" => "next"})
+          ],
+          do: entry
+
+    entries = initial ++ rounds
+    opts = %{cwd: "/work", limits: %{default: 10_000}, keep_recent_chars: 20_000, provider: Fake}
+
+    cut =
+      Compaction.auto_boundary(
+        entries,
+        Context.build_request(entries, %{model: "fake:chat"}),
+        opts
+      )
+
+    assert is_integer(cut)
+    assert {:ok, prep} = Compaction.prepare(entries, kept_from_id: cut)
+    assert length(prep.kept_entries) < length(entries)
+
+    kept_calls =
+      for e <- prep.kept_entries,
+          e.kind == "assistant",
+          call <- e.data["tool_calls"] || [],
+          do: call["id"]
+
+    kept_results = for e <- prep.kept_entries, e.kind == "tool_result", do: e.data["tool_call_id"]
+    assert kept_calls == kept_results
+
+    summary_input = Compaction.serialize_messages(prep.projected_messages)
+    assert summary_input =~ "image(s) omitted; visual contents not summarized"
+    refute summary_input =~ image
+
+    marker =
+      entry(30, "compaction", %{
+        "summary" => "Visual evidence omitted; continue from current screen",
+        "kept_from_id" => cut
+      })
+
+    continued =
+      entries ++
+        [marker] ++
+        [
+          entry(31, "assistant", %{
+            "tool_calls" => [%{"id" => "next-read", "name" => "read", "arguments" => %{}}]
+          }),
+          entry(32, "tool_result", %{
+            "tool_call_id" => "next-read",
+            "name" => "read",
+            "content" => "ok"
+          })
+        ]
+
+    refute Compaction.auto_boundary(
+             continued,
+             Context.build_request(continued, %{model: "fake:chat"}),
+             opts
+           )
+
+    # New visual evidence after the marker may warrant another checkpoint, but
+    # never summarize the same retained images for a negligible reduction.
+    with_image =
+      continued ++
+        [
+          entry(33, "assistant", %{
+            "tool_calls" => [%{"id" => "new-image", "name" => "read", "arguments" => %{}}]
+          }),
+          entry(34, "tool_result", %{
+            "tool_call_id" => "new-image",
+            "name" => "read",
+            "content" => [%{"type" => "image", "data" => image}]
+          })
+        ]
+
+    case Compaction.auto_boundary(
+           with_image,
+           Context.build_request(with_image, %{model: "fake:chat"}),
+           opts
+         ) do
+      nil ->
+        :ok
+
+      next_cut ->
+        assert {:ok, next_prep} = Compaction.prepare(with_image, kept_from_id: next_cut)
+        assert next_cut > cut
+
+        assert Enum.count(next_prep.kept_entries, &(&1.kind == "tool_result")) <
+                 Enum.count(prep.kept_entries, &(&1.kind == "tool_result")) + 1
+    end
+  end
+
   describe "provider_visible_entry?/1" do
     test "accepts user, non-aborted assistant, and tool_result entries unless excluded" do
       assert Compaction.provider_visible_entry?(entry(1, "user", %{"text" => "hi"}))
