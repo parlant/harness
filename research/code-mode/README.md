@@ -4,7 +4,7 @@
 
 **H baseline:** `d3e3038f47952d7b0ea454d3e1ba75edd15be428`
 
-**Status:** original research/proposal, retained as design input. The first implementation now uses explicit sequential prepare → execute → reduce plans, not transparent durable JS or a separate audit workflow engine. See [implemented contract and release limitations](../../docs/architecture/code-mode.md). Examples in this research remain illustrative proposals unless explicitly labelled otherwise.
+**Status:** original research/proposal, retained as design input. H now implements live async JavaScript/WASM calls with minimal durable cancellation ownership, not the earlier prepare → execute → reduce plans or durable JavaScript replay. See the [implemented architecture and contract](../../docs/architecture/code-mode.md). Sections below preserve the original recommendations, not current delivery status. The [Roam gap assessment](08-roam-gap-and-exposure.md) and [guidance/exposure implementation prompt](09-guidance-and-exposure-prompt.md) track the next bounded follow-up; proposed user controls are not shipped. Examples in the original research remain illustrative proposals unless explicitly labelled otherwise.
 
 ## Recommended direction in one page
 
@@ -37,6 +37,8 @@ Code Mode can replace ad hoc **orchestration** with an explicit file manifest, a
 | [05 · Map/reduce and other uses](05-map-reduce-and-use-cases.md) | Frozen per-file manifest, audit rubric/report, sequential repair versus parallel read-only work, worktree caveats, failures and additional use cases. |
 | [06 · Graphs and UI](06-execution-graphs-and-ui.md) | Airflow-inspired grid/graph/source/inspector, dynamic execution, state/actions, paging and web/terminal transport seams. |
 | [07 · Implementation plan](07-implementation-plan.md) | Dependency decisions, phased delivery, stop/go gates, test matrix and pilot success criteria. |
+| [08 · Roam gap and exposure](08-roam-gap-and-exposure.md) | Current H vs Pi terminal/Roam: capability breadth, mixed exposure, guidance, user controls and the intentional durability difference. |
+| [09 · Guidance and exposure implementation prompt](09-guidance-and-exposure-prompt.md) | Copy-paste task for stronger model guidance and proposed CLI/slash/web/API `on` / `only` selection; preserves the compatible default. |
 | [Sources and limitations](sources.md) | Primary URLs, immutable code pins, access failures, confidence and what was not measured. |
 
 ## Important findings

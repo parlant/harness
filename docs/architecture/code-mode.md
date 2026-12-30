@@ -168,6 +168,13 @@ retains direct `subagent` and `wait_signal` controls for longer parking and the
 broader direct control API. Exposure never grants authority. Compaction receives
 read-only inventory.
 
+The default exposure is `:on`: selecting the Code Mode harness makes composition
+available, not mandatory. These are trusted startup options, not public agent
+fields. There is currently no `--code-mode` flag, `/codemode` command or web
+exposure selector. User-selectable modes and stronger model guidance are
+[proposed follow-up work](../../research/code-mode/09-guidance-and-exposure-prompt.md),
+separate from [Pi Roam's broader script-only capability gap](../../research/code-mode/08-roam-gap-and-exposure.md).
+
 ### Installed extension adapters
 
 An already registered trusted `H.Tool` can opt in via optional `code_mode/0`:
