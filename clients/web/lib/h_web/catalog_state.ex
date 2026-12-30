@@ -310,7 +310,8 @@ defmodule HWeb.CatalogState do
 
   @doc """
   Computes live inbox / attention / processing / archived / total counts over root
-  sessions, plus `subsessions` and `subsessions_running` totals. A session can
+  sessions, plus `subsessions` and `subsessions_running` totals. The archived count
+  includes roots with archived branches (once per root). A session can
   count once in each of attention and processing when branches differ.
   """
   @spec counts([session()]) :: %{
@@ -355,7 +356,7 @@ defmodule HWeb.CatalogState do
       else
         acc = %{acc | all: acc.all + 1}
         acc = if active_inbox?(s), do: %{acc | inbox: acc.inbox + 1}, else: acc
-        acc = if s.archived, do: %{acc | archived: acc.archived + 1}, else: acc
+        acc = if archived_items?(s), do: %{acc | archived: acc.archived + 1}, else: acc
 
         acc =
           cond do
@@ -383,7 +384,8 @@ defmodule HWeb.CatalogState do
 
   @doc """
   Filters sessions by mode (`\"inbox\"` | `\"attention\"` | `\"running\"` | `\"archived\"` | `\"all\"`),
-  optional search query, and `:include_subsessions` (default `false`).
+  optional search query, and `:include_subsessions` (default `false`). Archived
+  mode includes roots containing archived branches.
   """
   @spec filter_sessions([session()], String.t(), String.t(), keyword()) :: [session()]
   def filter_sessions(sessions, filter_mode \\ "inbox", query \\ "", opts \\ [])
@@ -560,7 +562,7 @@ defmodule HWeb.CatalogState do
           case filter_mode do
             "inbox" -> not s.archived
             "running" -> not s.archived and processing?(s)
-            "archived" -> s.archived
+            "archived" -> archived_items?(s)
             _ -> true
           end
         end
@@ -592,8 +594,12 @@ defmodule HWeb.CatalogState do
   defp mode_matches?(s, "inbox"), do: active_inbox?(s)
   defp mode_matches?(s, "attention"), do: needs_attention?(s)
   defp mode_matches?(s, "running"), do: not s.archived and processing?(s)
-  defp mode_matches?(s, "archived"), do: s.archived
+  defp mode_matches?(s, "archived"), do: archived_items?(s)
+
   defp mode_matches?(_s, _), do: true
+
+  defp archived_items?(s),
+    do: s.archived or Enum.any?(s.branches, & &1.archived)
 
   defp query_matches?(_s, ""), do: true
 

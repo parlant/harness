@@ -3,6 +3,24 @@ defmodule HWeb.CatalogStateTest do
 
   alias HWeb.CatalogState
 
+  describe "archived branch navigation" do
+    test "includes a live session with an archived branch in the archived filter and count" do
+      session =
+        CatalogState.normalize_session(%{
+          session_id: "mixed",
+          cwd: "/work/repo",
+          branches: [
+            %{id: "2", attention: "archived", archived: true},
+            %{id: "1", attention: "idle", archived: false}
+          ]
+        })
+
+      assert CatalogState.filter_sessions([session], "inbox") == [session]
+      assert CatalogState.filter_sessions([session], "archived") == [session]
+      assert CatalogState.counts([session]).archived == 1
+    end
+  end
+
   describe "apply_frame/3" do
     test "keeps a dismissed idle session in Inbox when an upsert unloads it" do
       session = %{

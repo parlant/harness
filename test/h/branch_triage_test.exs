@@ -67,10 +67,20 @@ defmodule H.BranchTriageTest do
     assert {:ok, %{session: %{branches: [%{archived: false, needs_attention: true}, _]}}} =
              Daemon.triage_branch("branches", "3", %{"needs_attention" => true}, opts)
 
+    assert {:ok, _} = Catalog.set_branch_triage(catalog, "branches", 1, %{archived: true})
+    assert {:ok, _} = Catalog.set_branch_triage(catalog, "branches", 3, %{archived: true})
     assert {:ok, _} = Catalog.set_archived(catalog, "branches", true)
 
     assert {:error, {:conflict, "session is archived"}} =
              Daemon.triage_branch("branches", "3", %{title: "No"}, opts)
+
+    assert {:ok, %{session: restored}} =
+             Daemon.triage_branch("branches", "3", %{archived: false}, opts)
+
+    assert restored.archived == false
+    assert Enum.find(restored.branches, &(&1.id == "3")).archived == false
+    assert Enum.find(restored.branches, &(&1.id == "1")).archived == true
+    assert [] == Registry.lookup(ctx.pubsub, {:session, "branches"})
 
     assert {:ok, _} = Catalog.set_archived(catalog, "branches", false)
 

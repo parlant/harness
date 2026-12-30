@@ -613,7 +613,7 @@ defmodule HWeb.InboxComponents do
           aria-label={"Archive #{@label}"}
         >Archive</button>
         <button
-          :if={@archived? and (not @branch? or @editable?)}
+          :if={@archived? and (not @branch? or @session.status == "ok")}
           type="button"
           role="menuitem"
           class="inbox-action-btn"
@@ -775,7 +775,22 @@ defmodule HWeb.InboxComponents do
 
   defp session_node(assigns) do
     children = Map.get(assigns.session, :children, [])
-    assigns = assign(assigns, :children, children)
+
+    visible_branches =
+      case assigns.session.branches do
+        [] ->
+          if assigns.session.archived and assigns.session.status == "ok" do
+            [CatalogState.branch(assigns.session, assigns.session.root_conversation_id)]
+          else
+            []
+          end
+
+        branches ->
+          branches
+      end
+      |> Enum.filter(&InboxFilter.show_branch?(assigns.inbox_filter, &1))
+
+    assigns = assign(assigns, children: children, visible_branches: visible_branches)
 
     ~H"""
     <.session_row
@@ -786,14 +801,14 @@ defmodule HWeb.InboxComponents do
       compact={@compact}
       parent_cwd={@parent_cwd}
       menu_id_prefix={@menu_id_prefix}
-      branches_visible?={@show_branches and @session.branches != []}
+      branches_visible?={@show_branches and @visible_branches != []}
     />
     <ul
-      :if={@show_branches and @session.branches != []}
+      :if={@show_branches and @visible_branches != []}
       class="inbox-branch-list"
       aria-label="Branches"
     >
-      <li :for={branch <- @session.branches} :key={branch.id}>
+      <li :for={branch <- @visible_branches} :key={branch.id}>
         <.branch_row
           session={@session}
           branch={branch}
@@ -893,7 +908,7 @@ defmodule HWeb.InboxComponents do
         menu_id={"#{@menu_id_prefix}rename-branch-#{@session.session_id}-#{@branch.id}"}
       />
       <.row_actions
-        :if={not @session.archived and @session.status == "ok"}
+        :if={@session.status == "ok"}
         session={@session}
         branch={@branch}
         menu_id={"#{@menu_id_prefix}branch-#{@session.session_id}-#{@branch.id}"}

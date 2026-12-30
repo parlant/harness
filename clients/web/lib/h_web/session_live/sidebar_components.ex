@@ -253,14 +253,25 @@ defmodule HWeb.SessionLive.SidebarComponents do
     default_title = if conv.parent, do: "Branch", else: "Original branch"
     title = (branch && branch.title) || default_title
 
-    can_act? =
+    visible? =
+      InboxFilter.show_branch?(
+        assigns.inbox_filter,
+        branch || %{archived: false}
+      )
+
+    can_rename? =
       not is_nil(session) and not session.archived and session.status == "ok" and
         not is_nil(branch)
+
+    can_act? =
+      not is_nil(session) and session.status == "ok" and not is_nil(branch)
 
     assigns =
       assign(assigns,
         branch: branch,
         title: title,
+        visible?: visible?,
+        can_rename?: can_rename?,
         can_act?: can_act?,
         active?: to_string(conv.id) == assigns.current_conversation_id,
         branch_path:
@@ -273,15 +284,22 @@ defmodule HWeb.SessionLive.SidebarComponents do
       )
 
     ~H"""
-    <li class="branch-switcher-item">
+    <li :if={@visible?} class="branch-switcher-item">
       <.link patch={@branch_path} class={["branch-link mono", @active? && "is-active"]}>
-        <span>{@title} #{@conv.id}</span>
-        <span :if={@conv.parent} class="muted">
+        <span class="branch-link-main">
+          <span class="branch-link-name" title={@title}>{@title}</span>
+          <span class="branch-link-id">#{@conv.id}</span>
+        </span>
+        <span
+          :if={@conv.parent}
+          class="branch-link-origin muted"
+          title={"from ##{@conv.parent.conversation_id}@#{@conv.parent.at}"}
+        >
           from #{@conv.parent.conversation_id}@#{@conv.parent.at}
         </span>
       </.link>
       <InboxComponents.name_action
-        :if={@can_act?}
+        :if={@can_rename?}
         session={@session}
         branch={@branch}
         menu_id={"session-branch-rename-#{@conv.id}"}

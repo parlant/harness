@@ -296,7 +296,7 @@ defmodule H.Catalog.Triage do
            ]),
          :ok <- ensure_branch_changes(changes),
          {:ok, existing} <- fetch_entry(entries, session_id),
-         :ok <- branch_edit_allowed(existing),
+         :ok <- branch_edit_allowed(existing, changes),
          {:ok, branch} <- find_branch(existing, cid),
          :ok <- branch_archive_allowed(branch, changes) do
       source_branches = if existing.branches == [], do: [branch], else: existing.branches
@@ -312,7 +312,13 @@ defmodule H.Catalog.Triage do
           end
         end)
 
-      candidate = %{existing | branches: branches} |> aggregate_branches()
+      candidate =
+        %{
+          existing
+          | branches: branches,
+            archived: existing.archived and changes[:archived] != false
+        }
+        |> aggregate_branches()
 
       if entry_changed?(existing, candidate) do
         {:ok, {:changed, %{candidate | updated_at: now}}}
@@ -451,16 +457,18 @@ defmodule H.Catalog.Triage do
   defp ensure_branch_changes(changes) when map_size(changes) > 0, do: :ok
   defp ensure_branch_changes(_), do: {:error, "expected title, archived or needs_attention"}
 
-  defp branch_edit_allowed(%{status: "archived"}),
+  defp branch_edit_allowed(%{status: "archived"}, _changes),
     do: {:error, {:conflict, "session is archived"}}
 
-  defp branch_edit_allowed(%{archived: true}),
-    do: {:error, {:conflict, "session is archived"}}
-
-  defp branch_edit_allowed(%{status: "quarantined"}),
+  defp branch_edit_allowed(%{status: "quarantined"}, _changes),
     do: {:error, {:conflict, "session is quarantined"}}
 
-  defp branch_edit_allowed(_), do: :ok
+  defp branch_edit_allowed(%{archived: true}, %{archived: false}), do: :ok
+
+  defp branch_edit_allowed(%{archived: true}, _changes),
+    do: {:error, {:conflict, "session is archived"}}
+
+  defp branch_edit_allowed(_, _changes), do: :ok
 
   defp find_branch(%{branches: []} = entry, cid), do: find_root_branch(entry, cid)
 

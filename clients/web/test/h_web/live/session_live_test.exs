@@ -6,6 +6,50 @@ defmodule HWeb.SessionLiveTest do
 
   import Phoenix.LiveViewTest
 
+  test "conversation sidebar keeps long branch titles and fork provenance in separate truncation targets",
+       ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "note-for-sidebar-fork",
+                 "conversation_id" => "1",
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "fork point"}
+               },
+               opts
+             )
+
+    assert {:ok, %{items: [note]}} = Daemon.scan_entries(sid, "1", %{}, opts)
+
+    assert {:ok, %{conversation_id: fork}} =
+             Daemon.execute_command(
+               sid,
+               %{
+                 "version" => 1,
+                 "request_id" => "sidebar-fork",
+                 "conversation_id" => "1",
+                 "command" => "fork",
+                 "args" => %{"at_entry_id" => note.id}
+               },
+               opts
+             )
+
+    title = String.duplicate("Long branch name ", 9) |> String.trim()
+    assert {:ok, _} = Daemon.triage_branch(sid, fork, %{"title" => title}, opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+
+    assert has_element?(view, ~s(#branches-list .branch-link-name[title="#{title}"]), title)
+    assert has_element?(view, "#branches-list .branch-link-id", "##{fork}")
+    assert has_element?(view, "#branches-list .branch-link-origin", "from #1@##{note.id}")
+  end
+
   test "branch controls update current and switcher rows without navigating", ctx do
     opts = ctx.daemon_opts
     {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
@@ -49,8 +93,43 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, menu <> " [phx-value-needs_attention=true]", "● Attention")
 
     view |> element(menu <> " [phx-value-archived=true]") |> render_click()
+    refute has_element?(view, "#branches-list .branch-link", "Review notes")
+    assert {:ok, %{session: %{archived: false}}} = Daemon.get_session_detail(sid, opts)
+
+    render_patch(view, ~p"/sessions/#{sid}?#{%{filter: "all"}}")
+    refute has_element?(view, "#branches-list .branch-link", "Review notes")
+    render_patch(view, ~p"/sessions/#{sid}?#{%{filter: "archived"}}")
     assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
     assert has_element?(view, "#branches-list .branch-link", "Review notes")
+    view |> element(menu <> " [phx-value-archived=false]") |> render_click()
+
+    assert {:ok, %{session: %{archived: false, branches: [branch]}}} =
+             Daemon.get_session_detail(sid, opts)
+
+    assert branch.archived == false
+  end
+
+  test "an archived session exposes branch restore from the archived conversations sidebar",
+       ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    {:ok, _} = Daemon.archive_session(sid, %{"archived" => true}, opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}?#{%{filter: "archived"}}")
+    menu = "#session-branch-actions-1"
+
+    assert has_element?(view, ~s(#branches-list button[popovertarget="session-branch-actions-1"]))
+    assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
+    view |> element(menu <> " [phx-value-archived=false]") |> render_click()
+
+    assert {:ok, %{session: %{archived: false, branches: [branch]}}} =
+             Daemon.get_session_detail(sid, opts)
+
+    assert branch.archived == false
+    refute has_element?(view, "#branches-list .branch-link")
+    render_patch(view, ~p"/sessions/#{sid}")
+    assert has_element?(view, "#branches-list .branch-link")
   end
 
   test "bare routes resume the newest branch without retargeting an open transcript", ctx do
@@ -1005,7 +1084,7 @@ defmodule HWeb.SessionLiveTest do
     assert LazyHTML.query(doc, "#entries-stream > *") |> LazyHTML.attribute("id") ==
              ["entry-2", "entry-subagent-call-2-0", "entry-5"]
 
-    assert LazyHTML.query(doc, bubble <> " .badge") |> LazyHTML.text() == "subagentidle"
+    assert LazyHTML.query(doc, bubble <> " .badge") |> LazyHTML.text() == "idle"
     refute html =~ "Subagent Output"
     refute html =~ "Found 3 matching modules."
 

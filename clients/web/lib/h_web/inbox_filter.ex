@@ -91,6 +91,11 @@ defmodule HWeb.InboxFilter do
     ~p"/sessions/#{sid}/review?#{query}"
   end
 
+  @doc "Returns whether a branch belongs in the current navigation filter."
+  @spec show_branch?(t(), map()) :: boolean()
+  def show_branch?(%__MODULE__{mode: "archived"}, branch), do: branch.archived
+  def show_branch?(%__MODULE__{}, branch), do: not branch.archived
+
   @doc "Filters `sessions` by workspace, tag, and search query."
   @spec scope(t(), [CatalogState.session()]) :: [CatalogState.session()]
   def scope(filter, sessions) do

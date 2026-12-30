@@ -2895,6 +2895,34 @@
     flex: 1 1 auto;
     min-width: 0;
     width: auto;
+    white-space: nowrap;
+  }
+
+  .branch-link-main {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 0.35em;
+  }
+
+  .branch-link-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .branch-link-id {
+    flex: none;
+  }
+
+  .branch-link-origin {
+    flex: 0 1 auto;
+    max-width: 50%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .branch-switcher-item :is(.name-action, .branch-row-actions) {

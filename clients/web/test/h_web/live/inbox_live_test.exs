@@ -4,6 +4,29 @@ defmodule HWeb.InboxLiveTest do
   alias H.{Catalog, Daemon}
   alias H.Provider.Fake
 
+  test "archived session branch menu restores both branch and session from Inbox", ctx do
+    opts = ctx.daemon_opts
+    {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
+    {:ok, _} = Daemon.archive_session(sid, %{"archived" => true}, opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/inbox?#{%{filter: "archived"}}")
+    row = ~s([data-inbox-row-id="branch:#{sid}:1"])
+    menu = "#inbox-workspace-tree-actions-branch-#{sid}-1"
+
+    assert has_element?(view, row <> ~s([data-archived="true"]))
+    assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
+    view |> element(menu <> " [phx-value-archived=false]") |> render_click()
+
+    assert {:ok, %{session: %{archived: false, branches: [branch]}}} =
+             Daemon.get_session_detail(sid, opts)
+
+    assert branch.archived == false
+    refute has_element?(view, row)
+    view |> element("#inbox-filter-inbox") |> render_click()
+    assert has_element?(view, row <> ~s([data-archived="false"]))
+  end
+
   test "session row pencil renames the session without renaming its branch", ctx do
     opts = ctx.daemon_opts
     {:ok, %{session: %{session_id: sid}}} = Daemon.create_session(%{cwd: ctx.projects_dir}, opts)
@@ -249,15 +272,28 @@ defmodule HWeb.InboxLiveTest do
 
       view |> element(menu <> " [phx-value-archived=true]") |> render_click()
 
+      refute has_element?(view, row)
+      assert has_element?(view, ~s([data-inbox-row-id="branch:#{sid}:1"]))
+      assert has_element?(view, ~s([data-session-row="#{sid}"]))
+
+      view |> element("#inbox-filter-all") |> render_click()
+      refute has_element?(view, row)
+
+      view |> element("#inbox-filter-archived") |> render_click()
+      assert_patch(view, ~p"/inbox?#{%{filter: "archived"}}")
+
       assert has_element?(
                view,
                row <> ~s([data-archived="true"]) <> " + .inbox-row-tail",
                "archived"
              )
 
+      refute has_element?(view, ~s([data-inbox-row-id="branch:#{sid}:1"]))
       assert has_element?(view, menu <> " [phx-value-archived=false]", "Unarchive")
       refute has_element?(view, menu <> " [phx-value-needs_attention=true]")
       view |> element(menu <> " [phx-value-archived=false]") |> render_click()
+      refute has_element?(view, row)
+      view |> element("#inbox-filter-inbox") |> render_click()
       assert has_element?(view, row <> ~s([data-archived="false"]))
 
       assert {:ok, session} = Catalog.get_session(sid, ctx.daemon_opts[:catalog_table])
