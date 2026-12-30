@@ -1,7 +1,6 @@
 # Native publication and Hex publication are independent.
-# Prepared promotion only: withhold merge/deploy until parent verifies native artifacts.
-# 2026-12-29 UTC is tentative; replace news/entry dates with the actual native verification date.
-# Hex 0.11.0 publication: 2026-12-29T23:04:42Z, has_docs true (owner-supplied evidence).
+# Native 0.11.0 published 2026-12-29 at 23:59 UTC; downloads verified 2026-12-30.
+# Hex 0.11.0 publication: 2026-12-29T23:04:42Z, has_docs true (verified API/tarball).
 current_version: "0.11.0"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"

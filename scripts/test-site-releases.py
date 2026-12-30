@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for the prepared H v0.11.0 website promotion.
+"""Offline checks for the published H v0.11.0 website release.
 
 Build both sites with make verify-prod first. Only local source and rendered
 HTML are inspected; download availability remains a separate release gate.
@@ -16,7 +16,7 @@ VERSION = "0.11.0"
 # Native and Hex publication may complete at different times.
 HEX_VERSION = "0.11.0"
 SOURCE_REFERENCE_VERSION = "0.11.0"
-# Tentative UTC date: replace with the actual native verification date before merge.
+# Actual native publication date (verification completed the following UTC day).
 RELEASE_DATE = "2026-12-29"
 
 

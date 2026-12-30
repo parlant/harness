@@ -1,9 +1,29 @@
 # H 0.11.0 release preparation
 
-**Current status: owner-authorized native rollout in progress.** The owner
-published `hiness 0.11.0` and HexDocs on December 29, 2026 at 23:04 UTC, then
-explicitly authorized the H.app release ("go for it"). The original preparation
-record below is historical; it is not the current publication checklist.
+**Status: 0.11.0 native release and Hex published; both mirrors and isolated
+upgrade verified. Website promotion is in progress.** Native publication took
+place December 29 at 23:59 UTC; independent verification completed December 30.
+The owner authorized H.app publication after publishing Hex. The original
+preparation record below is historical, not the current publication checklist.
+
+## Publication verification
+
+The immutable tag is `5e616dc3832a93147f28108c970694a15b011b63` on both forges.
+All 12 assets are published on [GitHub](https://github.com/parlant/harness/releases/tag/v0.11.0)
+and [GitLab](https://gitlab.com/parlant-co/harness/-/releases/v0.11.0).
+Both anonymous download sets passed trusted signatures, hashes, provenance,
+notice, app-signing, notarization, stapling, Gatekeeper and signed-runtime checks.
+The isolated public 0.10.0 -> 0.11.0 install preserved exact display-only history;
+the new Sparkle enclosure verifies against the previous signed app key.
+
+The tag's platform/test jobs passed; **its CI publish job remains failed** on
+AppleDouble metadata handling. After checker correction `8d673a2` and 19 passing
+regression tests, the unchanged original CI payloads were verified and published
+through the existing release script. No tag or binaries were replaced. Details,
+checksums, timing and manual-test limitations are in the
+[publication record](../../../websites/shared/docs/v0.11.0-promotion-preparation.md).
+Interactive Sparkle GUI relaunch and TCC permission persistence are not claimed.
+
 
 ## Native rollout update
 
