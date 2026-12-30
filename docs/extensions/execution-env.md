@@ -19,9 +19,9 @@
 | Callback | Timing and output | Constraints |
 |---|---|---|
 | `admit_exec/2` | Environment-owned pre-launch gate in `H.ExecutionEnv.exec/3` (`:allow`, `{:allow, tighter_opts}`, or `{:deny, reason}`). | Fails closed (`{:error, {:exec_denied, reason}}`) on deny, exception, or invalid options before launching any OS process. `{:allow, tighter_opts}` may only tighten `timeout_ms`, `window_bytes`, `window_lines`, or `spill_output`. |
-| `operation_finished/2` | Sanitized lossy metrics (`env_id`, `kind`, `duration_ms`, `result_class`) emitted after filesystem and `exec` operations. | Lossy; errors are ignored. Contains zero raw commands, file paths, stdin, stdout, or credentials. |
+| `operation_finished/2` | Sanitized lossy metrics (`env_id`, `kind`, `duration_ms`, `result_class`) emitted after filesystem and `exec` operations. | Called synchronously by the environment wrapper; exceptions/throws/exits are caught. Contains no raw commands, file paths, stdin, stdout, or credentials. Keep it short; there is no independent callback timeout. |
 
-Neither changes core tool replay policy, leases, task intent or outcome. Worker cancellation and env-side termination are distinct: ignore stale progress/results and stop work according to the env's deadline or lease. Fencing a late result cannot undo an external write. A failure after possible launch does not permit an env decorator to repeat the call. Admission of a tool via human approval would require a durable H transition, not a callback parked in an env server.
+Neither callback's return value changes core tool replay policy, leases, task intent or outcome. They execute trusted code, not a sandboxed policy language. Worker cancellation and env-side termination are distinct: ignore stale progress/results and stop work according to the env's deadline or lease. Fencing a late result cannot undo an external write. A failure after possible launch does not permit an env decorator to repeat the call. For owner tool approval, use the existing coordinator-owned `approval_policy` / `approve_tool` gate, not a callback parked in an env server.
 
 ## Verification
 

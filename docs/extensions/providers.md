@@ -7,7 +7,7 @@
 - [`H.Accounts`](../../lib/h/accounts.ex) owns configured aliases, login, refresh
   and private files. Stock uses one active alias. `/account` is an explicit
   persisted selection for future requests in that daemon; no core fallback to another
-  stored alias or manual token. `/login` creates a missing alias; only the first alias is selected implicitly.
+  stored alias or manual token. `/login` creates a missing alias; only the first alias is selected implicitly. `/logout [source]` removes the alias and its local credential, not the provider-side authorization.
 - `H.Accounts` also owns [write-only API-key profiles](../providers.md#api-keys-for-a-background-daemon)
   for providers that use API keys instead of Codex OAuth. These profiles do
   not participate in MultiCodex selection.
@@ -34,8 +34,9 @@ The package contributes `codex_account_policy: %{module: mod, sources: aliases}`
 through `H.Extension.configure/2`. Only one contribution is allowed. Its two
 or more aliases can be configured before login. Boot does not require those
 aliases or credentials to exist yet; only eligible signed-in aliases can be
-selected, and an empty pool fails the Codex request without dispatch. The
-module implements
+selected. A pool with no signed-in eligible alias returns an availability error;
+temporary cached ineligibility can instead park a pre-dispatch wait as described
+below. Neither case dispatches to a different credential chain. The module implements
 [`H.Provider.AccountPolicy`](../../lib/h/provider/account_policy.ex):
 
 | Callback | Inputs / authority |
@@ -43,11 +44,14 @@ module implements
 | `order/2` | Canonical model ID and candidate aliases. Return a subset in preference order, using only cached data. No tools, transcript, transport options or token passed here. |
 | `rejected/3` | Model, alias, and a sanitized `:invalid_token` or `:rate_limited` fact. May update eligibility. Cannot approve dispatch or reinterpret the failure. |
 | `unavailable/2` *(optional)* | Model ID and candidate aliases. Returns a cached generic unavailability map (`code`, `message`, optional `summary` for model catalogs, optional `wait: boolean()`, `wait_title`, `wait_detail`, `resumes_at_ms`, and `recheck_after_ms`). Never performs provider I/O. |
-| `status/1` *(optional)* | Configured aliases. Returns cached sanitized status notes (`status_note` for the provider and `sources: %{alias_id => status_note}`). Never exposes credentials, account IDs, emails, or balances. |
+| `status/1` *(optional)* | Configured aliases. Returns cached sanitized status notes (`status_note` for the provider and `sources: %{alias_id => status_note}`), optionally `allow_credits`. Must not expose credentials, account IDs, emails, or balances. |
+| `set_allow_credits/1` *(optional)* | An explicit owner choice after core persists it in `accounts.json`. Updates the policy's runtime credit eligibility; not a dispatch or retry authorization. |
 
-These callbacks run in the provider worker or read-only status/catalog views, never in a
-session commit. MultiCodex uses bounded calls to its own supervised cache. A
-missing, invalid, or failing required policy does not fall through to stock or
+The read/dispatch callbacks run in provider workers or status/catalog reads;
+`set_allow_credits/1` runs on the owner settings path after persistence. None
+runs in a session storage commit. MultiCodex bounds calls to its supervised cache;
+the callback interface itself does not impose a timeout or prevent I/O by trusted
+code. A missing, invalid, or failing required policy does not fall through to stock or
 ambient auth. When `order/2` returns `[]` before any dispatch is attempted and
 `unavailable/2` returns `wait: true`, the adapter returns a generic recoverable
 wait payload (`wait: %{topic: "account_policy:openai_codex", title: ..., detail: ..., resumes_at: ...}`).
@@ -90,13 +94,16 @@ broad effect hook, provider-registration API, or extension-driven retry loop.
    extension. Older daemons don't honor the checkpoint; settle work before a
    downgrade.
 
-**Not implemented:** retry after a quota rejection on the same request. That
+**Not implemented:** alternate-account dispatch after a quota rejection on the same request. That
 requires a provider signal establishing both pre-acceptance and account-local
 scope, not error text, absence of tokens, or a recently polled usage balance.
 Cache ranking does not prove either fact. Use only identities authorized for
 this use, and do not use a pool to bypass workspace/provider controls.
 
-Tests cover a real path artifact, fixture usage, mocked auth and refresh,
-ReqLLM's actual transport with local HTTP/SSE replies, terminal account
-selection, and restart without replay. No live provider compatibility or
-exactly-once billing claim.
+[Core account tests](../../test/h/accounts_test.exs),
+[extension lifecycle tests](../../test/h/extensions_test.exs),
+[MultiCodex tests](../../extensions/multicodex/test/multicodex_test.exs) and
+[ReqLLM tests](../../test/h/provider_req_llm_test.exs) use path artifacts,
+fixture usage and mocked auth/transport replies. Recovery fixtures check that
+interrupted managed dispatches do not replay. These tests do not establish live
+provider compatibility or exactly-once billing.

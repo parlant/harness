@@ -74,12 +74,14 @@ defmodule Example.CodingNotes do
 end
 ```
 
+Run these commands only in an extension checkout you trust. Set `H_SOURCE=/absolute/path/to/h-source` to the source matching your daemon (the template's default `../..` works only in its original location). Rename the Mix app/module and replace `test/greeting_test.exs` with tests for this profile and tool; its Greeting references no longer exist. Use the daemon's Elixir/OTP versions.
+
 Run `mix deps.get`, `mix format`, `mix compile --warnings-as-errors`, `mix test --no-start`, then `mix extension.build /absolute/path/to/new-install-dir` in the copied extension. Add its **built directory** to `<data_dir>/extensions.json`:
 
 ```json
 {"version":1,"extensions":[{"path":"/absolute/path/to/new-install-dir"}]}
 ```
 
-After restarting the daemon, verify `GET /api/v1/harnesses` lists `example.coding-notes.v1`. Create a new session with `"harness_id":"example.coding-notes.v1"` and an absolute `cwd`; or select the profile in a client. In a disposable workspace create `PROJECT_NOTE.txt` and inspect the tool selection in a session snapshot. Test `Note.execute/2` with a disposable `H.ExecutionEnv.Host.new(cwd)` and no model calls. The tool reads through the bound execution environment, including on remote environments, and returns a bounded result. `:safe` means a read may be repeated after interruption; `mutating?/0` independently controls workspace leasing. If the extension is removed, an existing session records an unavailable profile instead of silently switching back to Coding.
+After restarting the daemon, verify `GET /api/v1/harnesses` lists `example.coding-notes.v1`. Create a new session with `"harness_id":"example.coding-notes.v1"` and an absolute `cwd`; or select the profile in a client. In a disposable workspace create `PROJECT_NOTE.txt` and inspect the tool selection in a session snapshot. Test `Note.execute/2` with a disposable `H.ExecutionEnv.Host.new(cwd)` and no model calls. The tool reads through the bound execution environment, including on remote environments, and returns a bounded result. `:safe` means a read may be repeated after interruption; `mutating?/0` independently controls workspace leasing. If the extension is removed, execution under that recorded profile becomes unavailable instead of silently switching back to Coding. The note's filename is fixed, but Host follows normal filesystem access, including symlinks; this example does not establish workspace confinement.
 
 For a tool with writes or external effects, use `replay: :unsafe` and document the effect's cancellation and recovery policy. Do not copy host `File` calls into a tool. See [the tool and profile contracts](../harness.md) and [daemon packaging](../daemon.md).

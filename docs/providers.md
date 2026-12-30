@@ -30,7 +30,10 @@ when a listing adds a model compatible with an existing H adapter.
 For local settings, copy the [example](../examples/providers/models.json) to
 `<data_dir>/models.json` (normally `~/.local/share/h/models.json`). Use a regular
 file that is not group- or world-writable. H checks for changes every minute;
-use `h-daemon --check-config` to validate it. Invalid edits retain the last
+use `h-daemon --no-extensions --check-config` to validate core configuration
+without loading extensions. Without the bypass, `--check-config` also loads
+enabled BEAM artifacts and invokes their trusted callbacks; see
+[validation limits](extensions/daemon.md#trust-and-validation-limits). Invalid edits retain the last
 settings that loaded successfully. The file supports:
 
 - `"refresh": false` to disable discovery and hide cached models (the bundled
@@ -64,11 +67,13 @@ use `/key use openai work`. The first saved alias becomes active; later ones
 are selected explicitly. Phoenix has the same controls in **Account settings**.
 
 Supports API keys for `openai`, `anthropic`, `google` (Gemini Developer API),
-`deepseek`, and `openrouter`, with up to eight aliases per provider. Codex
+`deepseek`, `openrouter`, and registered [named compatible providers](#named-openai-compatible-providers),
+with up to eight aliases per provider. Codex
 continues to use `/login`, and Vertex keeps its existing Express/ADC setup.
-The active stored key takes precedence over the corresponding daemon
-environment variable; without a stored profile the environment still works.
-Explicit server-side `credentials_opts[:api_key]` takes precedence over both.
+For stock API-key providers, the active stored key takes precedence over the
+corresponding daemon environment variable; without a stored profile the environment
+still works. Explicit server-side `credentials_opts[:api_key]` takes precedence
+over both. Named providers use only their active vault alias.
 The daemon resolves the key on the next request, so saving or switching does
 not require a restart. If a run paused for missing credentials, use `/continue`
 after setup. Presence of a key is not a provider-side validation check.
@@ -149,10 +154,12 @@ stored. Saving a key does not change the default or the current conversation.
 The canonical identity is `provider:model-id`, including the model ID's exact
 case and any slashes. The daemon uses only the provider's active vault alias;
 it ignores shell keys, `providers.json` credentials, and other providers'
-keys. There is no alternate dispatch on failure or automatic replay of an
-interrupted named-provider attempt. Use `/continue` to make a new attempt
-once the problem is fixed. Removing a provider makes the key profiles inert;
-it does not delete them. A release without named-provider support cannot open
+keys. There is no alternate-account dispatch on failure or automatic replay after
+worker/VM loss during a named-provider attempt. Explicitly classified transient
+failures can still use the coordinator's bounded [provider retries](protocol.md#provider-retries);
+transport retries are disabled. Use `/continue` to make a new attempt after a
+terminal failure once the problem is fixed. Removing a provider makes its key
+profiles inert **after restart**; it does not delete them. A release without named-provider support cannot open
 an API-key vault containing named profiles; plan rollback before adding the
 first named key. Use a new provider ID for a different service or
 trust boundary rather than repointing an ID that has keys saved.
@@ -164,7 +171,8 @@ conversation. Owners can add a named endpoint or edit a saved provider's
 name and model catalog. The form uses the exact model IDs as JSON object keys
 and includes an example entry for new providers. The daemon validates the same
 schema as at boot, rejects stale edits, and atomically writes the catalog for
-the next restart. No requests go to the provider when saving. An existing
+the next restart. Removal is also staged for restart and does not erase saved
+keys. No requests go to the provider when saving. An existing
 provider ID cannot be repointed through the web editor; add a new ID for a
 new endpoint. Stock endpoint configuration and MultiCodex are not edited here.
 
@@ -177,8 +185,9 @@ list; only choosing a **Model** changes the session's stored model ID.
 1. Save your catalog to `~/.local/share/h/openai-compatible.json` (or the
    daemon's configured data directory). If the file already exists, merge
    your provider under `providers` rather than replacing other entries.
-2. Validate it with `h-daemon --data-dir "$HOME/.local/share/h" --check-config`,
-   then restart the daemon when idle. If upgrading the release, follow
+2. Validate core configuration with `h-daemon --data-dir "$HOME/.local/share/h" --no-extensions --check-config`,
+   then restart the daemon normally when idle (the check's bypass does not change
+   `extensions.json`). If upgrading the release, follow
    [local daemon management](hi/management.md#install-for-use-in-any-project).
 3. In `hi`, run `/key set example-router default` with your actual provider ID
    and paste the key into the **masked prompt**. Then select the model with
@@ -193,7 +202,10 @@ configured HTTPS endpoint and trust its TLS certificate.
 
 `providers.json` must be a regular file (not a symlink) with no group or other
 access, for example mode `0600`. H reads it on demand and does not write it.
-The file is optional; omit sections and fields you don't use.
+The file is optional; omit sections and fields you don't use. Unlike the named
+provider catalog, an unreadable, insecure, malformed or wrong-version file is
+currently treated as absent settings, not a boot error. Do not rely on it to
+force a particular credential or default model when validation fails.
 
 ```json
 {
@@ -203,7 +215,7 @@ The file is optional; omit sections and fields you don't use.
     "access_token": "REPLACE_WITH_OAUTH_ACCESS_TOKEN",
     "account_id": "REPLACE_WITH_ACCOUNT_ID",
     "expires_at_ms": 0,
-    "transport": "websocket"
+    "transport": "sse"
   },
   "google_vertex": {
     "project_id": "your-gcp-project",
@@ -285,10 +297,12 @@ names, then restart the daemon. To use the stock active account instead,
 disable the MultiCodex entry and restart. `/account` changes only the stock
 selection; it cannot override the enabled pool.
 
-Once an alias exists, managed Codex uses SSE without opaque continuation history and
-won't fall through to a different alias or a manual token on error. Remove
-`accounts.json` with H stopped and restart to return to manual credentials
-(disable any configured pool first).
+With configured aliases, managed Codex uses SSE without opaque continuation
+history. Stock selection never falls through to another alias or a manual
+token; an enabled pool has its separate [bounded account-fallback policy](extensions/providers.md#narrow-adapter-contract).
+To return to manual credentials, disable any pool and remove all managed aliases
+with the owner account controls. Alternatively, with H stopped, remove
+`accounts.json` and restart; that manual file removal does not erase vault files.
 
 Device login needs no Codex executable, SDK, or Pi files. This **local-only,
 opt-in** integration speaks the first-party Codex device protocol, not a stable
@@ -297,14 +311,21 @@ sign-in service. To automatically select from accounts with observed quota or
 credits, separately build and enable the [MultiCodex path extension](../extensions/multicodex/README.md).
 `bin/h-daemon -ne` disables the extension but keeps stock account handling.
 
-H alone reads/writes `credentials/` in its data directory, using `0700`
+H manages `credentials/` in its data directory, using `0700`
 for the directory and versioned `0600` files. Do not edit or copy live files or
 restore an old refresh-token backup after rotation; sign in again. If a
 refresh was interrupted or its result was lost, H requires sign-in rather than
 reusing the old grant. This is OS-user protection, not a sandbox or keychain:
-host tools and other processes under the same user can access the files. Removing
-an alias does not revoke it or delete its credential file. Use ChatGPT account
-controls to revoke access; H has no `/logout` yet. See [design and limits](extensions/providers.md).
+host tools and other processes under the same user can access the files. Use
+`hi logout work`, `hi account remove work`, or `/logout work` to remove an alias
+and its local credential file. `hi logout` without an alias removes the active
+one; bare `/logout` opens a picker. Removal returns `login_busy` during an active
+login or refresh for that alias. If the active alias is removed, the first
+remaining configured alias becomes active. Removing the last alias disables
+managed stock credentials and can expose the manual credential chain again;
+an enabled pool still does not fall back to it. Local removal does **not** revoke
+provider access; use ChatGPT account controls for revocation. See
+[design and limits](extensions/providers.md).
 
 ### Manual access token
 
@@ -341,7 +362,8 @@ and Hydrogen support `xhigh` thinking natively; all Gemini 4 models use the
 
 For Vertex AI, model IDs are `google_vertex:gemini-4-neon`,
 `google_vertex:gemini-4-hydrogen`, `google_vertex:gemini-4-argon`,
-and `google_vertex:gemini-4-carbon` (`google-vertex:` also works). These use
+and `google_vertex:gemini-4-carbon`, plus `google_vertex:gemini-3.8-flash`
+(`google-vertex:` also works). These use
 Vertex AI, not the Gemini Developer API (`google:`).
 
 - **Project-scoped ADC:** set `GOOGLE_CLOUD_PROJECT` and optionally
@@ -357,4 +379,21 @@ Vertex AI, not the Gemini Developer API (`google:`).
 
 Listing a model does not guarantee that the account, region, or project can use
 it. Provider credentials are not stored in session records or sent to clients.
-Host tools are not a sandbox; give the daemon OS user only the access you intend.
+Hosts with shell tools can read these same-user credential files or invoke
+other credential clients directly; H's own provider resolution rules are not
+an OS isolation boundary.
+
+## Implementation and fixture coverage
+
+Sources: [model discovery](../lib/h/provider/model_discovery.ex),
+[model listings](../lib/h/provider/model_listings.ex),
+[named catalog](../lib/h/provider/compatible.ex),
+[settings reader](../lib/h/provider/settings.ex), and
+[account service](../lib/h/accounts.ex).
+[Discovery tests](../test/h/provider_model_discovery_test.exs),
+[named-provider tests](../test/h/compatible_provider_test.exs),
+[OpenRouter tests](../test/h/open_router_stream_test.exs),
+[account-removal tests](../test/h/accounts_remove_test.exs), and
+[ReqLLM request tests](../test/h/provider_req_llm_test.exs) use disposable state
+and fake transports. They verify H's local contracts, not current provider
+availability, entitlement or billing.
