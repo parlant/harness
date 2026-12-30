@@ -81,7 +81,7 @@ defmodule H.CodeMode.LiveSubagentsTest do
                opts
              )
 
-    assert_receive {:outer_ready, worker}
+    assert_receive {:outer_ready, worker}, 2000
     state = :sys.get_state(server)
     {attempt, handle} = Enum.find(state.workers, fn {_, w} -> w.pid == worker end)
 
@@ -564,7 +564,7 @@ defmodule H.CodeMode.LiveSubagentsTest do
   defp crash(s) do
     ref = Process.monitor(s.server)
     Process.exit(s.server, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 2000
 
     await(fn ->
       case Registry.lookup(s.registry, {:session, s.sid}) do

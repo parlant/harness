@@ -138,10 +138,10 @@ fn import(client: &Client, path: &Path, known: &mut HashMap<String, Revision>) -
     let current = revision(&meta)?;
     let mut source = pi::Session::open(BufReader::new(file))?;
     let id = source.id().to_owned();
-    if let Some(&old) = known.get(&id) {
-        if current <= old {
-            return Ok(if current == old { 2 } else { 3 });
-        }
+    if let Some(&old) = known.get(&id)
+        && current <= old
+    {
+        return Ok(if current == old { 2 } else { 3 });
     }
     let mut socket = client.connect(
         "POST",

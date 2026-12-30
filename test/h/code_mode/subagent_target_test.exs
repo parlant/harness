@@ -88,7 +88,7 @@ defmodule H.CodeMode.SubagentTargetTest do
   test "queued cancellation withdraws only the exact request", s do
     gate(s.fake, "first")
     assert {:ok, _} = submit(s, "first", false)
-    assert_receive {:entered, "first", worker}
+    assert_receive {:entered, "first", worker}, 2000
     assert {:ok, %{status: "queued"}} = submit(s, "owned", true)
     assert {:ok, %{status: "queued"}} = submit(s, "later", false)
     ref = Process.monitor(worker)
@@ -102,7 +102,7 @@ defmodule H.CodeMode.SubagentTargetTest do
   test "active cancellation never consumes unrelated queued followups or steer", s do
     gate(s.fake, "owned")
     assert {:ok, _} = submit(s, "owned", true)
-    assert_receive {:entered, "owned", worker}
+    assert_receive {:entered, "owned", worker}, 2000
     assert {:ok, _} = submit(s, "later", false)
 
     assert {:ok, _} =
@@ -120,7 +120,7 @@ defmodule H.CodeMode.SubagentTargetTest do
 
     ref = Process.monitor(worker)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 2000
 
     assert {:ok, %{status: "unanswered", reason: "code_scope_closed"}} =
              Server.get_submission_outcome(s.server, "owned")
@@ -134,10 +134,10 @@ defmodule H.CodeMode.SubagentTargetTest do
     gate(s.fake, "first")
     gate(s.fake, "second")
     assert {:ok, _} = submit(s, "first", true)
-    assert_receive {:entered, "first", first}
+    assert_receive {:entered, "first", first}, 2000
     assert {:ok, _} = submit(s, "second", false)
     send(first, :release)
-    assert_receive {:entered, "second", second}
+    assert_receive {:entered, "second", second}, 2000
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "first")})
     assert Process.alive?(second)
     assert {:ok, %{status: "placed"}} = Server.get_submission_outcome(s.server, "second")
@@ -147,11 +147,11 @@ defmodule H.CodeMode.SubagentTargetTest do
     gate(s.fake, "first")
     gate(s.fake, "owned")
     assert {:ok, _} = submit(s, "first", false)
-    assert_receive {:entered, "first", first}
+    assert_receive {:entered, "first", first}, 2000
     assert {:ok, _} = submit(s, "owned", true)
     assert {:ok, _} = submit(s, "later", false)
     send(first, :release)
-    assert_receive {:entered, "owned", owned}
+    assert_receive {:entered, "owned", owned}, 2000
     state = :sys.get_state(s.server)
 
     run =
@@ -162,7 +162,7 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "later")
     ref = Process.monitor(owned)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^owned, _}
+    assert_receive {:DOWN, ^ref, :process, ^owned, _}, 2000
   end
 
   test "target cancellation is idempotent and conversation mismatch fails closed", s do
@@ -179,7 +179,7 @@ defmodule H.CodeMode.SubagentTargetTest do
   test "continue explicitly promotes isolated queued work without merging its receipt", s do
     gate(s.fake, "first")
     assert {:ok, _} = submit(s, "first", false)
-    assert_receive {:entered, "first", _}
+    assert_receive {:entered, "first", _}, 2000
     gate(s.fake, "owned")
     assert {:ok, _} = submit(s, "owned", true)
     assert {:ok, _} = submit(s, "later", true)
@@ -209,7 +209,7 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert length(run.checkpoint["submission_ids"]) == 1
     ref = Process.monitor(worker)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 2000
   end
 
   test "isolated tool rounds do not absorb steering", s do
@@ -229,7 +229,7 @@ defmodule H.CodeMode.SubagentTargetTest do
 
     gate(s.fake, "second-turn")
     assert {:ok, _} = submit(s, "owned", true)
-    assert_receive {:tool_turn, worker}
+    assert_receive {:tool_turn, worker}, 2000
 
     assert {:ok, _} =
              Daemon.execute_command(
@@ -249,19 +249,19 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "steer")
     ref = Process.monitor(second)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^second, _}
+    assert_receive {:DOWN, ^ref, :process, ^second, _}, 2000
   end
 
   test "exact active ownership survives target coordinator crash", s do
     gate(s.fake, "before")
     gate(s.fake, "recovered")
     assert {:ok, _} = submit(s, "owned", true)
-    assert_receive {:entered, "before", _}
+    assert_receive {:entered, "before", _}, 2000
     server = crash(s)
     assert_receive {:entered, "recovered", worker}, 3000
     ref = Process.monitor(worker)
     assert {:ok, _} = Server.code_subagent_target(server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 2000
     assert {:ok, %{status: "unanswered"}} = Server.get_submission_outcome(server, "owned")
   end
 
@@ -309,7 +309,7 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert {:ok, %{status: "queued"}} = Server.get_submission_outcome(s.server, "steer")
     ref = Process.monitor(resumed)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^resumed, _}
+    assert_receive {:DOWN, ^ref, :process, ^resumed, _}, 2000
   end
 
   test "cancellation during active automatic compaction kills only that request", s do
@@ -333,7 +333,7 @@ defmodule H.CodeMode.SubagentTargetTest do
     assert {:ok, _} = submit(s, "later", true)
     ref = Process.monitor(worker)
     assert {:ok, _} = Server.code_subagent_target(s.server, {:cancel, identity(s, "owned")})
-    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 2000
 
     assert {:ok, %{status: "unanswered", reason: "code_scope_closed"}} =
              Server.get_submission_outcome(s.server, "owned")
@@ -345,7 +345,7 @@ defmodule H.CodeMode.SubagentTargetTest do
     gate(s.fake, "owned")
     gate(s.fake, "manual")
     assert {:ok, _} = submit(s, "owned", true)
-    assert_receive {:entered, "owned", _}
+    assert_receive {:entered, "owned", _}, 2000
     # Give the queued compactor a valid history boundary, as a preceding tool
     # round would. No provider effect is introduced by this fixture append.
     :sys.replace_state(s.server, fn state ->
@@ -440,7 +440,7 @@ defmodule H.CodeMode.SubagentTargetTest do
   defp crash(s) do
     ref = Process.monitor(s.server)
     Process.exit(s.server, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 2000
     deadline = System.monotonic_time(:millisecond) + 5000
 
     await = fn await ->

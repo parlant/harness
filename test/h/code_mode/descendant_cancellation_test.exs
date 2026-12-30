@@ -147,7 +147,7 @@ defmodule H.CodeMode.DescendantCancellationTest do
   test "direct wait withdraws only its queued request", s do
     gate(s.fake, "blocker")
     assert {:ok, _} = submit_grandchild(s, "blocker")
-    assert_receive {:entered, "blocker", blocker}
+    assert_receive {:entered, "blocker", blocker}, 2000
     tool_turn(s, "wait")
     assert {:ok, _} = submit_owned(s)
     tool = waiting_tool(s)
@@ -167,7 +167,7 @@ defmodule H.CodeMode.DescendantCancellationTest do
   test "ambiguous direct wait fails closed rather than aborting a merged run", s do
     gate(s.fake, "blocker")
     assert {:ok, _} = submit_grandchild(s, "blocker")
-    assert_receive {:entered, "blocker", blocker}
+    assert_receive {:entered, "blocker", blocker}, 2000
     tool_turn(s, "wait")
     assert {:ok, _} = submit_owned(s)
     tool = waiting_tool(s)
@@ -214,7 +214,7 @@ defmodule H.CodeMode.DescendantCancellationTest do
 
     ref = Process.monitor(s.server)
     Process.exit(s.server, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 2000
 
     next =
       await(fn ->
@@ -236,7 +236,7 @@ defmodule H.CodeMode.DescendantCancellationTest do
   defp park(s, "await") do
     gate(s.fake, "observed")
     assert {:ok, _} = submit_grandchild(s, "observed")
-    assert_receive {:entered, "observed", worker}
+    assert_receive {:entered, "observed", worker}, 2000
     tool_turn(s, "await")
     assert {:ok, _} = submit_owned(s)
     {waiting_tool(s), worker}

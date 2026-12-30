@@ -161,6 +161,21 @@ fn fs_operation(op: &str, path: &Path) -> io::Result<Value> {
     Ok(json!({"ok": value}))
 }
 
+fn errno(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::NotFound => "enoent",
+        io::ErrorKind::PermissionDenied => "eacces",
+        io::ErrorKind::NotADirectory => "enotdir",
+        io::ErrorKind::InvalidInput => "einval",
+        io::ErrorKind::InvalidData => "einval",
+        _ if error.raw_os_error() == Some(1) => "eperm",
+        _ if error.raw_os_error() == Some(if cfg!(target_os = "macos") { 62 } else { 40 }) => {
+            "eloop"
+        }
+        _ => "eio",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,20 +190,5 @@ mod tests {
             0
         );
         assert!(start.elapsed() < Duration::from_secs(2));
-    }
-}
-
-fn errno(error: &io::Error) -> &'static str {
-    match error.kind() {
-        io::ErrorKind::NotFound => "enoent",
-        io::ErrorKind::PermissionDenied => "eacces",
-        io::ErrorKind::NotADirectory => "enotdir",
-        io::ErrorKind::InvalidInput => "einval",
-        io::ErrorKind::InvalidData => "einval",
-        _ if error.raw_os_error() == Some(1) => "eperm",
-        _ if error.raw_os_error() == Some(if cfg!(target_os = "macos") { 62 } else { 40 }) => {
-            "eloop"
-        }
-        _ => "eio",
     }
 }
