@@ -410,10 +410,12 @@ defmodule HWeb.SessionLive.State do
   @spec load_conversation(Phoenix.LiveView.Socket.t(), String.t(), String.t()) ::
           Phoenix.LiveView.Socket.t()
   def load_conversation(socket, session_id, cid) do
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
+
     socket =
       socket
       |> assign(:tool_inspection, nil)
-      |> push_event("close_panel", %{id: "tool-inspection"})
+      |> push_event("close_panel", %{id: prefix <> "tool-inspection"})
 
     if connected?(socket) do
       subscribe_and_apply(socket, session_id, cid)
@@ -675,12 +677,25 @@ defmodule HWeb.SessionLive.State do
     tags = Map.get(a.catalog.by_id[a.session_id] || a.session || %{}, :tags, [])
     workspace = Map.get(a, :workspace) || H.WorkspaceLayout.default()
 
+    pane_titles =
+      if Map.get(a, :embedded_pane?, false) do
+        %{}
+      else
+        Workbench.pane_titles(
+          workspace,
+          a.catalog.by_id,
+          a.session,
+          {a.session_id, a.conversation_id}
+        )
+      end
+
     assign(socket,
       profile: profile,
       running_context_md: context_md,
       show_running_context_pane?: show_context_pane?,
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
+      pane_titles: pane_titles,
       selected_preview_path: Workbench.selected_preview_path(workspace, a.review_file),
       usage_summary: usage_summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
@@ -869,6 +884,8 @@ defmodule HWeb.SessionLive.State do
   end
 
   defp apply_transcript(socket, transcript) do
+    prev_ws = Map.get(socket.assigns, :workspace)
+
     assigns =
       transcript
       |> Transcript.compact_assigns()
@@ -890,6 +907,7 @@ defmodule HWeb.SessionLive.State do
       |> assign(assigns)
       |> sync_derived_assigns()
       |> sync_open_reply_default()
+      |> Workbench.maybe_restream_primary_chat(prev_ws, assigns[:workspace])
 
     if connected?(socket) and
          (model_changed? or not Map.get(socket.assigns, :extension_status_loaded?, false)) do
@@ -897,6 +915,10 @@ defmodule HWeb.SessionLive.State do
     else
       socket
     end
+  end
+
+  defp redirect_with_error(%{assigns: %{embedded_pane?: true}} = socket, message) do
+    assign(socket, :error_banner, message)
   end
 
   defp redirect_with_error(socket, message) do

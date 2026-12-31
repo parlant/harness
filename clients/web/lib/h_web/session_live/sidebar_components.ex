@@ -70,6 +70,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
+  attr :open_pane_event, :string, default: nil
 
   def conversations_pane(assigns) do
     ~H"""
@@ -83,6 +84,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
           session={@session}
           inbox_filter={@inbox_filter}
           from_inbox?={@from_inbox?}
+          open_pane_event={@open_pane_event}
         />
       </ul>
     </div>
@@ -213,6 +215,7 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
+  attr :open_pane_event, :string, default: nil
 
   def conversation_branch_item(assigns) do
     conv = assigns.conv
@@ -266,6 +269,32 @@ defmodule HWeb.SessionLive.SidebarComponents do
           from #{@conv.parent.conversation_id}@#{@conv.parent.at}
         </span>
       </.link>
+      <div :if={@open_pane_event && not @active?} class="wb-row-quick-actions">
+        <button
+          type="button"
+          class="bar-button wb-row-quick-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session_id}
+          phx-value-conversation_id={@conv.id}
+          phx-value-position="tab"
+          title="Open branch as tab"
+          aria-label={"Open branch ##{@conv.id} as tab"}
+        >
+          <.icon name={:plus} class="icon-xs" />
+        </button>
+        <button
+          type="button"
+          class="bar-button wb-row-quick-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session_id}
+          phx-value-conversation_id={@conv.id}
+          phx-value-position="right"
+          title="Open branch side by side"
+          aria-label={"Open branch ##{@conv.id} side by side"}
+        >
+          <.icon name={:columns_2} class="icon-xs" />
+        </button>
+      </div>
       <InboxComponents.name_action
         :if={@can_rename?}
         session={@session}

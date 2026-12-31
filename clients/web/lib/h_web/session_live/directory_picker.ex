@@ -128,10 +128,22 @@ defmodule HWeb.SessionLive.DirectoryPicker do
         {:ok, %{session: new_session}} ->
           new_sid = new_session.session_id
 
-          {:noreply,
-           socket
-           |> State.unsubscribe_current()
-           |> push_navigate(to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter))}
+          if Map.get(socket.assigns, :embedded_pane?, false) do
+            if is_pid(socket.parent_pid) do
+              send(
+                socket.parent_pid,
+                {:workbench_open_session_pane,
+                 %{session_id: new_sid, conversation_id: "1", position: "tab"}}
+              )
+            end
+
+            {:noreply, close_fork_picker(socket)}
+          else
+            {:noreply,
+             socket
+             |> State.unsubscribe_current()
+             |> push_navigate(to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter))}
+          end
 
         {:error, reason} ->
           {:noreply,

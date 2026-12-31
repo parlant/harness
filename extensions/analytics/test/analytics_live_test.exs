@@ -346,6 +346,36 @@ defmodule Extensions.Analytics.LiveTest do
     assert has_element?(sess_view, "#analytics-waterfall-table", "mismatch")
   end
 
+  test "exposes Analytics via HWeb.Extensions.panes/0 and runs interactively inside a SessionLive workbench pane",
+       %{conn: conn, owner_token: token} do
+    assert Enum.any?(
+             HWeb.Extensions.panes(),
+             &(&1.ext_id == "analytics" and &1.id == "analytics")
+           )
+
+    assert {:ok, %{kind: :page, slug: "analytics"}} =
+             HWeb.Extensions.find_pane("analytics", "analytics")
+
+    conn = log_in_owner(conn, token)
+    {:ok, view, _} = live(conn, "/sessions/sess-active-1")
+
+    assert has_element?(view, "#app-menu #wb-add-ext-analytics-analytics", "Analytics")
+    view |> element("#wb-add-ext-analytics-analytics") |> render_click()
+
+    ext_child = find_live_child(view, "wb-ext-ext-analytics-analytics-page")
+    assert ext_child != nil
+    assert has_element?(ext_child, "#analytics-index-badge")
+    assert has_element?(ext_child, "#analytics-refresh-btn")
+    refute has_element?(ext_child, "header.app-bar")
+
+    # Switching Analytics tabs via ext_embedded_patch and filters via push_patch works in-memory!
+    render_hook(ext_child, "ext_embedded_patch", %{"to" => "/ext/analytics/models"})
+    assert has_element?(ext_child, "#analytics-tab-models.is-active")
+
+    ext_child |> element("#analytics-window-all") |> render_click()
+    assert has_element?(ext_child, "#analytics-window-all.is-active")
+  end
+
   # Helpers
 
   defp assert_same_query(actual, expected) do

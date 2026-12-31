@@ -4,7 +4,7 @@ defmodule H.WorkspaceLayout.Validation do
   alias H.Schema
 
   @version 1
-  @allowed_kinds ~w(chat sidebar conversations inbox file_browser file_preview artifact extension)
+  @allowed_kinds ~w(chat sidebar conversations inbox workspaces file_browser file_preview artifact extension)
   @allowed_directions ~w(row col)
   @allowed_sides ~w(left right top bottom)
   @allowed_positions ~w(left right top bottom tab)
@@ -179,6 +179,12 @@ defmodule H.WorkspaceLayout.Validation do
     case chat_ids do
       [only_chat_id] ->
         Map.update!(panes, only_chat_id, &Map.put(&1, "closable", false))
+
+      many when is_list(many) and many != [] ->
+        Enum.reduce(many, panes, fn id, acc ->
+          closable? = id != "chat"
+          Map.update!(acc, id, &Map.put(&1, "closable", closable?))
+        end)
 
       _ ->
         panes
@@ -734,6 +740,7 @@ defmodule H.WorkspaceLayout.Validation do
 
   defp template_params(kind, _params) when kind in ["chat", "sidebar", "conversations"], do: %{}
   defp template_params("inbox", params), do: Map.take(params, ["scope", "mode", "subsessions"])
+  defp template_params("workspaces", params), do: Map.take(params, ["env_id", "path"])
 
   defp template_params("file_browser", params) do
     case Map.fetch(params, "tab") do

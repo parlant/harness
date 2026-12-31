@@ -79,6 +79,7 @@ defmodule H.WorkspaceLayout do
     * `"artifact"` strips session-specific `"artifact_id"` and keeps `"view"`.
     * `"extension"` retains `"ext_id"`, `"pane_slug"`, and generic params.
     * `"inbox"` retains filter/scope params (`"scope"`, `"mode"`, `"subsessions"`).
+    * `"workspaces"` retains `"env_id"` and `"path"`.
     * `"chat"`, `"sidebar"`, and `"conversations"` normalize `params` to `%{}`.
   """
   @spec to_preset_template(t()) :: {:ok, t()} | {:error, String.t()}

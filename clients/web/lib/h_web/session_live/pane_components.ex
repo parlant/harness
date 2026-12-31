@@ -1,14 +1,60 @@
 defmodule HWeb.SessionLive.PaneComponents do
   @moduledoc """
   Stateless function components rendering the body of each dynamic workbench
-  pane kind (`"file_browser"`, `"file_preview"`, `"extension"`, and `"artifact"`)
-  for both `HWeb.SessionLive` and `HWeb.PaneLive`.
+  pane kind (`"chat"` secondary sessions, `"workspaces"`, `"file_browser"`,
+  `"file_preview"`, `"extension"`, and `"artifact"`) for both `HWeb.SessionLive`
+  and `HWeb.PaneLive`.
   """
 
   use HWeb, :html
 
   alias HWeb.{Extensions, FilePane, InboxFilter, ReviewPath}
   alias HWeb.Panes.FileBrowserComponent
+
+  @doc "Returns true when `pane` is the primary URL-anchored `\"chat\"` pane."
+  @spec primary_chat_pane?(map(), String.t(), String.t()) :: boolean()
+  def primary_chat_pane?(%{"id" => "chat", "params" => params}, session_id, conversation_id)
+      when is_map(params) do
+    param_sid = non_empty(params["session_id"])
+    param_cid = non_empty(params["conversation_id"])
+
+    (is_nil(param_sid) or param_sid == session_id) and
+      (is_nil(param_cid) or param_cid == conversation_id)
+  end
+
+  def primary_chat_pane?(%{"id" => "chat"}, _session_id, _conversation_id), do: true
+  def primary_chat_pane?(_pane, _session_id, _conversation_id), do: false
+
+  attr :pane, :map, required: true
+  attr :socket, :any, required: true
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+
+  def secondary_chat_pane(assigns) do
+    pane = assigns.pane
+    params = pane["params"] || %{}
+    pane_id = pane["id"] || "chat"
+    target_sid = non_empty(params["session_id"]) || assigns.session_id
+
+    target_cid =
+      non_empty(params["conversation_id"]) ||
+        if(target_sid == assigns.session_id, do: assigns.conversation_id, else: "1")
+
+    assigns =
+      assign(assigns,
+        dom_id: "wb-chat-live-" <> dom_safe_id(pane_id),
+        live_session: %{
+          "embedded_pane" => true,
+          "pane_id" => pane_id,
+          "session_id" => target_sid,
+          "conversation_id" => target_cid
+        }
+      )
+
+    ~H"""
+    {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
+    """
+  end
 
   attr :pane, :map, required: true
   attr :session_id, :string, required: true
@@ -157,6 +203,7 @@ defmodule HWeb.SessionLive.PaneComponents do
   end
 
   attr :pane, :map, required: true
+  attr :socket, :any, required: true
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
   attr :sidebar_context, :map, required: true
@@ -202,6 +249,15 @@ defmodule HWeb.SessionLive.PaneComponents do
               Extension pane <code class="mono">{@ext_id}:{@pane_slug}</code> is not currently loaded.
             </p>
           </div>
+        <% @resolved.kind == :page -> %>
+          {live_render(@socket, HWeb.ExtensionPaneLive,
+            id: @dom_id <> "-page",
+            session: %{
+              "embedded_pane" => true,
+              "slug" => @resolved.slug,
+              "pane_id" => @pane["id"]
+            }
+          )}
         <% @resolved.kind == :live_component -> %>
           <.live_component
             module={@resolved.module}
@@ -220,6 +276,35 @@ defmodule HWeb.SessionLive.PaneComponents do
             }
           ])}
       <% end %>
+    </div>
+    """
+  end
+
+  attr :pane, :map, required: true
+  attr :socket, :any, required: true
+  attr :session, :map, default: nil
+
+  def workspaces_pane(assigns) do
+    pane = assigns.pane
+    params = pane["params"] || %{}
+    pane_id = pane["id"] || "workspaces"
+    env_id = non_empty(params["env_id"]) || (assigns.session && assigns.session.env_id)
+    path = non_empty(params["path"]) || (assigns.session && assigns.session.cwd) || ""
+
+    assigns =
+      assign(assigns,
+        dom_id: "wb-ws-live-" <> dom_safe_id(pane_id),
+        live_session: %{
+          "embedded_pane" => true,
+          "pane_id" => pane_id,
+          "env_id" => env_id,
+          "path" => path
+        }
+      )
+
+    ~H"""
+    <div id={@dom_id <> "-wrap"} class="wb-workspaces-pane" data-workspaces-pane={@pane["id"]}>
+      {live_render(@socket, HWeb.WorkspaceLive, id: @dom_id, session: @live_session)}
     </div>
     """
   end

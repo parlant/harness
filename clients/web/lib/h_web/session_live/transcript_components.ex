@@ -26,11 +26,12 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :session, :map, default: nil
   attr :cwd_missing?, :boolean, default: false
   attr :picker, DirectoryPicker, required: true
+  attr :id_prefix, :string, default: ""
 
   def transcript_viewport(assigns) do
     ~H"""
     <div
-      id="transcript-scroll"
+      id={@id_prefix <> "transcript-scroll"}
       class="transcript-scroll"
       tabindex="0"
       aria-label="Transcript"
@@ -39,14 +40,19 @@ defmodule HWeb.SessionLive.TranscriptComponents do
       data-conversation-id={@conversation_id}
       phx-hook="FollowTranscript"
     >
-      <div id="transcript-content" class="transcript-content">
+      <div id={@id_prefix <> "transcript-content"} class="transcript-content">
         <div :if={@has_more} class="load-earlier-wrap">
-          <button id="load-earlier-btn" type="button" class="btn btn-sm" phx-click="load_earlier">
+          <button
+            id={@id_prefix <> "load-earlier-btn"}
+            type="button"
+            class="btn btn-sm"
+            phx-click="load_earlier"
+          >
             Load earlier
           </button>
         </div>
 
-        <div id="entries-stream" phx-update="stream" class="entries-list">
+        <div id={@id_prefix <> "entries-stream"} phx-update="stream" class="entries-list">
           <.transcript_row
             :for={{dom_id, entry} <- @entries}
             id={dom_id}
@@ -63,6 +69,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           wait={@ephemeral_live["workspace_wait"]}
           inbox_filter={@inbox_filter}
           from_inbox?={@from_inbox?}
+          id_prefix={@id_prefix}
         />
         <ConversationComponents.live_region
           live={@ephemeral_live}
@@ -70,11 +77,13 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           tail_activity={@tail_activity}
           tasks={@tasks}
           children={@catalog_by_id}
+          id_prefix={@id_prefix}
         />
         <.directory_recovery_pane
           session={@session}
           cwd_missing?={@cwd_missing?}
           picker={@picker}
+          id_prefix={@id_prefix}
         />
       </div>
     </div>
@@ -145,6 +154,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :wait, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
 
   def workspace_wait_card(%{wait: nil} = assigns) do
     ~H"""
@@ -168,16 +178,20 @@ defmodule HWeb.SessionLive.TranscriptComponents do
     assigns = assign(assigns, file_review?: file_review?, holder_path: holder_path)
 
     ~H"""
-    <div id="workspace-wait" class="entry-card entry-live" role="status">
+    <div id={@id_prefix <> "workspace-wait"} class="entry-card entry-live" role="status">
       <p>
         Waiting for workspace held by <span :if={@file_review?}>a file review save</span>
-        <.link :if={not @file_review?} id="workspace-holder-link" navigate={@holder_path}>
+        <.link
+          :if={not @file_review?}
+          id={@id_prefix <> "workspace-holder-link"}
+          navigate={@holder_path}
+        >
           session <span class="mono">{@wait["holder_session_id"]}</span>,
           conversation #{@wait["holder_conversation_id"]}
         </.link>.
       </p>
       <button
-        id="cancel-wait-btn"
+        id={@id_prefix <> "cancel-wait-btn"}
         type="button"
         class="btn btn-sm"
         phx-click="workspace_wait"
@@ -189,7 +203,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
       </button>
       <button
         :if={not @file_review?}
-        id="stop-holder-btn"
+        id={@id_prefix <> "stop-holder-btn"}
         type="button"
         class="btn btn-sm btn-danger"
         phx-click="workspace_wait"
@@ -207,6 +221,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :session, :map, default: nil
   attr :cwd_missing?, :boolean, default: false
   attr :picker, DirectoryPicker, required: true
+  attr :id_prefix, :string, default: ""
 
   def directory_recovery_pane(assigns) do
     mode = recovery_mode(assigns.session, assigns.cwd_missing?)
@@ -218,10 +233,11 @@ defmodule HWeb.SessionLive.TranscriptComponents do
         archived_mode?: archived_mode?,
         show_picker?: mode == :missing_cwd or (archived_mode? and assigns.picker.open?),
         complete_id:
-          if(archived_mode?,
-            do: "archive-picker-dir-complete",
-            else: "missing-picker-dir-complete"
-          ),
+          assigns.id_prefix <>
+            if(archived_mode?,
+              do: "archive-picker-dir-complete",
+              else: "missing-picker-dir-complete"
+            ),
         show_archive_btn?: mode == :missing_cwd and not assigns.session.archived,
         picker_form: to_form(%{"path" => assigns.picker.path})
       )
@@ -232,7 +248,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
         <span class="muted">Archived {@session.harness_id} session · read only</span>
         <button
           :if={not @picker.open?}
-          id="open-archive-fork-picker-btn"
+          id={@id_prefix <> "open-archive-fork-picker-btn"}
           type="button"
           class="btn btn-sm"
           phx-click="open_fork_picker"
@@ -249,7 +265,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
         </button>
       </div>
 
-      <div :if={@show_picker?} id="missing-cwd-picker" class="missing-cwd-picker">
+      <div :if={@show_picker?} id={@id_prefix <> "missing-cwd-picker"} class="missing-cwd-picker">
         <div class="missing-cwd-header">
           <h3 :if={@archived_mode?} class="missing-cwd-title">
             Fork archived session into a workspace
@@ -268,7 +284,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
 
         <div class="missing-cwd-toolbar">
           <button
-            id="picker-parent-btn"
+            id={@id_prefix <> "picker-parent-btn"}
             type="button"
             class="btn btn-sm"
             phx-click="picker_parent"
@@ -278,7 +294,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           </button>
           <.form
             for={@picker_form}
-            id="picker-go-form"
+            id={@id_prefix <> "picker-go-form"}
             phx-submit="picker_go"
             class="path-form"
           >
@@ -290,7 +306,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
               data-kind="picker_directory"
             >
               <input
-                id="picker-path-input"
+                id={@id_prefix <> "picker-path-input"}
                 type="text"
                 name="path"
                 value={@picker.path}
@@ -299,22 +315,22 @@ defmodule HWeb.SessionLive.TranscriptComponents do
                 autocapitalize="off"
                 autocorrect="off"
                 aria-autocomplete="both"
-                aria-controls="picker-path-input-completion-list"
+                aria-controls={@id_prefix <> "picker-path-input-completion-list"}
                 phx-mounted={JS.ignore_attributes("aria-activedescendant")}
                 spellcheck="false"
                 class="input mono dir-complete-input"
               />
-              <.completion_layer id="picker-path-input-completion" />
+              <.completion_layer id={@id_prefix <> "picker-path-input-completion"} />
             </div>
             <button type="submit" class="btn btn-sm">Go</button>
           </.form>
         </div>
 
-        <div :if={@picker.error} id="picker-error" class="flash-banner flash-error">
+        <div :if={@picker.error} id={@id_prefix <> "picker-error"} class="flash-banner flash-error">
           <span>{@picker.error}</span>
         </div>
 
-        <ul :if={@picker.dirs != []} id="picker-dir-list" class="missing-cwd-dirs">
+        <ul :if={@picker.dirs != []} id={@id_prefix <> "picker-dir-list"} class="missing-cwd-dirs">
           <li :for={dir <- @picker.dirs}>
             <button
               type="button"
@@ -329,7 +345,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
 
         <div class="missing-cwd-actions">
           <button
-            id="fork-to-cwd-btn"
+            id={@id_prefix <> "fork-to-cwd-btn"}
             type="button"
             class="btn btn-primary"
             phx-click="fork_to_directory"
@@ -340,7 +356,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           </button>
           <button
             :if={@show_archive_btn?}
-            id="missing-cwd-archive-btn"
+            id={@id_prefix <> "missing-cwd-archive-btn"}
             type="button"
             class="btn btn-ghost"
             phx-click="archive_current_session"

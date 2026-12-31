@@ -53,79 +53,41 @@ defmodule HWeb.SessionLive do
 
   alias HWeb.SessionLive.Workbench, as: SessionWorkbench
 
+  @doc false
+  def mount_embedded(%{"session_id" => session_id} = session, socket) do
+    cid = Commands.normalize_cid(session["conversation_id"])
+    pane_id = State.non_empty(session["pane_id"]) || "chat:" <> session_id
+    dom_prefix = "emb-" <> dom_safe_id(pane_id) <> "-"
+
+    socket =
+      init_session_socket(socket, %{
+        session_id: session_id,
+        url_cid: cid,
+        cid: cid,
+        params: %{},
+        embedded_pane?: true,
+        embedded_pane_id: pane_id,
+        dom_prefix: dom_prefix
+      })
+
+    {:ok, socket}
+  end
+
   @impl true
   def mount(%{"session_id" => session_id} = params, _session, socket) do
     url_cid = url_conversation_id(socket, params)
     cid = url_cid || "1"
-    models = if connected?(socket), do: Backend.list_models(), else: []
 
     socket =
-      socket
-      |> assign(
+      init_session_socket(socket, %{
         session_id: session_id,
-        conversation_id: cid,
-        url_conversation_id: url_cid,
-        from_inbox?: params["from"] == "inbox",
-        review_file: nil,
-        inbox_filter: InboxFilter.from_params(params),
-        subscribed_cid: nil,
-        catalog: CatalogState.new(),
-        catalog_subscribed?: false,
-        sidebar_items: State.ordered_sidebar_items(),
-        folder_nav: %FolderNav{},
-        agent_modal: %AgentModal{},
-        picker: %DirectoryPicker{},
-        tree: TreeState.new(cid),
-        fork_edit: nil,
-        harnesses: Backend.list_harnesses(),
-        session_tags: [],
-        tag_error: nil,
-        open_reply_by_default?: false,
-        session: nil,
-        session_parent: nil,
-        conversations: [],
-        tasks: [],
-        profile: nil,
-        thinking_levels: AgentSettings.thinking_levels(),
-        transcript: Transcript.new(session_id: session_id, conversation_id: cid),
-        cursor_seq: nil,
-        ephemeral_live: %{},
-        tail_activity: nil,
-        tool_inspection: nil,
-        inbox: [],
-        agent: %{},
-        usage: %{},
-        usage_summary: nil,
-        usage_details: HWeb.SessionLive.UsageDisplay.details(nil),
-        running_context: %{},
-        workspace: H.WorkspaceLayout.default(),
-        artifacts: %{},
-        workspace_presets: SessionWorkbench.load_presets(),
-        extension_panes: Extensions.panes(),
-        running_context_md: nil,
-        show_running_context_pane?: false,
-        has_visible_message?: false,
-        show_running_context_override: nil,
-        turn_metrics: [],
-        before_entry_id: nil,
-        has_more: false,
-        run_active?: false,
-        extension_status: nil,
-        extension_status_loaded?: false,
-        extension_status_summary: "",
-        composer_text: "",
-        composer_destination: Composer.composer_destination(session_id, cid, nil),
-        attachment_error: nil,
-        cwd_missing?: false,
-        error_banner: nil,
-        info_banner: nil
-      )
-      |> State.assign_model_groups(models)
-      |> State.sync_derived_assigns()
-      |> allow_upload(:attachment, ComposerAttachment.upload_options())
-      |> stream_configure(:entries, dom_id: &"entry-#{&1["id"]}")
-      |> State.load_catalog()
-      |> State.load_initial(session_id, url_cid)
+        url_cid: url_cid,
+        cid: cid,
+        params: params,
+        embedded_pane?: false,
+        embedded_pane_id: nil,
+        dom_prefix: ""
+      })
 
     {:ok, socket}
   end
@@ -218,6 +180,21 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_info({:workbench_open_session_pane, payload}, socket) do
+    SessionWorkbench.open_session_pane(socket, payload)
+  end
+
+  @impl true
+  def handle_info({:workbench_update_chat_pane, pane_id, sid, cid}, socket) do
+    SessionWorkbench.update_chat_pane_branch(socket, pane_id, sid, cid)
+  end
+
+  @impl true
+  def handle_info({:workbench_close_pane, pane_id}, socket) when is_binary(pane_id) do
+    SessionWorkbench.handle_event("wb_close_pane", %{"pane_id" => pane_id}, socket)
+  end
+
+  @impl true
   def handle_info({:workspace_persist_error, reason}, socket) do
     {:noreply, assign(socket, :error_banner, State.format_error(reason))}
   end
@@ -303,7 +280,7 @@ defmodule HWeb.SessionLive do
      socket
      |> assign(:tree, %TreeState{tree | filter: filter, error: nil})
      |> State.load_session_tree()
-     |> push_event("open_panel", %{id: "session-tree-panel"})}
+     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "session-tree-panel"})}
   end
 
   @impl true
@@ -365,7 +342,10 @@ defmodule HWeb.SessionLive do
 
     socket =
       if socket.assigns.fork_edit,
-        do: push_event(socket, "close_panel", %{id: "session-tree-panel"}),
+        do:
+          push_event(socket, "close_panel", %{
+            id: socket.assigns.dom_prefix <> "session-tree-panel"
+          }),
         else: socket
 
     {:noreply, socket}
@@ -403,7 +383,7 @@ defmodule HWeb.SessionLive do
     {:noreply,
      push_event(socket, "completion_results", %{
        lookup_id: params["lookup_id"],
-       target_id: params["target_id"] || "prompt-input",
+       target_id: params["target_id"] || socket.assigns.dom_prefix <> "prompt-input",
        kind: kind,
        prefix: prefix,
        items: items
@@ -486,10 +466,18 @@ defmodule HWeb.SessionLive do
            "stop" => socket.assigns.run_active?
          }) do
       {:ok, _} ->
-        {:noreply,
-         socket
-         |> State.unsubscribe_current()
-         |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
+        if socket.assigns.embedded_pane? do
+          if is_pid(socket.parent_pid) do
+            send(socket.parent_pid, {:workbench_close_pane, socket.assigns.embedded_pane_id})
+          end
+
+          {:noreply, State.unsubscribe_current(socket)}
+        else
+          {:noreply,
+           socket
+           |> State.unsubscribe_current()
+           |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
+        end
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -732,7 +720,7 @@ defmodule HWeb.SessionLive do
      |> assign(:agent_modal, modal)
      |> State.assign_model_groups(Backend.list_models())
      |> State.sync_derived_assigns()
-     |> push_event("open_panel", %{id: "agent-options"})}
+     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "agent-options"})}
   end
 
   @impl true
@@ -869,7 +857,7 @@ defmodule HWeb.SessionLive do
     {:noreply,
      socket
      |> assign(:tool_inspection, inspection)
-     |> push_event("open_panel", %{id: "tool-inspection"})}
+     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "tool-inspection"})}
   end
 
   @impl true
@@ -938,20 +926,14 @@ defmodule HWeb.SessionLive do
 
             socket =
               if close_tree?,
-                do: push_event(socket, "close_panel", %{id: "session-tree-panel"}),
+                do:
+                  push_event(socket, "close_panel", %{
+                    id: socket.assigns.dom_prefix <> "session-tree-panel"
+                  }),
                 else: socket
 
             if new_cid != "" do
-              {:noreply,
-               push_patch(socket,
-                 to:
-                   InboxFilter.session_path(
-                     socket.assigns.session_id,
-                     socket.assigns.inbox_filter,
-                     socket.assigns.from_inbox?,
-                     new_cid
-                   )
-               )}
+              {:noreply, Commands.navigate_or_switch_conversation(socket, new_cid)}
             else
               {:noreply, socket}
             end
@@ -996,4 +978,100 @@ defmodule HWeb.SessionLive do
     do: Commands.normalize_cid(params["conversation_id"])
 
   defp url_conversation_id(_socket, _params), do: nil
+
+  defp init_session_socket(socket, cfg) do
+    %{
+      session_id: session_id,
+      url_cid: url_cid,
+      cid: cid,
+      params: params,
+      embedded_pane?: embedded_pane?,
+      embedded_pane_id: embedded_pane_id,
+      dom_prefix: dom_prefix
+    } = cfg
+
+    models = if connected?(socket), do: Backend.list_models(), else: []
+
+    presets =
+      if embedded_pane?,
+        do: %{default_preset_id: "default", presets: []},
+        else: SessionWorkbench.load_presets()
+
+    ext_panes = if embedded_pane?, do: [], else: Extensions.panes()
+
+    socket
+    |> assign(
+      embedded_pane?: embedded_pane?,
+      embedded_pane_id: embedded_pane_id,
+      dom_prefix: dom_prefix,
+      session_id: session_id,
+      conversation_id: cid,
+      url_conversation_id: url_cid,
+      from_inbox?: params["from"] == "inbox",
+      review_file: nil,
+      inbox_filter: InboxFilter.from_params(params),
+      subscribed_cid: nil,
+      catalog: CatalogState.new(),
+      catalog_subscribed?: false,
+      sidebar_items: State.ordered_sidebar_items(),
+      folder_nav: %FolderNav{},
+      agent_modal: %AgentModal{},
+      picker: %DirectoryPicker{},
+      tree: TreeState.new(cid),
+      fork_edit: nil,
+      harnesses: Backend.list_harnesses(),
+      session_tags: [],
+      tag_error: nil,
+      open_reply_by_default?: false,
+      session: nil,
+      session_parent: nil,
+      conversations: [],
+      tasks: [],
+      profile: nil,
+      thinking_levels: AgentSettings.thinking_levels(),
+      transcript: Transcript.new(session_id: session_id, conversation_id: cid),
+      cursor_seq: nil,
+      ephemeral_live: %{},
+      tail_activity: nil,
+      tool_inspection: nil,
+      inbox: [],
+      agent: %{},
+      usage: %{},
+      usage_summary: nil,
+      usage_details: HWeb.SessionLive.UsageDisplay.details(nil),
+      running_context: %{},
+      workspace: H.WorkspaceLayout.default(),
+      pane_titles: %{},
+      artifacts: %{},
+      workspace_presets: presets,
+      extension_panes: ext_panes,
+      running_context_md: nil,
+      show_running_context_pane?: false,
+      has_visible_message?: false,
+      show_running_context_override: nil,
+      turn_metrics: [],
+      before_entry_id: nil,
+      has_more: false,
+      run_active?: false,
+      extension_status: nil,
+      extension_status_loaded?: false,
+      extension_status_summary: "",
+      composer_text: "",
+      composer_destination: Composer.composer_destination(session_id, cid, nil),
+      attachment_error: nil,
+      cwd_missing?: false,
+      error_banner: nil,
+      info_banner: nil
+    )
+    |> State.assign_model_groups(models)
+    |> State.sync_derived_assigns()
+    |> allow_upload(:attachment, ComposerAttachment.upload_options())
+    |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
+    |> State.load_catalog()
+    |> State.load_initial(session_id, url_cid)
+  end
+
+  defp dom_safe_id(id) when is_binary(id) do
+    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
+  end
 end

@@ -23,6 +23,7 @@ defmodule HWeb.Panes.InboxPane do
   attr :session_id, :string, required: true
   attr :folder_nav, FolderNav, required: true
   attr :cwd_missing?, :boolean, default: false
+  attr :open_pane_event, :string, default: nil
 
   def inbox_pane(assigns) do
     pane = assigns.pane
@@ -174,6 +175,7 @@ defmodule HWeb.Panes.InboxPane do
           inbox_filter={@effective_filter}
           compact={true}
           show_workspace_header={@scope == "all"}
+          open_pane_event={@open_pane_event}
           empty_message={@empty_message}
         />
       </div>

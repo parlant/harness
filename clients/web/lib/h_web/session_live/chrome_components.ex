@@ -10,10 +10,14 @@ defmodule HWeb.SessionLive.ChromeComponents do
 
   attr :session, :map, default: nil
   attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
   attr :inbox_filter, InboxFilter, required: true
   attr :inbox_neighbors, :map, default: nil
   attr :running_context_md, :string, default: nil
   attr :show_running_context_pane?, :boolean, default: false
+  attr :workspace, :map, default: nil
+  attr :workspace_presets, :map, default: nil
+  attr :extension_panes, :list, default: nil
 
   def session_app_bar(assigns) do
     title = PageTitle.session(assigns.session, assigns.session_id)
@@ -46,6 +50,11 @@ defmodule HWeb.SessionLive.ChromeComponents do
       title_expanded={@title_expanded}
       title_controls={@title_controls}
       title_hint={@title_hint}
+      workspace={@workspace}
+      workspace_presets={@workspace_presets}
+      extension_panes={@extension_panes}
+      session_id={@session_id}
+      conversation_id={@conversation_id}
     >
       <:before_title :if={@inbox_neighbors}>
         <InboxComponents.inbox_caret
@@ -62,16 +71,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
         />
       </:after_title>
       <:actions>
-        <button
-          id="session-layout-button"
-          type="button"
-          class="bar-button"
-          popovertarget="session-layout-menu"
-          aria-label="Workspace layout"
-          title="Workspace layout & presets"
-        >
-          <.icon name={:layout_grid} />
-        </button>
         <button
           id="session-actions-button"
           type="button"
@@ -179,12 +178,13 @@ defmodule HWeb.SessionLive.ChromeComponents do
   attr :session_id, :string, required: true
   attr :markdown, :string, default: nil
   attr :open?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
 
   def running_context_pane(assigns) do
     ~H"""
     <section
       :if={@markdown}
-      id="running-context-pane"
+      id={@id_prefix <> "running-context-pane"}
       class="running-context-pane"
       aria-label="Running context"
       hidden={not @open?}

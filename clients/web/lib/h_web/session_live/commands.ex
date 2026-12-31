@@ -99,17 +99,22 @@ defmodule HWeb.SessionLive.Commands do
               do: Composer.clear_composer_and_draft(socket),
               else: socket
 
-          {:noreply,
-           socket
-           |> State.unsubscribe_current()
-           |> push_navigate(
-             to:
-               InboxFilter.session_path(
-                 sid,
-                 socket.assigns.inbox_filter,
-                 socket.assigns.from_inbox?
-               )
-           )}
+          if Map.get(socket.assigns, :embedded_pane?, false) do
+            notify_parent_open_session(socket, sid, "1")
+            {:noreply, assign(socket, :info_banner, "Opened new session #{sid} in a tab.")}
+          else
+            {:noreply,
+             socket
+             |> State.unsubscribe_current()
+             |> push_navigate(
+               to:
+                 InboxFilter.session_path(
+                   sid,
+                   socket.assigns.inbox_filter,
+                   socket.assigns.from_inbox?
+                 )
+             )}
+          end
 
         {:error, reason} ->
           {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -249,15 +254,18 @@ defmodule HWeb.SessionLive.Commands do
           String.t() | nil
         ) :: {:noreply, Phoenix.LiveView.Socket.t()}
   def execute_slash_command(socket, "/help", _arg, _request_id) do
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
+
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: "slash-commands-help"})}
+     |> push_event("open_panel", %{id: prefix <> "slash-commands-help"})}
   end
 
   def execute_slash_command(socket, cmd, _arg, _request_id) when cmd in ["/tree", "/branches"] do
     %TreeState{} = tree = socket.assigns.tree
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
 
     {:noreply,
      socket
@@ -268,7 +276,7 @@ defmodule HWeb.SessionLive.Commands do
      )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
-     |> push_event("open_panel", %{id: "session-tree-panel"})}
+     |> push_event("open_panel", %{id: prefix <> "session-tree-panel"})}
   end
 
   def execute_slash_command(socket, "/conv", arg, _request_id) do
@@ -278,19 +286,12 @@ defmodule HWeb.SessionLive.Commands do
       {n, ""} when n > 0 ->
         target_cid = Integer.to_string(n)
 
-        {:noreply,
-         socket
-         |> assign(error_banner: nil, info_banner: nil)
-         |> Composer.clear_composer_and_draft()
-         |> push_patch(
-           to:
-             InboxFilter.session_path(
-               socket.assigns.session_id,
-               socket.assigns.inbox_filter,
-               socket.assigns.from_inbox?,
-               target_cid
-             )
-         )}
+        socket =
+          socket
+          |> assign(error_banner: nil, info_banner: nil)
+          |> Composer.clear_composer_and_draft()
+
+        {:noreply, navigate_or_switch_conversation(socket, target_cid)}
 
       _ ->
         {:noreply, assign(socket, :error_banner, "Usage: /conv <id>")}
@@ -325,16 +326,7 @@ defmodule HWeb.SessionLive.Commands do
               |> State.refresh_detail()
 
             if new_cid != "" do
-              {:noreply,
-               push_patch(socket,
-                 to:
-                   InboxFilter.session_path(
-                     socket.assigns.session_id,
-                     socket.assigns.inbox_filter,
-                     socket.assigns.from_inbox?,
-                     new_cid
-                   )
-               )}
+              {:noreply, navigate_or_switch_conversation(socket, new_cid)}
             else
               {:noreply, socket}
             end
@@ -350,6 +342,7 @@ defmodule HWeb.SessionLive.Commands do
 
   def execute_slash_command(socket, "/fork", "", _request_id) do
     %TreeState{} = tree = socket.assigns.tree
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
 
     {:noreply,
      socket
@@ -360,7 +353,7 @@ defmodule HWeb.SessionLive.Commands do
      )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
-     |> push_event("open_panel", %{id: "session-tree-panel"})}
+     |> push_event("open_panel", %{id: prefix <> "session-tree-panel"})}
   end
 
   def execute_slash_command(socket, "/fork", arg, _request_id) do
@@ -417,11 +410,18 @@ defmodule HWeb.SessionLive.Commands do
           {:ok, %{session: new_session}} ->
             new_sid = new_session.session_id
 
-            {:noreply,
-             socket
-             |> Composer.clear_composer_and_draft()
-             |> State.unsubscribe_current()
-             |> push_navigate(to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter))}
+            if Map.get(socket.assigns, :embedded_pane?, false) do
+              notify_parent_open_session(socket, new_sid, "1")
+              {:noreply, Composer.clear_composer_and_draft(socket)}
+            else
+              {:noreply,
+               socket
+               |> Composer.clear_composer_and_draft()
+               |> State.unsubscribe_current()
+               |> push_navigate(
+                 to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter)
+               )}
+            end
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -518,12 +518,14 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/model", "", _request_id) do
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
+
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
      |> State.assign_model_groups(Backend.list_models())
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: "agent-options"})}
+     |> push_event("open_panel", %{id: prefix <> "agent-options"})}
   end
 
   def execute_slash_command(socket, "/model", model_id, request_id) do
@@ -542,11 +544,13 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/thinking", "", _request_id) do
+    prefix = Map.get(socket.assigns, :dom_prefix, "")
+
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: "agent-options"})}
+     |> push_event("open_panel", %{id: prefix <> "agent-options"})}
   end
 
   def execute_slash_command(socket, "/thinking", arg, request_id) do
@@ -910,11 +914,25 @@ defmodule HWeb.SessionLive.Commands do
                  "stop" => stop?
                }) do
             {:ok, _} ->
-              {:noreply,
-               socket
-               |> Composer.clear_composer_and_draft()
-               |> State.unsubscribe_current()
-               |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
+              if Map.get(socket.assigns, :embedded_pane?, false) do
+                if is_pid(socket.parent_pid) do
+                  send(
+                    socket.parent_pid,
+                    {:workbench_close_pane, socket.assigns.embedded_pane_id}
+                  )
+                end
+
+                {:noreply,
+                 socket
+                 |> Composer.clear_composer_and_draft()
+                 |> State.unsubscribe_current()}
+              else
+                {:noreply,
+                 socket
+                 |> Composer.clear_composer_and_draft()
+                 |> State.unsubscribe_current()
+                 |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
+              end
 
             {:error, reason} ->
               {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -939,6 +957,43 @@ defmodule HWeb.SessionLive.Commands do
       {:noreply, assign(socket, :error_banner, "Usage: /follow-up <message>")}
     else
       Composer.submit_message(socket, arg, :follow_up, request_id)
+    end
+  end
+
+  @doc "Switches conversation in-place for embedded chat panes, or calls `push_patch/2` on primary `SessionLive`."
+  @spec navigate_or_switch_conversation(Phoenix.LiveView.Socket.t(), String.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def navigate_or_switch_conversation(socket, target_cid) when is_binary(target_cid) do
+    if Map.get(socket.assigns, :embedded_pane?, false) do
+      if is_pid(socket.parent_pid) do
+        send(
+          socket.parent_pid,
+          {:workbench_update_chat_pane, socket.assigns.embedded_pane_id,
+           socket.assigns.session_id, target_cid}
+        )
+      end
+
+      State.reset_for_conversation_switch(socket, target_cid)
+    else
+      push_patch(socket,
+        to:
+          InboxFilter.session_path(
+            socket.assigns.session_id,
+            socket.assigns.inbox_filter,
+            socket.assigns.from_inbox?,
+            target_cid
+          )
+      )
+    end
+  end
+
+  defp notify_parent_open_session(socket, session_id, conversation_id) do
+    if is_pid(socket.parent_pid) do
+      send(
+        socket.parent_pid,
+        {:workbench_open_session_pane,
+         %{session_id: session_id, conversation_id: conversation_id, position: "tab"}}
+      )
     end
   end
 

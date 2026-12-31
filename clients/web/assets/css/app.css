@@ -483,13 +483,26 @@
 
   .app-menu :is(a, button) {
     @apply flex items-center w-full min-h-[40px] border-0 rounded-lg px-2.5 py-1.5 no-underline text-inherit bg-transparent cursor-pointer;
+    gap: 10px;
     font: inherit;
     transition: background-color 140ms ease;
+  }
+
+  .app-menu :is(a, button) > .h-icon {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    color: var(--muted);
   }
 
   .app-menu :is(a, button):hover,
   .app-menu [aria-current="page"] {
     background-color: var(--surface-2);
+  }
+
+  .app-menu :is(a, button):hover > .h-icon,
+  .app-menu [aria-current="page"] > .h-icon {
+    color: currentColor;
   }
 
   .session-actions-menu {
@@ -1326,12 +1339,16 @@
   }
 
   .wb-pane-body > .session-main,
+  .wb-pane-body > .wb-embedded-session,
+  .wb-pane-body > .wb-workspaces-pane,
   .wb-pane-body > .wb-sidebar-pane,
   .wb-pane-body > .wb-inbox-pane,
   .wb-pane-body > .wb-file-browser,
   .wb-pane-body > .wb-file-preview-pane,
   .wb-pane-body > .wb-extension-pane,
   .pane-exclusive-body > .session-main,
+  .pane-exclusive-body > .wb-embedded-session,
+  .pane-exclusive-body > .wb-workspaces-pane,
   .pane-exclusive-body > .wb-sidebar-pane,
   .pane-exclusive-body > .wb-inbox-pane,
   .pane-exclusive-body > .wb-file-browser,
@@ -1340,6 +1357,85 @@
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;
+  }
+
+  .wb-embedded-session {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .wb-embedded-session > .session-main {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .wb-workspaces-pane {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 12px;
+  }
+
+  .wb-workspaces-pane .workspace-browser {
+    padding: 0;
+    overflow: visible;
+  }
+
+  .wb-workspaces-pane .workspace-content {
+    max-width: none;
+    padding: 0;
+  }
+
+  .wb-ext-embedded-root {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .wb-ext-shell-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 0 0 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--h-border);
+  }
+
+  .wb-extension-pane .ext-page-main {
+    padding: 0;
+    max-width: none;
+  }
+
+  .wb-row-quick-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    opacity: 0.72;
+    transition: opacity 120ms ease;
+  }
+
+  .inbox-row-wrap:is(:hover, :focus-within) .wb-row-quick-actions,
+  .branch-switcher-item:is(:hover, :focus-within) .wb-row-quick-actions {
+    opacity: 1;
+  }
+
+  .wb-row-quick-btn {
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    color: var(--muted);
+  }
+
+  .wb-row-quick-btn:hover {
+    color: var(--text);
   }
 
   .wb-file-preview-pane {
@@ -1535,6 +1631,7 @@
   }
 
   .wb-layout-menu {
+    width: min(19rem, calc(100vw - 16px));
     min-width: 260px;
     max-width: 320px;
     padding: 8px;
@@ -1585,6 +1682,7 @@
   .wb-preset-icon-btn {
     flex: none;
     width: 28px !important;
+    min-height: 28px !important;
     height: 28px;
     padding: 0 !important;
     display: inline-flex !important;
@@ -1594,8 +1692,18 @@
     color: var(--muted);
   }
 
+  .wb-preset-icon-btn > .h-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+  }
+
   .wb-preset-icon-btn.is-default {
     color: var(--warn);
+  }
+
+  .wb-preset-icon-btn.is-default > .h-icon {
+    color: currentColor;
   }
 
   .wb-preset-delete:hover {
@@ -1608,6 +1716,18 @@
     flex-direction: column;
     gap: 6px;
     padding: 4px 2px;
+  }
+
+  .wb-save-preset-form > button[type="submit"] {
+    justify-content: center;
+    min-height: 32px;
+    background-color: var(--accent);
+    color: #fff;
+  }
+
+  .wb-save-preset-form > button[type="submit"]:hover {
+    filter: brightness(1.06);
+    background-color: var(--accent);
   }
 
   .wb-save-preset-default {

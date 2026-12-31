@@ -11,8 +11,7 @@ defmodule HWeb.SessionLive.Composer do
       cancel_upload: 3,
       consume_uploaded_entry: 3,
       push_event: 3,
-      push_navigate: 2,
-      push_patch: 2
+      push_navigate: 2
     ]
 
   alias HWeb.{Backend, ComposerAttachment, InboxFilter, SlashCommands, Transcript}
@@ -363,20 +362,35 @@ defmodule HWeb.SessionLive.Composer do
 
         case Backend.execute_command(new_sid, envelope) do
           {:ok, _} ->
-            {:noreply,
-             socket
-             |> assign(fork_edit: nil, error_banner: nil, info_banner: nil)
-             |> State.sync_derived_assigns()
-             |> clear_composer_and_draft(preserve_saved?: true)
-             |> State.unsubscribe_current()
-             |> push_navigate(
-               to:
-                 InboxFilter.session_path(
-                   new_sid,
-                   socket.assigns.inbox_filter,
-                   socket.assigns.from_inbox?
-                 )
-             )}
+            socket =
+              socket
+              |> assign(fork_edit: nil, error_banner: nil, info_banner: nil)
+              |> State.sync_derived_assigns()
+              |> clear_composer_and_draft(preserve_saved?: true)
+
+            if Map.get(socket.assigns, :embedded_pane?, false) do
+              if is_pid(socket.parent_pid) do
+                send(
+                  socket.parent_pid,
+                  {:workbench_open_session_pane,
+                   %{session_id: new_sid, conversation_id: "1", position: "tab"}}
+                )
+              end
+
+              {:noreply, socket}
+            else
+              {:noreply,
+               socket
+               |> State.unsubscribe_current()
+               |> push_navigate(
+                 to:
+                   InboxFilter.session_path(
+                     new_sid,
+                     socket.assigns.inbox_filter,
+                     socket.assigns.from_inbox?
+                   )
+               )}
+            end
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -406,16 +420,7 @@ defmodule HWeb.SessionLive.Composer do
           |> State.refresh_detail()
 
         if new_cid != "" do
-          {:noreply,
-           push_patch(socket,
-             to:
-               InboxFilter.session_path(
-                 socket.assigns.session_id,
-                 socket.assigns.inbox_filter,
-                 socket.assigns.from_inbox?,
-                 new_cid
-               )
-           )}
+          {:noreply, Commands.navigate_or_switch_conversation(socket, new_cid)}
         else
           {:noreply, socket}
         end

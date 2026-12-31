@@ -106,6 +106,8 @@
           folder_nav={@folder_nav}
           cwd_missing?={@cwd_missing?}
         />
+      <% %{"kind" => "workspaces"} = pane -> %>
+        <.workspaces_pane pane={pane} socket={@socket} session={@session} />
       <% %{"kind" => "file_browser"} = pane -> %>
         <.file_browser_pane
           pane={pane}
@@ -127,6 +129,7 @@
       <% %{"kind" => "extension"} = pane -> %>
         <.extension_pane
           pane={pane}
+          socket={@socket}
           session_id={@session_id}
           conversation_id={@conversation_id}
           sidebar_context={@sidebar_context}

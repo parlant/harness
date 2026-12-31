@@ -23,6 +23,7 @@ defmodule HWeb.ConversationComponents do
       type="button"
       class={["stop-run", if(@compact, do: "stop-run-compact", else: "btn")]}
       phx-click="abort"
+      data-composer-stop-btn={if(not @compact, do: "true")}
       aria-label="Stop current run"
       title="Stop current run"
     >
@@ -259,6 +260,7 @@ defmodule HWeb.ConversationComponents do
   attr(:tail_activity, :any, default: nil)
   attr(:tasks, :list, default: [])
   attr(:children, :map, default: %{})
+  attr(:id_prefix, :string, default: "")
 
   def live_region(assigns) do
     live = assigns.live || %{}
@@ -340,24 +342,28 @@ defmodule HWeb.ConversationComponents do
         @streaming_text? || @activity || @inbox != [] || @failure || @retry || @wait ||
           @approvals != [] || @tool_controls != [] || @subagent_waits != []
       }
-      id="live-region"
+      id={@id_prefix <> "live-region"}
       class="live-region"
       aria-live="polite"
     >
       <.activity_line
         :if={@activity}
-        id="live-activity"
+        id={@id_prefix <> "live-activity"}
         activity={@activity}
       />
-      <div :if={@waiting_signals != []} id="wait-signal-badges" class="wait-signal-badges">
+      <div
+        :if={@waiting_signals != []}
+        id={@id_prefix <> "wait-signal-badges"}
+        class="wait-signal-badges"
+      >
         <span :for={slot <- @waiting_signals} class="badge badge-active mono">
           wait_signal · waiting
         </span>
       </div>
-      <div :if={@approvals != []} id="pending-approvals" class="approval-list">
+      <div :if={@approvals != []} id={@id_prefix <> "pending-approvals"} class="approval-list">
         <article
           :for={approval <- @approvals}
-          id={"approval-card-#{approval["task_id"]}"}
+          id={"#{@id_prefix}approval-card-#{approval["task_id"]}"}
           class="approval-card"
           role="region"
           aria-label={"Approval required for #{approval["tool_name"]}"}
@@ -404,16 +410,20 @@ defmodule HWeb.ConversationComponents do
           </div>
         </article>
       </div>
-      <div :if={@tool_controls != []} id="live-active-tools" class="active-tool-controls">
+      <div
+        :if={@tool_controls != []}
+        id={@id_prefix <> "live-active-tools"}
+        class="active-tool-controls"
+      >
         <div
           :for={control <- @tool_controls}
-          id={"active-tool-#{control.slot["id"]}"}
+          id={"#{@id_prefix}active-tool-#{control.slot["id"]}"}
           class="active-tool-row"
         >
           <span class="mono">{control.slot["name"]}</span>
           <span class="badge mono">{control.slot["status"]}</span>
           <button
-            id={"abort-task-#{control.task_id}"}
+            id={"#{@id_prefix}abort-task-#{control.task_id}"}
             type="button"
             class="btn btn-sm btn-ghost"
             phx-click="abort_task"
@@ -423,7 +433,7 @@ defmodule HWeb.ConversationComponents do
           </button>
         </div>
       </div>
-      <div :if={@wait} id="wait-banner" class="retry-banner" role="status">
+      <div :if={@wait} id={@id_prefix <> "wait-banner"} class="retry-banner" role="status">
         <strong>{@wait["title"] || "Waiting to continue"}</strong>
         <p>{@wait["code"]}: {@wait["message"]}</p>
         <p :if={@wait["status"] == "waiting"}>
@@ -439,7 +449,7 @@ defmodule HWeb.ConversationComponents do
         </p>
         <p :if={@wait["status"] != "waiting"}>Rechecking availability…</p>
       </div>
-      <div :if={@retry} id="retry-banner" class="retry-banner" role="status">
+      <div :if={@retry} id={@id_prefix <> "retry-banner"} class="retry-banner" role="status">
         <strong>Retrying after provider error · {@retry["attempt"]}/{@retry["max_attempts"]}</strong>
         <p>{@retry["code"]}: {@retry["message"]}</p>
         <p :if={@retry["status"] == "waiting"}>
@@ -457,7 +467,7 @@ defmodule HWeb.ConversationComponents do
       </div>
       <div
         :if={@subagent_waits != []}
-        id="subagent-waits"
+        id={@id_prefix <> "subagent-waits"}
         class="retry-banner subagent-wait-banner"
         role="status"
       >
@@ -465,7 +475,7 @@ defmodule HWeb.ConversationComponents do
           do: "subagent",
           else: "subagents"}</strong>
         <ul class="subagent-wait-list">
-          <li :for={sub_wait <- @subagent_waits} id={"subagent-wait-#{sub_wait.id}"}>
+          <li :for={sub_wait <- @subagent_waits} id={"#{@id_prefix}subagent-wait-#{sub_wait.id}"}>
             <div class="subagent-wait-row">
               <.link
                 navigate={
@@ -480,7 +490,7 @@ defmodule HWeb.ConversationComponents do
               </.link>
               <button
                 :if={sub_wait.task_id}
-                id={"abort-task-#{sub_wait.task_id}"}
+                id={"#{@id_prefix}abort-task-#{sub_wait.task_id}"}
                 type="button"
                 class="btn btn-sm btn-ghost"
                 phx-click="abort_task"
@@ -495,7 +505,7 @@ defmodule HWeb.ConversationComponents do
       </div>
       <article
         :if={@streaming_text?}
-        id="live-generation"
+        id={@id_prefix <> "live-generation"}
         class="entry-card entry-assistant entry-live"
       >
         <div class="entry-body">
@@ -507,7 +517,7 @@ defmodule HWeb.ConversationComponents do
         </footer>
       </article>
 
-      <div :if={@inbox != []} id="live-inbox" class="live-inbox">
+      <div :if={@inbox != []} id={@id_prefix <> "live-inbox"} class="live-inbox">
         <div class="role-label">Queued ({length(@inbox)})</div>
         <div :for={item <- @inbox} class="inbox-item">
           {format_inbox_item(item)}
@@ -516,7 +526,7 @@ defmodule HWeb.ConversationComponents do
 
       <div
         :if={@failure}
-        id="run-failure-banner"
+        id={@id_prefix <> "run-failure-banner"}
         class={["run-failure-banner", @budget_exceeded? && "is-budget-exceeded"]}
         data-failure-reason={if(is_map(@failure), do: @failure["reason"])}
       >
@@ -532,7 +542,7 @@ defmodule HWeb.ConversationComponents do
         </p>
         <button
           :if={@failure_label != "Compaction failed"}
-          id="continue-run-btn"
+          id={@id_prefix <> "continue-run-btn"}
           type="button"
           class="btn btn-sm btn-primary"
           phx-click="continue_run"

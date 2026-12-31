@@ -1,5 +1,5 @@
-<div class="screen workspace-shell">
-  <Layouts.app_bar title="Workspaces" section={:workspaces}>
+<div class={if(@embedded_pane?, do: "wb-workspaces-inner", else: "screen workspace-shell")}>
+  <Layouts.app_bar :if={not @embedded_pane?} title="Workspaces" section={:workspaces}>
     <:actions>
       <.link id="workspace-inbox-link" navigate={~p"/inbox"} class="bar-button" title="Inbox">
         Inbox
@@ -25,7 +25,7 @@
     </:actions>
   </Layouts.app_bar>
 
-  <Layouts.panel id="workspace-sessions" title="All sessions" side>
+  <Layouts.panel :if={not @embedded_pane?} id="workspace-sessions" title="All sessions" side>
     <div id="all-sessions-list">
       <InboxComponents.workspace_tree
         id="workspace-sessions-tree"
@@ -40,22 +40,25 @@
   </Layouts.panel>
 
   <AgentSettingsComponents.new_session_dialog
-    id="workspace-new-session"
-    id_prefix="workspace-new-session"
-    directory_id="new-session-directory"
-    form_id="start-session-form"
-    codex_credits_id="workspace-new-session-codex-credits"
-    harness_select_id="workspace-harness-select"
-    session_id_input_id="new-session-id-input"
+    id={@id_prefix <> "workspace-new-session"}
+    id_prefix={@id_prefix <> "workspace-new-session"}
+    directory_id={@id_prefix <> "new-session-directory"}
+    form_id={@id_prefix <> "start-session-form"}
+    codex_credits_id={@id_prefix <> "workspace-new-session-codex-credits"}
+    harness_select_id={@id_prefix <> "workspace-harness-select"}
+    session_id_input_id={@id_prefix <> "new-session-id-input"}
     draft={@new_session}
     harnesses={@harnesses}
     models={@models}
   />
 
-  <main class="workspace-browser screen-scroll" aria-label="Workspace browser">
+  <main
+    class={["workspace-browser", not @embedded_pane? && "screen-scroll"]}
+    aria-label="Workspace browser"
+  >
     <div class="workspace-content">
       <div class="panel-header">
-        <h2>Workspace Browser</h2>
+        <h2 :if={not @embedded_pane?}>Workspace Browser</h2>
         <div class="env-tabs" role="group" aria-label="Execution environments">
           <button
             :for={env <- @environments}
@@ -75,7 +78,7 @@
 
       <div class="path-toolbar">
         <button
-          id="browse-up-btn"
+          id={@id_prefix <> "browse-up-btn"}
           type="button"
           class="btn"
           phx-click="browse_parent"
@@ -86,19 +89,19 @@
 
         <.form
           for={@path_form}
-          id="workspace-path-form"
+          id={@id_prefix <> "workspace-path-form"}
           phx-submit="browse_path"
           class="path-form"
         >
           <div
-            id="workspace-path-dir-complete"
+            id={@id_prefix <> "workspace-path-dir-complete"}
             class="dir-complete-wrap"
             phx-hook="DirectoryComplete"
             data-event="complete_directory"
             data-kind="directory"
           >
             <input
-              id="workspace-path-input"
+              id={@id_prefix <> "workspace-path-input"}
               type="text"
               name={@path_form[:path].name}
               value={@path_form[:path].value}
@@ -107,19 +110,19 @@
               autocapitalize="off"
               autocorrect="off"
               aria-autocomplete="both"
-              aria-controls="workspace-path-input-completion-list"
+              aria-controls={@id_prefix <> "workspace-path-input-completion-list"}
               phx-mounted={JS.ignore_attributes("aria-activedescendant")}
               spellcheck="false"
               class="input mono dir-complete-input"
             />
-            <.completion_layer id="workspace-path-input-completion" />
+            <.completion_layer id={@id_prefix <> "workspace-path-input-completion"} />
           </div>
           <button type="submit" class="btn">Go</button>
         </.form>
 
         <div class="workspace-path-actions">
           <button
-            id="review-current-workspace-btn"
+            id={@id_prefix <> "review-current-workspace-btn"}
             type="button"
             class="btn"
             phx-click="review_workspace"
@@ -129,13 +132,13 @@
             Review files
           </button>
           <button
-            id="new-current-session-btn"
+            id={@id_prefix <> "new-current-session-btn"}
             type="button"
             class="btn btn-primary"
             phx-click="prepare_session"
             phx-value-cwd={@browser.path}
             aria-haspopup="dialog"
-            aria-controls="workspace-new-session"
+            aria-controls={@id_prefix <> "workspace-new-session"}
             disabled={@browser.path == ""}
           >
             New session
@@ -154,7 +157,7 @@
           :for={{pane, title} <- [{"folders", "Folders"}, {"sessions", "Folder sessions"}]}
           type="button"
           class="btn btn-ghost"
-          aria-controls={"workspace-pane-#{pane}"}
+          aria-controls={"#{@id_prefix}workspace-pane-#{pane}"}
           aria-pressed={to_string(@browser.pane == pane)}
           phx-click="show_pane"
           phx-value-pane={pane}
@@ -165,14 +168,14 @@
 
       <div class="workspace-columns" data-pane={@browser.pane}>
         <section
-          id="workspace-pane-folders"
+          id={@id_prefix <> "workspace-pane-folders"}
           class="workspace-pane"
-          aria-labelledby="workspace-folders-title"
+          aria-labelledby={@id_prefix <> "workspace-folders-title"}
         >
-          <h3 id="workspace-folders-title" class="section-title">Folders</h3>
-          <.form for={@filter_form} id="filter-dirs-form" phx-change="filter_dirs">
+          <h3 id={@id_prefix <> "workspace-folders-title"} class="section-title">Folders</h3>
+          <.form for={@filter_form} id={@id_prefix <> "filter-dirs-form"} phx-change="filter_dirs">
             <input
-              id="filter-dirs-input"
+              id={@id_prefix <> "filter-dirs-input"}
               type="search"
               name={@filter_form[:filter].name}
               value={@filter_form[:filter].value}
@@ -191,7 +194,7 @@
               else: "No folders match the filter."}
           </p>
 
-          <ul id="directories-list" class="dir-list">
+          <ul id={@id_prefix <> "directories-list"} class="dir-list">
             <Components.folder_row
               :for={dir <- @filtered_directories}
               dir={dir}
@@ -201,12 +204,12 @@
         </section>
 
         <section
-          id="workspace-pane-sessions"
+          id={@id_prefix <> "workspace-pane-sessions"}
           class="workspace-pane"
-          aria-labelledby="workspace-folder-sessions-title"
+          aria-labelledby={@id_prefix <> "workspace-folder-sessions-title"}
         >
           <header class="workspace-sessions-header">
-            <h3 id="workspace-folder-sessions-title" class="section-title">
+            <h3 id={@id_prefix <> "workspace-folder-sessions-title"} class="section-title">
               Sessions in this folder
             </h3>
             <button
@@ -218,9 +221,9 @@
               Clear selection
             </button>
           </header>
-          <p id="workspace-sessions-path" class="mono muted">{@session_path}</p>
+          <p id={@id_prefix <> "workspace-sessions-path"} class="mono muted">{@session_path}</p>
           <InboxComponents.filter_bar
-            id="workspace-folder-filter"
+            id={@id_prefix <> "workspace-folder-filter"}
             counts={@folder_counts}
             filter_mode={@browser.folder_session_filter}
             filter_event="set_folder_session_filter"
@@ -229,10 +232,11 @@
             compact={true}
           />
           <InboxComponents.workspace_tree
-            id="folder-sessions-list"
+            id={@id_prefix <> "folder-sessions-list"}
             groups={@folder_groups}
             from_inbox={false}
             show_workspace_header={false}
+            open_pane_event={if(@embedded_pane?, do: "wb_open_session_pane")}
             empty_message={@folder_empty_message}
           />
         </section>

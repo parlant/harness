@@ -63,14 +63,17 @@ export const PaneSplitter = {
 // Follow streaming output only while the reader is at the end.
 export const FollowTranscript = {
   mounted() {
-    const scroller = this.el, button = document.getElementById("jump-latest");
+    const scroller = this.el;
+    const button =
+      scroller.parentElement?.querySelector("[data-jump-latest], #jump-latest") ||
+      document.getElementById("jump-latest");
     let follow = true, liveDisclosure = null, liveActivityKey = null;
     const conversation = () => `${scroller.dataset.sessionId}:${scroller.dataset.conversationId}`;
     let scope = conversation();
-    const updateButton = () => { button.hidden = follow; };
+    const updateButton = () => { if (button) button.hidden = follow; };
     const atEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 32;
     const sync = () => { if (follow) scroller.scrollTop = scroller.scrollHeight; updateButton(); };
-    button.onclick = () => { follow = true; sync(); };
+    if (button) button.onclick = () => { follow = true; sync(); };
     scroller.onscroll = () => {
       follow = atEnd() && (follow || !scroller.querySelector(".activity-line > details[open], .entry-compaction > details[open]"));
       updateButton();
@@ -689,5 +692,28 @@ export const WorkbenchFloating = {
     el.removeEventListener("pointerdown", this.onPointerDown);
     el.removeEventListener("pointermove", this.onPointerMove);
     el.removeEventListener("lostpointercapture", this.onLostPointerCapture);
+  }
+};
+
+// Intercept internal /ext/* links inside an embedded extension-page LiveView
+// so tab/filter navigation patches in-memory instead of pushing to root_pid.
+export const WorkbenchExtensionPage = {
+  mounted() {
+    const el = this.el;
+    this.onClick = (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      const link = e.target?.closest?.("a[href]");
+      if (!link || !el.contains(link)) return;
+      const href = link.getAttribute("href") || "";
+      if (href.startsWith("/ext/")) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.pushEvent("ext_embedded_patch", { to: href });
+      }
+    };
+    el.addEventListener("click", this.onClick, true);
+  },
+  destroyed() {
+    this.el.removeEventListener("click", this.onClick, true);
   }
 };

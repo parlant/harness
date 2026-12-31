@@ -242,6 +242,7 @@ defmodule HWeb.InboxComponents do
   attr :show_workspace_header, :boolean, default: true
   attr :new_session_event, :string, default: nil
   attr :review_event, :string, default: nil
+  attr :open_pane_event, :string, default: nil
   attr :empty_message, :string, default: "No sessions match the current filter."
 
   def workspace_tree(assigns) do
@@ -313,6 +314,7 @@ defmodule HWeb.InboxComponents do
               inbox_filter={@inbox_filter}
               compact={@compact}
               show_branches={@show_branches}
+              open_pane_event={@open_pane_event}
               menu_id_prefix={"#{@id}-actions-"}
             />
           </li>
@@ -329,6 +331,7 @@ defmodule HWeb.InboxComponents do
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
   attr :menu_id_prefix, :string, default: "inbox-row-actions-"
+  attr :open_pane_event, :string, default: nil
   attr :branches_visible?, :boolean, default: false
 
   def session_row(assigns) do
@@ -470,6 +473,30 @@ defmodule HWeb.InboxComponents do
         </div>
       </.link>
 
+      <div :if={@open_pane_event && not @current?} class="wb-row-quick-actions">
+        <button
+          type="button"
+          class="bar-button wb-row-quick-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session.session_id}
+          phx-value-position="tab"
+          title="Open session as tab"
+          aria-label={"Open #{@session.title || @session.session_id} as tab"}
+        >
+          <.icon name={:plus} class="icon-xs" />
+        </button>
+        <button
+          type="button"
+          class="bar-button wb-row-quick-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session.session_id}
+          phx-value-position="right"
+          title="Open session side by side"
+          aria-label={"Open #{@session.title || @session.session_id} side by side"}
+        >
+          <.icon name={:columns_2} class="icon-xs" />
+        </button>
+      </div>
       <.name_action
         :if={not @session.archived and @session.status == "ok"}
         session={@session}
@@ -771,6 +798,7 @@ defmodule HWeb.InboxComponents do
   attr :compact, :boolean, default: false
   attr :parent_cwd, :string, default: nil
   attr :menu_id_prefix, :string, default: "inbox-row-actions-"
+  attr :open_pane_event, :string, default: nil
   attr :show_branches, :boolean, required: true
 
   defp session_node(assigns) do
@@ -801,6 +829,7 @@ defmodule HWeb.InboxComponents do
       compact={@compact}
       parent_cwd={@parent_cwd}
       menu_id_prefix={@menu_id_prefix}
+      open_pane_event={@open_pane_event}
       branches_visible?={@show_branches and @visible_branches != []}
     />
     <ul
@@ -829,6 +858,7 @@ defmodule HWeb.InboxComponents do
           show_branches={@show_branches}
           parent_cwd={@session.cwd}
           menu_id_prefix={@menu_id_prefix}
+          open_pane_event={@open_pane_event}
         />
       </li>
     </ul>

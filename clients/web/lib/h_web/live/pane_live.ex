@@ -597,7 +597,8 @@ defmodule HWeb.PaneLive do
       "readonly",
       "scope",
       "mode",
-      "subsessions"
+      "subsessions",
+      "env_id"
     ])
   end
 
@@ -646,32 +647,28 @@ defmodule HWeb.PaneLive do
   defp virtual_pane("sidebar", _query),
     do: %{"id" => "sidebar", "kind" => "sidebar", "title" => "Session details", "params" => %{}}
 
-  defp virtual_pane("conversations", _query),
-    do: %{
-      "id" => "conversations",
-      "kind" => "conversations",
-      "title" => "Conversations",
-      "params" => %{}
-    }
+  defp virtual_pane(id, _query)
+       when id == "conversations" or
+              binary_part(id, 0, min(byte_size(id), 14)) == "conversations:",
+       do: %{"id" => id, "kind" => "conversations", "title" => "Conversations", "params" => %{}}
 
-  defp virtual_pane("conversations:" <> _ = id, _query),
-    do: %{"id" => id, "kind" => "conversations", "title" => "Conversations", "params" => %{}}
-
-  defp virtual_pane("inbox", query) do
+  defp virtual_pane(id, query)
+       when id == "inbox" or binary_part(id, 0, min(byte_size(id), 6)) == "inbox:" do
     %{
-      "id" => "inbox",
+      "id" => id,
       "kind" => "inbox",
       "title" => "Sessions",
       "params" => Map.merge(%{"scope" => "folder", "mode" => "all"}, build_inbox_params(query))
     }
   end
 
-  defp virtual_pane("inbox:" <> _ = id, query) do
+  defp virtual_pane(id, query)
+       when id == "workspaces" or binary_part(id, 0, min(byte_size(id), 11)) == "workspaces:" do
     %{
       "id" => id,
-      "kind" => "inbox",
-      "title" => "Sessions",
-      "params" => Map.merge(%{"scope" => "folder", "mode" => "all"}, build_inbox_params(query))
+      "kind" => "workspaces",
+      "title" => "Workspaces",
+      "params" => build_workspaces_params(query)
     }
   end
 
@@ -774,6 +771,12 @@ defmodule HWeb.PaneLive do
     |> State.maybe_put("scope", scope)
     |> State.maybe_put("mode", mode)
     |> State.maybe_put("subsessions", subsessions)
+  end
+
+  defp build_workspaces_params(query) do
+    %{}
+    |> State.maybe_put("env_id", State.non_empty(query["env_id"]))
+    |> State.maybe_put("path", State.non_empty(query["path"]))
   end
 
   defp url_conversation_id(%{assigns: %{live_action: :conversation}}, params),

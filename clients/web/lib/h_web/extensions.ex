@@ -99,6 +99,7 @@ defmodule HWeb.Extensions do
 
   @doc """
   Returns registered workbench pane contributions across active `:web` extensions,
+  including auto-bridged extension `:pages` not already declared under `:panes`,
   sorted stably by `{title, ext_id, id}`.
   """
   @spec panes(keyword()) :: [map()]
@@ -106,28 +107,55 @@ defmodule HWeb.Extensions do
     opts
     |> list()
     |> Enum.flat_map(fn ext ->
-      ext_id = Map.get(ext, :ext_id)
+      ext_id = Map.get(ext, :ext_id) || "page"
 
-      ext
-      |> Map.get(:panes, [])
-      |> Enum.map(&Map.put_new(&1, :ext_id, ext_id))
+      explicit =
+        ext
+        |> Map.get(:panes, [])
+        |> Enum.map(&Map.put_new(&1, :ext_id, ext_id))
+
+      explicit_ids = MapSet.new(explicit, & &1.id)
+
+      bridged_pages =
+        ext
+        |> Map.get(:pages, [])
+        |> Enum.reject(&MapSet.member?(explicit_ids, &1.slug))
+        |> Enum.map(fn page ->
+          %{
+            ext_id: ext_id,
+            id: page.slug,
+            title: page[:title] || page.slug,
+            kind: :page,
+            module: page.module,
+            slug: page.slug
+          }
+        end)
+
+      explicit ++ bridged_pages
     end)
+    |> Enum.uniq_by(&{&1.ext_id, &1.id})
     |> Enum.sort_by(&{String.downcase(&1.title), &1.ext_id, &1.id})
   end
 
   @doc """
-  Looks up a registered workbench pane contribution by `ext_id` and `pane_slug`.
+  Looks up a registered workbench pane contribution by `ext_id` and `pane_slug`,
+  falling back to matching extension `:pages` when no explicit `:panes` entry exists.
   """
   @spec find_pane(String.t(), String.t(), keyword()) :: {:ok, map()} | :error
   def find_pane(ext_id, pane_slug, opts \\ [])
 
   def find_pane(ext_id, pane_slug, opts) when is_binary(ext_id) and is_binary(pane_slug) do
-    opts
-    |> panes()
-    |> Enum.find(&(&1.ext_id == ext_id and &1.id == pane_slug))
-    |> case do
-      nil -> :error
-      pane -> {:ok, pane}
+    all = panes(opts)
+
+    case Enum.find(all, &(&1.ext_id == ext_id and &1.id == pane_slug)) do
+      %{} = pane ->
+        {:ok, pane}
+
+      nil ->
+        case Enum.find(all, &(&1.kind == :page and &1.id == pane_slug and ext_id == "page")) do
+          %{} = page_pane -> {:ok, page_pane}
+          nil -> :error
+        end
     end
   end
 

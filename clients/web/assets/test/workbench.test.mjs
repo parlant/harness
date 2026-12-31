@@ -6,6 +6,7 @@ import {
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating,
+  WorkbenchExtensionPage,
   computeRectProximity,
   clampSplitRatio,
   detectDropZone,
@@ -447,4 +448,78 @@ test("WorkbenchFloating clamps drag and resize geometry within viewport bounds",
   });
 
   hook.destroyed();
+});
+
+test("WorkbenchExtensionPage intercepts /ext/* link clicks into ext_embedded_patch and passes through non-ext or modified clicks", () => {
+  const pushed = [];
+  let clickListener = null;
+  const extLink = { getAttribute: (name) => (name === "href" ? "/ext/analytics/models" : null) };
+  const sessionLink = { getAttribute: (name) => (name === "href" ? "/sessions/s1" : null) };
+
+  const el = {
+    contains: (node) => node === extLink || node === sessionLink,
+    addEventListener(type, fn, capture) {
+      if (type === "click" && capture === true) clickListener = fn;
+    },
+    removeEventListener(type, fn, capture) {
+      if (type === "click" && fn === clickListener && capture === true) clickListener = null;
+    }
+  };
+
+  const hook = {
+    ...WorkbenchExtensionPage,
+    el,
+    pushEvent: (event, payload) => pushed.push({ event, payload })
+  };
+  hook.mounted();
+  assert.equal(typeof clickListener, "function");
+
+  let prevented = false;
+  let stopped = false;
+  clickListener({
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    target: { closest: (sel) => (sel === "a[href]" ? extLink : null) },
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; }
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.deepEqual(pushed, [{ event: "ext_embedded_patch", payload: { to: "/ext/analytics/models" } }]);
+
+  // Cmd/Ctrl click should NOT intercept.
+  prevented = false;
+  clickListener({
+    button: 0,
+    metaKey: true,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    target: { closest: (sel) => (sel === "a[href]" ? extLink : null) },
+    preventDefault() { prevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(prevented, false);
+  assert.equal(pushed.length, 1);
+
+  // /sessions/* link should NOT intercept.
+  prevented = false;
+  clickListener({
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    target: { closest: (sel) => (sel === "a[href]" ? sessionLink : null) },
+    preventDefault() { prevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(prevented, false);
+  assert.equal(pushed.length, 1);
+
+  hook.destroyed();
+  assert.equal(clickListener, null);
 });

@@ -257,6 +257,40 @@ defmodule H.WorkspaceLayout.Reducer do
     end
   end
 
+  defp default_pane_id(layout, "chat", %{"session_id" => sid} = params, new?)
+       when is_binary(sid) and sid != "" do
+    cid =
+      case Map.get(params, "conversation_id") do
+        c when is_binary(c) and c != "" -> c
+        c when is_integer(c) and c > 0 -> Integer.to_string(c)
+        _ -> nil
+      end
+
+    raw_candidate =
+      if is_binary(cid) and cid != "1",
+        do: "chat:#{sid}:#{cid}",
+        else: "chat:#{sid}"
+
+    candidate =
+      if Validation.valid_pane_id?(raw_candidate) do
+        raw_candidate
+      else
+        digest =
+          :crypto.hash(:sha256, raw_candidate)
+          |> Base.encode16(case: :lower)
+          |> binary_part(0, 12)
+
+        "chat:" <> digest
+      end
+
+    id =
+      if new? and Map.has_key?(layout["panes"], candidate),
+        do: next_indexed_pane_id(layout["panes"], candidate),
+        else: candidate
+
+    {:ok, id, "chat"}
+  end
+
   defp default_pane_id(_layout, "chat", _params, false), do: {:ok, "chat", "chat"}
 
   defp default_pane_id(layout, "chat", _params, true),
@@ -274,6 +308,12 @@ defmodule H.WorkspaceLayout.Reducer do
 
   defp default_pane_id(layout, "inbox", _params, true),
     do: {:ok, next_indexed_pane_id(layout["panes"], "inbox"), "inbox"}
+
+  defp default_pane_id(_layout, "workspaces", _params, false),
+    do: {:ok, "workspaces", "workspaces"}
+
+  defp default_pane_id(layout, "workspaces", _params, true),
+    do: {:ok, next_indexed_pane_id(layout["panes"], "workspaces"), "workspaces"}
 
   defp default_pane_id(_layout, "file_browser", _params, _new?),
     do: {:ok, "files", "file_browser"}
@@ -514,6 +554,7 @@ defmodule H.WorkspaceLayout.Reducer do
   defp default_pane_title("sidebar", _params), do: "Session details"
   defp default_pane_title("conversations", _params), do: "Conversations"
   defp default_pane_title("inbox", _params), do: "Sessions"
+  defp default_pane_title("workspaces", _params), do: "Workspaces"
   defp default_pane_title("file_browser", _params), do: "Files"
 
   defp default_pane_title("file_preview", %{"path" => path})
@@ -603,6 +644,9 @@ defmodule H.WorkspaceLayout.Reducer do
       :error -> {:error, "pane #{pane_id} not found"}
     end
   end
+
+  defp ensure_closable_chat(_layout, %{"kind" => "chat", "id" => "chat"}),
+    do: {:error, "cannot close primary chat pane"}
 
   defp ensure_closable_chat(layout, %{"kind" => "chat"}) do
     chat_count = layout["panes"] |> Map.values() |> Enum.count(&(&1["kind"] == "chat"))

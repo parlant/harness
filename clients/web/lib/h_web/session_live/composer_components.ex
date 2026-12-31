@@ -26,6 +26,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
   attr :error_banner, :string, default: nil
   attr :info_banner, :string, default: nil
   attr :fork_edit, ForkEdit, default: nil
+  attr :id_prefix, :string, default: ""
 
   def session_footer(assigns) do
     queue_or_steer? = assigns.run_active? and is_nil(assigns.fork_edit)
@@ -60,7 +61,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
     <footer class="session-footer">
       <div
         :if={@error_banner}
-        id="session-error-banner"
+        id={@id_prefix <> "session-error-banner"}
         role="alert"
         class="flash-banner flash-error"
       >
@@ -71,7 +72,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
       </div>
       <div
         :if={@info_banner}
-        id="session-info-banner"
+        id={@id_prefix <> "session-info-banner"}
         role="status"
         class="flash-banner flash-info"
       >
@@ -82,7 +83,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
       </div>
       <div
         :if={@fork_edit}
-        id="fork-edit-banner"
+        id={@id_prefix <> "fork-edit-banner"}
         role="status"
         class="flash-banner fork-edit-banner"
       >
@@ -98,7 +99,8 @@ defmodule HWeb.SessionLive.ComposerComponents do
           </span>
         </span>
         <button
-          id="cancel-fork-edit-btn"
+          id={@id_prefix <> "cancel-fork-edit-btn"}
+          data-cancel-fork-edit="true"
           type="button"
           class="btn btn-sm btn-ghost"
           phx-click="cancel_fork_edit"
@@ -108,7 +110,8 @@ defmodule HWeb.SessionLive.ComposerComponents do
       </div>
       <button
         type="button"
-        id="jump-latest"
+        id={@id_prefix <> "jump-latest"}
+        data-jump-latest="true"
         class="bar-button jump-latest"
         phx-mounted={JS.ignore_attributes("hidden")}
         hidden
@@ -117,18 +120,18 @@ defmodule HWeb.SessionLive.ComposerComponents do
       </button>
       <details
         :if={@profile}
-        id="reply"
+        id={@id_prefix <> "reply"}
         class="reply"
         open={@open_reply_by_default?}
         phx-mounted={JS.ignore_attributes("open")}
       >
-        <summary id="reply-toggle" class="reply-toggle">
+        <summary id={@id_prefix <> "reply-toggle"} class="reply-toggle">
           <span class="reply-open-label">
             {if(@queue_or_steer?, do: "Enqueue or steer reply", else: "Reply")}
           </span>
           <span
             :if={@has_draft?}
-            id="reply-draft-indicator"
+            id={@id_prefix <> "reply-draft-indicator"}
             class="reply-draft-indicator"
           >
             Draft
@@ -140,7 +143,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
         </summary>
         <.form
           for={@composer_form}
-          id="composer-form"
+          id={@id_prefix <> "composer-form"}
           phx-submit="submit"
           phx-change="composer_change"
           class="composer"
@@ -150,12 +153,12 @@ defmodule HWeb.SessionLive.ComposerComponents do
           <input type="hidden" name="destination" value={@composer_destination} />
           <div class="composer-editor-wrap">
             <textarea
-              id="prompt-input"
+              id={@id_prefix <> "prompt-input"}
               name="content"
               rows="1"
               aria-label="Message"
               aria-autocomplete="both"
-              aria-controls="prompt-input-completion-list"
+              aria-controls={@id_prefix <> "prompt-input-completion-list"}
               placeholder={@placeholder}
               phx-hook="ComposerDraft"
               phx-mounted={JS.ignore_attributes(["style", "aria-activedescendant"])}
@@ -165,13 +168,13 @@ defmodule HWeb.SessionLive.ComposerComponents do
               data-completion-meta={@completion_metadata_json}
               class="composer-input"
             >{@composer_text}</textarea>
-            <.completion_layer id="prompt-input-completion" />
+            <.completion_layer id={@id_prefix <> "prompt-input-completion"} />
           </div>
 
           <div :if={@active_entries != []} class="composer-attachments">
             <div
               :for={entry <- @active_entries}
-              id={"composer-attachment-#{entry.ref}"}
+              id={"#{@id_prefix}composer-attachment-#{entry.ref}"}
               class="composer-attachment"
             >
               <.live_img_preview
@@ -214,7 +217,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
           </p>
           <p :if={@attachment_error} role="alert" class="attachment-error">{@attachment_error}</p>
 
-          <div id="composer-actions" class="composer-actions">
+          <div id={@id_prefix <> "composer-actions"} class="composer-actions">
             <label class="bar-button composer-attach" title="Attach files">
               <.icon name={:paperclip} />
               <.live_file_input
@@ -226,11 +229,11 @@ defmodule HWeb.SessionLive.ComposerComponents do
             <label
               :if={@empty_root_session?}
               class="composer-harness"
-              for="composer-harness-select"
+              for={@id_prefix <> "composer-harness-select"}
             >
               <span class="sr-only">Harness</span>
               <select
-                id="composer-harness-select"
+                id={@id_prefix <> "composer-harness-select"}
                 name="harness_id"
                 aria-label="Harness"
                 class="composer-harness-select"
@@ -253,9 +256,9 @@ defmodule HWeb.SessionLive.ComposerComponents do
               type="button"
               class="bar-button composer-profile"
               aria-haspopup="dialog"
-              aria-controls="agent-options"
+              aria-controls={@id_prefix <> "agent-options"}
               phx-click="open_agent_settings"
-              data-open-panel="agent-options"
+              data-open-panel={@id_prefix <> "agent-options"}
               aria-label={"Agent settings: " <> @profile.label}
               title={@profile.label}
             >
@@ -267,7 +270,8 @@ defmodule HWeb.SessionLive.ComposerComponents do
             </button>
             <div class="composer-send-actions" role="group" aria-label="Message actions">
               <button
-                id="send-btn"
+                id={@id_prefix <> "send-btn"}
+                data-send-btn="true"
                 type="submit"
                 class={["btn", if(not @queue_or_steer?, do: "btn-primary")]}
                 title={
@@ -281,7 +285,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
               </button>
               <button
                 :if={@queue_or_steer?}
-                id="steer-btn"
+                id={@id_prefix <> "steer-btn"}
                 type="submit"
                 name="mode"
                 value="steer"
@@ -289,12 +293,19 @@ defmodule HWeb.SessionLive.ComposerComponents do
               >
                 Steer
               </button>
-              <ConversationComponents.stop_button :if={@run_active?} id="composer-stop-btn" />
+              <ConversationComponents.stop_button
+                :if={@run_active?}
+                id={@id_prefix <> "composer-stop-btn"}
+              />
             </div>
           </div>
         </.form>
       </details>
-      <ConversationComponents.stop_button :if={@run_active?} id="stop-btn" compact />
+      <ConversationComponents.stop_button
+        :if={@run_active?}
+        id={@id_prefix <> "stop-btn"}
+        compact
+      />
     </footer>
     """
   end

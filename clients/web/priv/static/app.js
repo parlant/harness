@@ -5,7 +5,8 @@ import {
   WorkbenchHeaderProximity,
   WorkbenchSplitter,
   WorkbenchPaneDock,
-  WorkbenchFloating
+  WorkbenchFloating,
+  WorkbenchExtensionPage
 } from "./workbench.js";
 import {ReviewEditor, FilePanePresentation} from "./review.js";
 import {Inspector} from "./inspector.js";
@@ -104,6 +105,7 @@ import {installCopyButtons} from "./clipboard.js";
     WorkbenchSplitter,
     WorkbenchPaneDock,
     WorkbenchFloating,
+    WorkbenchExtensionPage,
     Inspector,
     ReviewEditor,
     FilePanePresentation,
@@ -224,12 +226,17 @@ import {installCopyButtons} from "./clipboard.js";
             event.preventDefault();
             this.completer?.dismiss();
             if (this.el.form) {
-              this.el.form.requestSubmit(document.getElementById("send-btn"));
+              const sendBtn =
+                this.el.form.querySelector("[data-send-btn], #send-btn") ||
+                document.getElementById("send-btn");
+              this.el.form.requestSubmit(sendBtn);
             }
           } else if (event.key === "Escape") {
             event.preventDefault();
-            const cancelFork = document.getElementById("cancel-fork-edit-btn");
-            const stop = reply.querySelector("#composer-stop-btn");
+            const cancelFork =
+              this.el.closest(".session-footer")?.querySelector("[data-cancel-fork-edit], #cancel-fork-edit-btn") ||
+              document.getElementById("cancel-fork-edit-btn");
+            const stop = reply.querySelector("[data-composer-stop-btn], #composer-stop-btn");
             if (cancelFork) cancelFork.click();
             else if (stop) stop.click();
             else {

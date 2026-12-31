@@ -90,6 +90,11 @@ defmodule HWeb.Layouts do
   attr :title_expanded, :any, default: nil
   attr :title_controls, :string, default: nil
   attr :title_hint, :string, default: nil
+  attr :workspace, :map, default: nil
+  attr :workspace_presets, :map, default: nil
+  attr :extension_panes, :list, default: nil
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: nil
   slot :leading
   slot :before_title
   slot :after_title
@@ -97,8 +102,14 @@ defmodule HWeb.Layouts do
   slot :menu_actions
 
   def app_bar(assigns) do
+    session_workbench_menu? =
+      assigns.section == :session and is_map(assigns.workspace) and
+        is_map(assigns.workspace_presets) and is_binary(assigns.session_id) and
+        is_binary(assigns.conversation_id)
+
     assigns =
       assign(assigns,
+        session_workbench_menu?: session_workbench_menu?,
         ext_nav_items: HWeb.Extensions.nav_items(),
         inspector_enabled?: not is_nil(Application.get_env(:harness_web, :inspector_workspace))
       )
@@ -141,37 +152,84 @@ defmodule HWeb.Layouts do
       </div>
       <div :if={@actions != []} class="app-bar-actions">{render_slot(@actions)}</div>
 
-      <nav id="app-menu" class="app-menu" popover aria-label="Main navigation">
-        <.link
-          navigate={@inbox_path || ~p"/inbox"}
-          aria-current={if(@section == :inbox, do: "page")}
-        >
-          Inbox
-        </.link>
-        <.link navigate={~p"/workspaces"} aria-current={if(@section == :workspaces, do: "page")}>
-          Workspaces
-        </.link>
-        <.link
-          navigate={~p"/settings"}
-          aria-current={if(@section in [:settings, :accounts, :providers], do: "page")}
-        >
-          Settings
-        </.link>
-        <.link
-          :for={item <- @ext_nav_items}
-          navigate={item.path}
-          aria-current={if(@section == item.section, do: "page")}
-        >
-          {item.label}
-        </.link>
-        <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
-        <div class="app-menu-group">
-          <button :if={@inspector_enabled?} type="button" data-open-inspector>Inspect UI</button>
-          <form id="app-logout-form" action={~p"/logout"} method="post">
-            <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button id="app-logout-submit" type="submit">Sign out</button>
-          </form>
-        </div>
+      <nav
+        id="app-menu"
+        class={["app-menu", @session_workbench_menu? && "wb-layout-menu"]}
+        popover
+        aria-label="Main navigation"
+      >
+        <%= if @session_workbench_menu? do %>
+          <HWeb.DynamicWorkbench.Menu.workbench_sections
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            workspace={@workspace}
+            workspace_presets={@workspace_presets}
+            extension_panes={@extension_panes}
+          />
+          <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
+          <div class="app-menu-group">
+            <.link navigate={@inbox_path || ~p"/inbox"}>
+              <.icon name={:inbox} />
+              <span>Inbox</span>
+            </.link>
+            <.link navigate={~p"/settings"}>
+              <.icon name={:settings} />
+              <span>Settings</span>
+            </.link>
+            <button :if={@inspector_enabled?} type="button" data-open-inspector>
+              <.icon name={:scan} />
+              <span>Inspect UI</span>
+            </button>
+            <form id="app-logout-form" action={~p"/logout"} method="post">
+              <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+              <button id="app-logout-submit" type="submit">
+                <.icon name={:log_out} />
+                <span>Sign out</span>
+              </button>
+            </form>
+          </div>
+        <% else %>
+          <.link
+            navigate={@inbox_path || ~p"/inbox"}
+            aria-current={if(@section == :inbox, do: "page")}
+          >
+            <.icon name={:inbox} />
+            <span>Inbox</span>
+          </.link>
+          <.link navigate={~p"/workspaces"} aria-current={if(@section == :workspaces, do: "page")}>
+            <.icon name={:folders} />
+            <span>Workspaces</span>
+          </.link>
+          <.link
+            navigate={~p"/settings"}
+            aria-current={if(@section in [:settings, :accounts, :providers], do: "page")}
+          >
+            <.icon name={:settings} />
+            <span>Settings</span>
+          </.link>
+          <.link
+            :for={item <- @ext_nav_items}
+            navigate={item.path}
+            aria-current={if(@section == item.section, do: "page")}
+          >
+            <.icon name={ext_nav_icon(item)} />
+            <span>{item.label}</span>
+          </.link>
+          <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
+          <div class="app-menu-group">
+            <button :if={@inspector_enabled?} type="button" data-open-inspector>
+              <.icon name={:scan} />
+              <span>Inspect UI</span>
+            </button>
+            <form id="app-logout-form" action={~p"/logout"} method="post">
+              <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+              <button id="app-logout-submit" type="submit">
+                <.icon name={:log_out} />
+                <span>Sign out</span>
+              </button>
+            </form>
+          </div>
+        <% end %>
       </nav>
     </header>
     """
@@ -203,4 +261,7 @@ defmodule HWeb.Layouts do
     </dialog>
     """
   end
+
+  defp ext_nav_icon(%{id: "analytics"}), do: :bar_chart_3
+  defp ext_nav_icon(_), do: :puzzle
 end

@@ -536,6 +536,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert "conversations" in open_def["input_schema"]["properties"]["kind"]["enum"]
       assert "inbox" in open_def["input_schema"]["properties"]["kind"]["enum"]
+      assert "workspaces" in open_def["input_schema"]["properties"]["kind"]["enum"]
       assert "tab" in open_def["input_schema"]["properties"]["position"]["enum"]
       assert "tab_pane" in arrange_def["input_schema"]["properties"]["action"]["enum"]
       assert "activate_tab" in arrange_def["input_schema"]["properties"]["action"]["enum"]

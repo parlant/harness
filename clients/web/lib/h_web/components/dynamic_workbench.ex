@@ -11,21 +11,14 @@ defmodule HWeb.DynamicWorkbench do
 
   use HWeb, :html
 
-  alias HWeb.Extensions
-
-  @builtin_add_panes [
-    {"wb-add-files-pane", "file_browser", "left", "0.24", :folder, "File browser"},
-    {"wb-add-preview-pane", "file_preview", "right", nil, :file_text, "File preview"},
-    {"wb-add-sidebar-pane", "sidebar", "right", "0.72", :panel_right, "Session details"},
-    {"wb-add-conversations-pane", "conversations", "right", "0.72", :git_branch, "Conversations"},
-    {"wb-add-inbox-pane", "inbox", "right", "0.72", :inbox, "Sessions (Inbox)"}
-  ]
-
   @doc "Builds the exclusive browser-tab URL for a workbench pane."
   @spec pane_tab_url(String.t(), String.t(), String.t(), map()) :: String.t()
   def pane_tab_url(session_id, conversation_id, pane_id, pane \\ %{})
       when is_binary(session_id) and is_binary(conversation_id) and is_binary(pane_id) do
-    base = ~p"/sessions/#{session_id}/conversations/#{conversation_id}/panes/#{pane_id}"
+    {target_sid, target_cid, target_pane_id} =
+      resolve_tab_target(session_id, conversation_id, pane_id, pane)
+
+    base = ~p"/sessions/#{target_sid}/conversations/#{target_cid}/panes/#{target_pane_id}"
     query = pane_tab_query(pane)
 
     if map_size(query) == 0 do
@@ -55,6 +48,7 @@ defmodule HWeb.DynamicWorkbench do
   def pane_title(%{"kind" => "sidebar"}), do: "Session details"
   def pane_title(%{"kind" => "conversations"}), do: "Conversations"
   def pane_title(%{"kind" => "inbox"}), do: "Sessions"
+  def pane_title(%{"kind" => "workspaces"}), do: "Workspaces"
   def pane_title(%{"kind" => "file_browser"}), do: "Files"
 
   def pane_title(%{"kind" => "file_preview", "params" => %{"path" => path}})
@@ -73,6 +67,7 @@ defmodule HWeb.DynamicWorkbench do
   def pane_icon("sidebar"), do: :panel_right
   def pane_icon("conversations"), do: :git_branch
   def pane_icon("inbox"), do: :inbox
+  def pane_icon("workspaces"), do: :folders
   def pane_icon("file_browser"), do: :folder
   def pane_icon("file_preview"), do: :file_text
   def pane_icon("artifact"), do: :app_window
@@ -81,6 +76,7 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :id, :string, default: "session-workbench"
   attr :workspace, :map, required: true
+  attr :pane_titles, :map, default: %{}
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
   attr :review_file, :string, default: nil
@@ -119,6 +115,7 @@ defmodule HWeb.DynamicWorkbench do
       <.mobile_pane_switcher
         :if={@multi_pane?}
         panes={@panes}
+        pane_titles={@pane_titles}
         ordered_ids={@ordered_ids}
         active_pane_id={@active_pane_id}
         review_file={@review_file}
@@ -130,6 +127,7 @@ defmodule HWeb.DynamicWorkbench do
           :if={@root}
           node={@root}
           panes={@panes}
+          pane_titles={@pane_titles}
           tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
@@ -147,6 +145,7 @@ defmodule HWeb.DynamicWorkbench do
           float_entry={float_entry}
           pane={@panes[float_entry["pane_id"]]}
           panes={@panes}
+          pane_titles={@pane_titles}
           active_pane_id={@active_pane_id}
           session_id={@session_id}
           conversation_id={@conversation_id}
@@ -161,6 +160,7 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :node, :map, required: true
   attr :panes, :map, required: true
+  attr :pane_titles, :map, default: %{}
   attr :tiled_count, :integer, default: 1
   attr :active_pane_id, :string, default: nil
   attr :single_pane?, :boolean, default: false
@@ -197,6 +197,7 @@ defmodule HWeb.DynamicWorkbench do
         <.split_node
           node={@first_node}
           panes={@panes}
+          pane_titles={@pane_titles}
           tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
@@ -227,6 +228,7 @@ defmodule HWeb.DynamicWorkbench do
         <.split_node
           node={@second_node}
           panes={@panes}
+          pane_titles={@pane_titles}
           tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
@@ -260,6 +262,7 @@ defmodule HWeb.DynamicWorkbench do
       :if={@pane}
       pane={@pane}
       panes={@panes}
+      pane_titles={@pane_titles}
       tabs={@tabs}
       tiled_count={@tiled_count}
       active?={@active_pane_id == @pane_id}
@@ -276,6 +279,7 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :pane, :map, required: true
   attr :panes, :map, default: %{}
+  attr :pane_titles, :map, default: %{}
   attr :tabs, :list, default: []
   attr :tiled_count, :integer, default: 1
   attr :active?, :boolean, default: false
@@ -293,7 +297,7 @@ defmodule HWeb.DynamicWorkbench do
     panes = if map_size(assigns.panes) == 0, do: %{pane_id => pane}, else: assigns.panes
     tabs = if assigns.tabs == [], do: [pane_id], else: assigns.tabs
     multi_tab? = length(tabs) > 1
-    title = pane_title(pane)
+    title = resolve_pane_title(pane, assigns.pane_titles)
     can_float? = not assigns.floating? and assigns.tiled_count > 1
     can_close? = pane["closable"] != false
     show_header? = not assigns.single_pane? or multi_tab?
@@ -308,7 +312,7 @@ defmodule HWeb.DynamicWorkbench do
             [
               %{
                 id: tab_id,
-                title: pane_title(tab_pane),
+                title: resolve_pane_title(tab_pane, assigns.pane_titles),
                 icon: pane_icon(tab_pane["kind"]),
                 active?: tab_id == pane_id,
                 closable?: tab_pane["closable"] != false,
@@ -485,6 +489,7 @@ defmodule HWeb.DynamicWorkbench do
   attr :float_entry, :map, required: true
   attr :pane, :map, default: nil
   attr :panes, :map, default: %{}
+  attr :pane_titles, :map, default: %{}
   attr :active_pane_id, :string, default: nil
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
@@ -496,7 +501,7 @@ defmodule HWeb.DynamicWorkbench do
     f = assigns.float_entry
     pane = assigns.pane
     pane_id = f["pane_id"]
-    title = pane_title(pane)
+    title = resolve_pane_title(pane, assigns.pane_titles)
 
     assigns =
       assign(assigns,
@@ -529,6 +534,7 @@ defmodule HWeb.DynamicWorkbench do
       <.pane_chrome
         pane={@pane}
         panes={@panes}
+        pane_titles={@pane_titles}
         tabs={[@pane_id]}
         active?={@active?}
         single_pane?={false}
@@ -547,6 +553,7 @@ defmodule HWeb.DynamicWorkbench do
   end
 
   attr :panes, :map, required: true
+  attr :pane_titles, :map, default: %{}
   attr :ordered_ids, :list, required: true
   attr :active_pane_id, :string, default: nil
   attr :review_file, :string, default: nil
@@ -560,7 +567,7 @@ defmodule HWeb.DynamicWorkbench do
             [
               %{
                 id: pane_id,
-                title: pane_title(pane),
+                title: resolve_pane_title(pane, assigns.pane_titles),
                 icon: pane_icon(pane["kind"]),
                 active?: assigns.active_pane_id == pane_id,
                 closable?: pane["closable"] != false,
@@ -619,150 +626,32 @@ defmodule HWeb.DynamicWorkbench do
     """
   end
 
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
-  attr :workspace, :map, required: true
-  attr :workspace_presets, :map, required: true
-  attr :extension_panes, :list, default: nil
-
-  def layout_menu(assigns) do
-    ext_panes = assigns.extension_panes || Extensions.panes()
-    presets = Map.get(assigns.workspace_presets, :presets, [])
-    default_preset_id = Map.get(assigns.workspace_presets, :default_preset_id, "default")
-    active_preset_id = Map.get(assigns.workspace, "preset_id")
-
-    assigns =
-      assign(assigns,
-        builtin_add_panes: @builtin_add_panes,
-        ext_panes: ext_panes,
-        presets: presets,
-        default_preset_id: default_preset_id,
-        active_preset_id: active_preset_id,
-        chat_tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, "chat", %{})
-      )
-
-    ~H"""
-    <div
-      id="session-layout-menu"
-      class="app-menu wb-layout-menu"
-      popover
-      aria-label="Workspace layout"
-    >
-      <div class="wb-menu-section">
-        <div class="wb-menu-section-label">Add pane</div>
-        <button
-          :for={{id, kind, position, ratio, icon, label} <- @builtin_add_panes}
-          id={id}
-          type="button"
-          phx-click="wb_open_pane"
-          phx-value-kind={kind}
-          phx-value-position={position}
-          phx-value-ratio={ratio}
-          data-dismiss-menu
-        >
-          <.icon name={icon} class="icon-xs" />
-          <span>{label}</span>
-        </button>
-        <button
-          :for={ext_pane <- @ext_panes}
-          id={"wb-add-ext-" <> dom_safe_id(ext_pane.ext_id <> "-" <> ext_pane.id)}
-          type="button"
-          phx-click="wb_open_pane"
-          phx-value-kind="extension"
-          phx-value-ext_id={ext_pane.ext_id}
-          phx-value-pane_slug={ext_pane.id}
-          phx-value-title={ext_pane.title}
-          data-dismiss-menu
-        >
-          <.icon name={:puzzle} class="icon-xs" />
-          <span>{ext_pane.title}</span>
-        </button>
-        <.link
-          id="wb-open-chat-tab"
-          href={@chat_tab_url}
-          target="_blank"
-          rel="noopener"
-        >
-          <.icon name={:external_link} class="icon-xs" />
-          <span>Open chat in new tab</span>
-        </.link>
-      </div>
-
-      <div class="wb-menu-section wb-menu-divider">
-        <div class="wb-menu-section-label">Presets</div>
-        <div :for={preset <- @presets} class="wb-preset-row">
-          <button
-            id={"wb-preset-" <> preset["id"]}
-            type="button"
-            class={["wb-preset-apply", @active_preset_id == preset["id"] && "is-active"]}
-            phx-click="wb_apply_preset"
-            phx-value-preset_id={preset["id"]}
-            data-dismiss-menu
-          >
-            <span>{preset["name"]}</span>
-            <span :if={@default_preset_id == preset["id"]} class="badge badge-xs">default</span>
-          </button>
-          <button
-            id={"wb-preset-default-" <> preset["id"]}
-            type="button"
-            class={["wb-preset-icon-btn", @default_preset_id == preset["id"] && "is-default"]}
-            phx-click="wb_set_default_preset"
-            phx-value-preset_id={preset["id"]}
-            aria-pressed={to_string(@default_preset_id == preset["id"])}
-            aria-label={"Set #{preset["name"]} as default preset"}
-            title="Set as default for new sessions"
-          >
-            <.icon name={:star} class="icon-xs" />
-          </button>
-          <button
-            :if={preset["builtin"] != true}
-            id={"wb-preset-delete-" <> preset["id"]}
-            type="button"
-            class="wb-preset-icon-btn wb-preset-delete"
-            phx-click="wb_delete_preset"
-            phx-value-preset_id={preset["id"]}
-            aria-label={"Delete preset #{preset["name"]}"}
-            title="Delete preset"
-          >
-            <.icon name={:trash_2} class="icon-xs" />
-          </button>
-        </div>
-      </div>
-
-      <div class="wb-menu-section wb-menu-divider">
-        <div class="wb-menu-section-label">Save current layout</div>
-        <form id="wb-save-preset-form" class="wb-save-preset-form" phx-submit="wb_save_preset">
-          <input
-            id="wb-save-preset-name"
-            type="text"
-            name="name"
-            class="input input-sm"
-            placeholder="Preset name…"
-            maxlength="80"
-            required
-          />
-          <label class="wb-save-preset-default">
-            <input type="checkbox" name="set_default" value="true" />
-            <span>Set as default for new sessions</span>
-          </label>
-          <button type="submit" class="btn btn-sm btn-primary">Save preset</button>
-        </form>
-      </div>
-
-      <div class="wb-menu-section wb-menu-divider">
-        <button
-          id="wb-reset-layout"
-          type="button"
-          phx-click="wb_reset_layout"
-          data-dismiss-menu
-        >
-          <.icon name={:rotate_ccw} class="icon-xs" />
-          <span>Reset layout</span>
-        </button>
-      </div>
-    </div>
-    """
+  defp resolve_pane_title(%{"id" => id} = pane, pane_titles) when is_map(pane_titles) do
+    case Map.get(pane_titles, id) do
+      title when is_binary(title) and title != "" -> title
+      _ -> pane_title(pane)
+    end
   end
+
+  defp resolve_pane_title(pane, _pane_titles), do: pane_title(pane)
+
+  defp resolve_tab_target(session_id, conversation_id, _pane_id, %{"kind" => "chat"} = pane) do
+    params = pane["params"] || %{}
+    sid = non_empty_str(params["session_id"]) || session_id
+
+    cid =
+      non_empty_str(params["conversation_id"]) ||
+        if(sid == session_id, do: conversation_id, else: "1")
+
+    {sid, cid, "chat"}
+  end
+
+  defp resolve_tab_target(session_id, conversation_id, pane_id, _pane),
+    do: {session_id, conversation_id, pane_id}
+
+  defp non_empty_str(val) when is_binary(val) and val != "", do: val
+  defp non_empty_str(val) when is_integer(val) and val > 0, do: Integer.to_string(val)
+  defp non_empty_str(_), do: nil
 
   defp review_close_patch?(pane, review_file, close_review_path) do
     pane["kind"] == "file_preview" and is_binary(review_file) and
@@ -807,6 +696,12 @@ defmodule HWeb.DynamicWorkbench do
     |> maybe_put_query("scope", params["scope"])
     |> maybe_put_query("mode", params["mode"])
     |> maybe_put_query("subsessions", subsessions)
+  end
+
+  defp pane_tab_query(%{"kind" => "workspaces", "params" => params}) when is_map(params) do
+    %{}
+    |> maybe_put_query("env_id", params["env_id"])
+    |> maybe_put_query("path", params["path"])
   end
 
   defp pane_tab_query(_), do: %{}

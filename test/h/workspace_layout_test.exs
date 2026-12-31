@@ -993,6 +993,111 @@ defmodule H.WorkspaceLayoutTest do
 
       assert template["panes"]["inbox:2"]["params"] == %{"scope" => "all"}
     end
+
+    test "supports workspaces pane kind and multi-session/branch chat pane IDs and closable normalization" do
+      ws0 = WorkspaceLayout.focused_chat()
+
+      # Open workspaces pane (default ID "workspaces", title "Workspaces")
+      assert {:ok, ws1} =
+               WorkspaceLayout.apply_action(ws0, %{
+                 "action" => "open_pane",
+                 "kind" => "workspaces",
+                 "position" => "left",
+                 "ratio" => 0.3,
+                 "params" => %{"env_id" => "host", "path" => "/tmp/work", "ephemeral" => true}
+               })
+
+      assert ws1["panes"]["workspaces"]["kind"] == "workspaces"
+      assert ws1["panes"]["workspaces"]["title"] == "Workspaces"
+
+      # Second workspaces pane with new_pane: true gets "workspaces:2"
+      assert {:ok, ws2} =
+               WorkspaceLayout.apply_action(ws1, %{
+                 "action" => "open_pane",
+                 "kind" => "workspaces",
+                 "new_pane" => true,
+                 "position" => "tab",
+                 "relative_to" => "workspaces"
+               })
+
+      assert Map.has_key?(ws2["panes"], "workspaces:2")
+
+      # Multi-session chat pane for another session gets deterministic "chat:<sid>"
+      assert {:ok, ws3} =
+               WorkspaceLayout.apply_action(ws2, %{
+                 "action" => "open_pane",
+                 "kind" => "chat",
+                 "position" => "tab",
+                 "relative_to" => "chat",
+                 "params" => %{"session_id" => "sess-other", "conversation_id" => "1"}
+               })
+
+      assert ws3["active_pane_id"] == "chat:sess-other"
+      assert ws3["panes"]["chat"]["closable"] == false
+      assert ws3["panes"]["chat:sess-other"]["closable"] == true
+
+      # Opening the same session again focuses without duplicating
+      assert {:ok, ws3b} =
+               WorkspaceLayout.apply_action(ws3, %{
+                 "action" => "open_pane",
+                 "kind" => "chat",
+                 "params" => %{"session_id" => "sess-other", "conversation_id" => "1"}
+               })
+
+      assert map_size(ws3b["panes"]) == map_size(ws3["panes"])
+
+      # Opening a non-1 branch gets deterministic "chat:<sid>:<cid>"
+      assert {:ok, ws4} =
+               WorkspaceLayout.apply_action(ws3b, %{
+                 "action" => "open_pane",
+                 "kind" => "chat",
+                 "position" => "right",
+                 "relative_to" => "chat",
+                 "params" => %{"session_id" => "sess-other", "conversation_id" => "2"}
+               })
+
+      assert ws4["active_pane_id"] == "chat:sess-other:2"
+      assert ws4["panes"]["chat:sess-other:2"]["closable"] == true
+
+      # Overlong session ID hashes safely into a valid pane ID
+      long_sid = String.duplicate("a", 70)
+
+      assert {:ok, ws5} =
+               WorkspaceLayout.apply_action(ws4, %{
+                 "action" => "open_pane",
+                 "kind" => "chat",
+                 "position" => "tab",
+                 "relative_to" => "chat",
+                 "params" => %{"session_id" => long_sid}
+               })
+
+      hashed_id = ws5["active_pane_id"]
+      assert String.starts_with?(hashed_id, "chat:")
+      assert WorkspaceLayout.valid_pane_id?(hashed_id)
+      assert byte_size(hashed_id) == 17
+
+      # Primary "chat" remains unclosable while secondary chat panes can be closed freely
+      assert {:error, "cannot close primary chat pane"} =
+               WorkspaceLayout.apply_action(ws5, %{"action" => "close_pane", "pane_id" => "chat"})
+
+      assert {:ok, ws6} =
+               WorkspaceLayout.apply_action(ws5, %{
+                 "action" => "close_pane",
+                 "pane_id" => "chat:sess-other:2"
+               })
+
+      refute Map.has_key?(ws6["panes"], "chat:sess-other:2")
+
+      # Preset template preserves workspaces env_id/path and strips chat params
+      assert {:ok, template} = WorkspaceLayout.to_preset_template(ws6)
+
+      assert template["panes"]["workspaces"]["params"] == %{
+               "env_id" => "host",
+               "path" => "/tmp/work"
+             }
+
+      assert template["panes"]["chat:sess-other"]["params"] == %{}
+    end
   end
 
   defp apply_action!(layout, action) do

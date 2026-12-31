@@ -19,22 +19,30 @@ defmodule HWeb.WorkspaceLive do
   alias HWeb.WorkspaceLive.{Browser, Components, Scanner}
 
   @impl true
-  def mount(params, _session, socket) do
+  def mount(params, session, socket) do
+    raw_params = if is_map(params), do: params, else: %{}
+    embedded_pane? = is_map(session) and session["embedded_pane"] == true
+    pane_id = if is_map(session), do: non_empty(session["pane_id"]), else: nil
+    id_prefix = if embedded_pane?, do: "wb-ws-#{dom_safe_id(pane_id || "workspaces")}-", else: ""
+
     environments = Backend.list_environments()
     harnesses = Backend.list_harnesses()
     models = Backend.list_models()
 
     initial_env =
-      case params["env_id"] do
-        id when is_binary(id) and id != "" -> id
-        _ -> first_env_id(environments)
-      end
+      non_empty(raw_params["env_id"]) ||
+        non_empty(if(is_map(session), do: session["env_id"])) ||
+        first_env_id(environments)
 
-    initial_path = params["path"] || ""
+    initial_path =
+      raw_params["path"] || if(is_map(session), do: session["path"]) || ""
 
     socket =
       socket
       |> assign(
+        embedded_pane?: embedded_pane?,
+        pane_id: pane_id,
+        id_prefix: id_prefix,
         page_title: "Workspaces",
         environments: environments,
         harnesses: harnesses,
@@ -152,7 +160,7 @@ defmodule HWeb.WorkspaceLive do
   def handle_event("complete_directory", params, socket) do
     lookup_id = params["lookup_id"]
     prefix = if is_binary(params["prefix"]), do: params["prefix"], else: ""
-    target_id = params["target_id"] || "workspace-path-input"
+    target_id = params["target_id"] || socket.assigns.id_prefix <> "workspace-path-input"
     env_id = socket.assigns.browser.env_id || "host"
     current_path = socket.assigns.browser.path
 
@@ -196,7 +204,7 @@ defmodule HWeb.WorkspaceLive do
       {:noreply,
        socket
        |> assign(new_session: draft, models: models)
-       |> push_event("open_panel", %{id: "workspace-new-session"})}
+       |> push_event("open_panel", %{id: socket.assigns.id_prefix <> "workspace-new-session"})}
     else
       {:noreply, socket}
     end
@@ -274,7 +282,25 @@ defmodule HWeb.WorkspaceLive do
 
     case Backend.create_session(AgentSettings.create_params(draft)) do
       {:ok, %{session: session}} ->
-        {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}")}
+        if socket.assigns.embedded_pane? and is_pid(socket.parent_pid) do
+          send(
+            socket.parent_pid,
+            {:workbench_open_session_pane,
+             %{
+               session_id: session.session_id,
+               conversation_id: "1",
+               title: session.title,
+               position: "tab"
+             }}
+          )
+
+          {:noreply,
+           socket
+           |> assign(:new_session, nil)
+           |> push_event("close_panel", %{id: socket.assigns.id_prefix <> "workspace-new-session"})}
+        else
+          {:noreply, push_navigate(socket, to: ~p"/sessions/#{session.session_id}")}
+        end
 
       {:error, reason} ->
         {:noreply,
@@ -337,6 +363,24 @@ defmodule HWeb.WorkspaceLive do
 
   @impl true
   def handle_event("set_folder_session_filter", _params, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event("wb_open_session_pane", %{"session_id" => sid} = params, socket)
+      when is_binary(sid) and sid != "" do
+    if socket.assigns.embedded_pane? and is_pid(socket.parent_pid) do
+      send(
+        socket.parent_pid,
+        {:workbench_open_session_pane,
+         %{
+           session_id: sid,
+           conversation_id: non_empty(params["conversation_id"]) || "1",
+           position: non_empty(params["position"]) || "tab"
+         }}
+      )
+    end
+
+    {:noreply, socket}
+  end
 
   @impl true
   def handle_event("review_workspace", params, socket) do
@@ -506,4 +550,8 @@ defmodule HWeb.WorkspaceLive do
   end
 
   defp non_empty(_), do: nil
+
+  defp dom_safe_id(id) when is_binary(id) do
+    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
+  end
 end

@@ -26,13 +26,14 @@ defmodule HWeb.SessionLive.DialogComponents do
   ]
 
   attr :tool_inspection, :map, default: nil
+  attr :id_prefix, :string, default: ""
 
   def tool_inspection_panel(assigns) do
     title = if assigns.tool_inspection, do: assigns.tool_inspection.name, else: "Tool call"
     assigns = assign(assigns, :title, title)
 
     ~H"""
-    <Layouts.panel id="tool-inspection" title={@title} wide>
+    <Layouts.panel id={@id_prefix <> "tool-inspection"} title={@title} wide>
       <ConversationComponents.tool_inspection
         :if={@tool_inspection}
         inspection={@tool_inspection}
@@ -51,6 +52,7 @@ defmodule HWeb.SessionLive.DialogComponents do
   attr :agent, :map, required: true
   attr :thinking_levels, :list, required: true
   attr :error_banner, :string, default: nil
+  attr :id_prefix, :string, default: ""
 
   def agent_settings_dialog(assigns) do
     profile = assigns.profile
@@ -82,17 +84,17 @@ defmodule HWeb.SessionLive.DialogComponents do
     ~H"""
     <AgentSettingsComponents.dialog
       :if={@profile}
-      id="agent-options"
+      id={@id_prefix <> "agent-options"}
       title="Agent settings"
       active_tab={@agent_modal.tab}
       tab_event="select_agent_settings_tab"
       agents_available={not is_nil(@agent_modal.agents_file)}
     >
       <:agent>
-        <label class="field-group" for="settings-harness-select">
+        <label class="field-group" for={@id_prefix <> "settings-harness-select"}>
           <span class="field-label">Harness</span>
           <select
-            id="settings-harness-select"
+            id={@id_prefix <> "settings-harness-select"}
             name="harness_id"
             class="select"
             phx-change="select_empty_harness"
@@ -118,7 +120,7 @@ defmodule HWeb.SessionLive.DialogComponents do
           </small>
         </div>
         <AgentSettingsComponents.agent_picker
-          id_prefix="session-agent"
+          id_prefix={@id_prefix <> "session-agent"}
           models={@models}
           provider={@profile.provider}
           model={@active_model}
@@ -126,25 +128,29 @@ defmodule HWeb.SessionLive.DialogComponents do
           thinking_levels={@thinking_levels}
           provider_event="select_provider"
           change_event="configure"
-          provider_form_id="provider-filter-form"
-          agent_form_id="agent-config-form"
-          provider_select_id="provider-select"
-          model_select_id="model-select"
-          thinking_select_id="thinking-select"
+          provider_form_id={@id_prefix <> "provider-filter-form"}
+          agent_form_id={@id_prefix <> "agent-config-form"}
+          provider_select_id={@id_prefix <> "provider-select"}
+          model_select_id={@id_prefix <> "model-select"}
+          thinking_select_id={@id_prefix <> "thinking-select"}
         />
         <p
           :if={@active_model && not @profile.current_visible?}
-          id="active-model-note"
+          id={@id_prefix <> "active-model-note"}
           class="muted agent-note"
         >
           Browsing does not switch the active model (<code>{@active_model}</code>). Choose a model to switch.
         </p>
-        <p :if={@profile.unavailable_reason} id="model-unavailable-note" class="muted agent-note">
+        <p
+          :if={@profile.unavailable_reason}
+          id={@id_prefix <> "model-unavailable-note"}
+          class="muted agent-note"
+        >
           {@profile.unavailable_reason}
         </p>
         <AgentSettingsComponents.codex_credits_toggle
           :if={@show_codex_credits?}
-          id="session-codex-credits"
+          id={@id_prefix <> "session-codex-credits"}
           allow_credits={@agent_modal.codex_credits.allow_credits}
           status_note={@agent_modal.codex_credits.status_note}
           error={@agent_modal.codex_credits.error}
@@ -157,18 +163,18 @@ defmodule HWeb.SessionLive.DialogComponents do
         <div class="agent-policy-section">
           <div class="agent-current">
             <span class="section-title">Tool approval policy</span>
-            <span class="mono" id="current-approval-policy">{@formatted_policy}</span>
+            <span class="mono" id={@id_prefix <> "current-approval-policy"}>{@formatted_policy}</span>
           </div>
           <.form
             for={@policy_form}
-            id="approval-policy-form"
+            id={@id_prefix <> "approval-policy-form"}
             phx-submit="configure_approval_policy"
             class="agent-config-fields"
           >
             <label class="field-group">
               <span class="field-label">Approval policy</span>
               <input
-                id="approval-policy-input"
+                id={@id_prefix <> "approval-policy-input"}
                 type="text"
                 name="approval_policy"
                 value={@formatted_policy}
@@ -176,7 +182,7 @@ defmodule HWeb.SessionLive.DialogComponents do
                 class="input mono"
               />
             </label>
-            <button id="save-approval-policy-btn" type="submit" class="btn btn-sm">
+            <button id={@id_prefix <> "save-approval-policy-btn"} type="submit" class="btn btn-sm">
               Apply policy
             </button>
           </.form>
@@ -186,23 +192,23 @@ defmodule HWeb.SessionLive.DialogComponents do
         <div class="agent-budget-section">
           <div class="agent-current">
             <span class="section-title">Run budget</span>
-            <span class="mono" id="current-run-budget">{@budget_summary}</span>
+            <span class="mono" id={@id_prefix <> "current-run-budget"}>{@budget_summary}</span>
           </div>
-          <p :if={@monetary_budget?} id="monetary-budget-warning" class="muted">
+          <p :if={@monetary_budget?} id={@id_prefix <> "monetary-budget-warning"} class="muted">
             Monetary budget checks recorded cost at turn boundaries, including model-priced
             estimates where available. Missing usage or unknown prices mean the limit is not
             guaranteed to prevent charges; subscription and child-session usage are not reserved.
           </p>
           <.form
             for={@budget_form}
-            id="budget-config-form"
+            id={@id_prefix <> "budget-config-form"}
             phx-submit="configure_budget"
             class="agent-config-fields"
           >
             <label class="field-group">
               <span class="field-label">Max turns</span>
               <input
-                id="budget-max-turns"
+                id={@id_prefix <> "budget-max-turns"}
                 type="number"
                 min="1"
                 name="max_turns"
@@ -213,7 +219,7 @@ defmodule HWeb.SessionLive.DialogComponents do
             <label class="field-group">
               <span class="field-label">Max cost (USD)</span>
               <input
-                id="budget-max-cost"
+                id={@id_prefix <> "budget-max-cost"}
                 type="number"
                 step="any"
                 min="0.0001"
@@ -225,7 +231,7 @@ defmodule HWeb.SessionLive.DialogComponents do
             <label class="field-group">
               <span class="field-label">Max elapsed (ms)</span>
               <input
-                id="budget-max-elapsed"
+                id={@id_prefix <> "budget-max-elapsed"}
                 type="number"
                 min="1"
                 name="max_elapsed_ms"
@@ -234,9 +240,11 @@ defmodule HWeb.SessionLive.DialogComponents do
               />
             </label>
             <div class="agent-budget-actions">
-              <button id="save-budget-btn" type="submit" class="btn btn-sm">Apply budget</button>
+              <button id={@id_prefix <> "save-budget-btn"} type="submit" class="btn btn-sm">
+                Apply budget
+              </button>
               <button
-                id="clear-budget-btn"
+                id={@id_prefix <> "clear-budget-btn"}
                 type="button"
                 class="btn btn-sm btn-ghost"
                 phx-click="configure_budget"
@@ -250,14 +258,16 @@ defmodule HWeb.SessionLive.DialogComponents do
       </:budget>
       <:agents :if={@agent_modal.agents_file}>
         <AgentSettingsComponents.agents_editor
-          id_prefix="session-agent"
+          id_prefix={@id_prefix <> "session-agent"}
           agents={@agent_modal.agents_file}
           change_event="edit_agent_instructions"
           save_event="save_agent_instructions"
         />
       </:agents>
       <:actions>
-        <.link id="provider-settings-link" navigate={~p"/settings"}>Manage settings</.link>
+        <.link id={@id_prefix <> "provider-settings-link"} navigate={~p"/settings"}>
+          Manage settings
+        </.link>
         <button type="button" class="btn" data-close-panel>Done</button>
       </:actions>
     </AgentSettingsComponents.dialog>
@@ -269,6 +279,7 @@ defmodule HWeb.SessionLive.DialogComponents do
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
 
   def session_tree_panel(assigns) do
     can_fork? = not is_nil(assigns.session) and assigns.session.status != "archived"
@@ -281,12 +292,12 @@ defmodule HWeb.SessionLive.DialogComponents do
       )
 
     ~H"""
-    <Layouts.panel id="session-tree-panel" title="Session tree" wide>
+    <Layouts.panel id={@id_prefix <> "session-tree-panel"} title="Session tree" wide>
       <div class="tree-controls">
         <div class="tree-filter-pills" role="tablist" aria-label="Tree filter mode">
           <button
             :for={{mode, label} <- @filter_modes}
-            id={"tree-filter-#{mode}"}
+            id={"#{@id_prefix}tree-filter-#{mode}"}
             type="button"
             class={["inbox-pill inbox-pill-xs", @tree.filter == mode && "is-active"]}
             aria-pressed={to_string(@tree.filter == mode)}
@@ -299,13 +310,13 @@ defmodule HWeb.SessionLive.DialogComponents do
         <div class="tree-search-row">
           <.form
             for={@search_form}
-            id="tree-search-form"
+            id={@id_prefix <> "tree-search-form"}
             phx-change="tree_search"
             phx-submit="tree_search"
             class="tree-search-form"
           >
             <input
-              id="tree-search-input"
+              id={@id_prefix <> "tree-search-input"}
               type="search"
               name="query"
               value={@tree.query}
@@ -316,7 +327,7 @@ defmodule HWeb.SessionLive.DialogComponents do
             />
           </.form>
           <button
-            id="tree-refresh-btn"
+            id={@id_prefix <> "tree-refresh-btn"}
             type="button"
             class="btn btn-sm"
             phx-click="tree_refresh"
@@ -327,7 +338,12 @@ defmodule HWeb.SessionLive.DialogComponents do
         </div>
       </div>
 
-      <div :if={@tree.error} id="tree-error-banner" role="alert" class="flash-banner flash-error">
+      <div
+        :if={@tree.error}
+        id={@id_prefix <> "tree-error-banner"}
+        role="alert"
+        class="flash-banner flash-error"
+      >
         <span>{@tree.error}</span>
       </div>
 
@@ -340,7 +356,12 @@ defmodule HWeb.SessionLive.DialogComponents do
         <span :if={@tree.view.truncated?} class="badge badge-warn">truncated</span>
       </div>
 
-      <div id="session-tree-list" class="tree-list" role="tree" aria-label="Session turn steps">
+      <div
+        id={@id_prefix <> "session-tree-list"}
+        class="tree-list"
+        role="tree"
+        aria-label="Session turn steps"
+      >
         <p :if={@tree.view.rows == []} class="muted tree-empty">
           No matching turn steps in this session.
         </p>
@@ -351,17 +372,20 @@ defmodule HWeb.SessionLive.DialogComponents do
           inbox_filter={@inbox_filter}
           from_inbox?={@from_inbox?}
           can_fork?={@can_fork?}
+          id_prefix={@id_prefix}
         />
       </div>
     </Layouts.panel>
     """
   end
 
+  attr :id_prefix, :string, default: ""
+
   def slash_commands_help_panel(assigns) do
     assigns = assign(assigns, :commands, SlashCommands.all())
 
     ~H"""
-    <Layouts.panel id="slash-commands-help" title="Slash commands" wide>
+    <Layouts.panel id={@id_prefix <> "slash-commands-help"} title="Slash commands" wide>
       <p class="muted slash-help-intro">
         Type <span class="mono">/</span>
         in the composer for auto-completion and ghost hints, <span class="mono">@</span>
@@ -369,7 +393,7 @@ defmodule HWeb.SessionLive.DialogComponents do
         for directory completion, or <span class="mono">!cmd</span>
         / <span class="mono">!!cmd</span> for shell commands.
       </p>
-      <ul id="slash-commands-help-list" class="slash-help-list">
+      <ul id={@id_prefix <> "slash-commands-help-list"} class="slash-help-list">
         <li :for={cmd <- @commands} class="slash-help-item">
           <span class="mono slash-help-usage">{cmd.usage}</span>
           <span class="muted">{cmd.description}</span>
@@ -384,6 +408,7 @@ defmodule HWeb.SessionLive.DialogComponents do
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
   attr :can_fork?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
 
   defp tree_step_row(assigns) do
     row = assigns.row
@@ -410,7 +435,7 @@ defmodule HWeb.SessionLive.DialogComponents do
 
     ~H"""
     <div
-      id={"tree-node-#{@row.id}"}
+      id={"#{@id_prefix}tree-node-#{@row.id}"}
       class={[
         "tree-row",
         @row.active_path? && "is-active-path",

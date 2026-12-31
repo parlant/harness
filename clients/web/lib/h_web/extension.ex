@@ -17,8 +17,23 @@ defmodule HWeb.Extension do
   slot :inner_block, required: true
 
   @doc """
-  Renders a standard `hiweb` chrome shell around an extension page body.
+  Renders a standard `hiweb` chrome shell around an extension page body, or a
+  compact embedded toolbar when mounted inside a workbench pane
+  (`section: {:embedded_pane, slug}`).
   """
+  def shell(%{section: {:embedded_pane, _slug}} = assigns) do
+    ~H"""
+    <div class="workbench-shell wb-ext-embedded-shell">
+      <div :if={@actions != []} class="wb-ext-shell-toolbar">
+        {render_slot(@actions)}
+      </div>
+      <div class="ext-page-main">
+        {render_slot(@inner_block)}
+      </div>
+    </div>
+    """
+  end
+
   def shell(assigns) do
     ~H"""
     <div class="workbench-shell">

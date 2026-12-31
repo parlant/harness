@@ -31,6 +31,54 @@ defmodule HWeb.DynamicWorkbenchTest do
     end
   end
 
+  defmodule DemoExtensionPage do
+    @behaviour HWeb.Extension.Page
+    use Phoenix.Component
+    import Phoenix.LiveView, only: [push_patch: 2]
+
+    @impl true
+    def mount(_params, _session, socket),
+      do: {:ok, assign(socket, tab: "overview", filter: "all")}
+
+    @impl true
+    def handle_params(params, _uri, socket) do
+      tab =
+        case Map.get(params, "subpath", []) do
+          ["models"] -> "models"
+          _ -> "overview"
+        end
+
+      {:noreply, assign(socket, tab: tab, filter: params["filter"] || "all")}
+    end
+
+    @impl true
+    def handle_event("switch_filter", %{"filter" => f}, socket) do
+      {:noreply, push_patch(socket, to: "/ext/analytics/models?filter=#{f}")}
+    end
+
+    @impl true
+    def render(assigns) do
+      ~H"""
+      <HWeb.Extension.shell title="Analytics" section={@ext_section}>
+        <:actions>
+          <span id="demo-analytics-badge" class="badge">Indexed 2 sessions</span>
+        </:actions>
+        <div id="demo-analytics-body" data-tab={@tab} data-filter={@filter}>
+          <a id="demo-analytics-models-link" href="/ext/analytics/models">Models</a>
+          <button
+            id="demo-analytics-filter-btn"
+            type="button"
+            phx-click="switch_filter"
+            phx-value-filter="recent"
+          >
+            Recent
+          </button>
+        </div>
+      </HWeb.Extension.shell>
+      """
+    end
+  end
+
   test "renders default 4-pane modular workbench without duplicate headers, legacy drawer, or move menu, and supports tiling/floating persistence",
        ctx do
     File.write!(Path.join(ctx.projects_dir, "notes.md"), "# Dynamic Notes\n\nHello workbench.\n")
@@ -82,7 +130,9 @@ defmodule HWeb.DynamicWorkbenchTest do
            )
 
     assert has_element?(view, "#session-app-bar:not([phx-hook])")
-    assert has_element?(view, "#session-layout-button[popovertarget=session-layout-menu]")
+    refute has_element?(view, "#session-layout-button")
+    refute has_element?(view, "#session-layout-menu")
+    assert has_element?(view, "#app-menu-button[popovertarget=app-menu]")
     assert has_element?(view, "#wb-pane-chat[data-pane-kind=chat]")
     assert has_element?(view, "#wb-pane-sidebar[data-pane-kind=sidebar]")
     assert has_element?(view, "#wb-pane-conversations[data-pane-kind=conversations]")
@@ -97,13 +147,17 @@ defmodule HWeb.DynamicWorkbenchTest do
     refute has_element?(view, "#session-conversations-pane h3")
     refute has_element?(view, "#session-inbox-switcher h3")
 
-    # Layout menu lists all modular and extension panes.
-    assert has_element?(view, "#wb-add-files-pane")
-    assert has_element?(view, "#wb-add-preview-pane")
-    assert has_element?(view, "#wb-add-sidebar-pane")
-    assert has_element?(view, "#wb-add-conversations-pane")
-    assert has_element?(view, "#wb-add-inbox-pane")
-    assert has_element?(view, "#wb-add-ext-acme-board-board", "Task Board")
+    # Unified #app-menu lists all modular panes, extension panes, presets, and app links.
+    assert has_element?(view, "#app-menu #wb-add-workspaces-pane", "Workspaces")
+    assert has_element?(view, "#app-menu #wb-add-files-pane", "File browser")
+    assert has_element?(view, "#app-menu #wb-add-preview-pane", "File preview")
+    assert has_element?(view, "#app-menu #wb-add-sidebar-pane", "Session details")
+    assert has_element?(view, "#app-menu #wb-add-conversations-pane", "Conversations")
+    assert has_element?(view, "#app-menu #wb-add-inbox-pane", "Sessions")
+    assert has_element?(view, "#app-menu #wb-add-ext-acme-board-board", "Task Board")
+    assert has_element?(view, ~s(#app-menu a[href="/inbox"]), "Inbox")
+    assert has_element?(view, ~s(#app-menu a[href="/settings"]), "Settings")
+    assert has_element?(view, "#app-menu #app-logout-submit", "Sign out")
 
     # Switch to Focused Chat preset for clean single-pane mode without pane headers.
     view |> element("#wb-preset-focused-chat") |> render_click()
@@ -562,6 +616,200 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     assert redirected_to(unauth_conn) ==
              HWeb.Auth.login_path("/sessions/#{sid}/panes/preview?path=notes.md")
+  end
+
+  test "supports multi-session & multi-branch tabs and side-by-side chat panes with session/branch tab titles and isolated DOM IDs",
+       ctx do
+    {:ok, %{session: primary}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "artifacts"}, ctx.daemon_opts)
+
+    {:ok, %{session: secondary}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "billing-refactor"}, ctx.daemon_opts)
+
+    # Seed messages in both sessions and fork a second branch on the primary session.
+    assert {:ok, _} =
+             Daemon.execute_command(
+               primary.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-primary",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Primary transcript message"}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, %{items: [primary_entry]}} =
+             Daemon.scan_entries(primary.session_id, "1", %{"order" => "asc"}, ctx.daemon_opts)
+
+    assert {:ok, %{conversation_id: branch_cid}} =
+             Daemon.execute_command(
+               primary.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "fork-primary-b2",
+                 "conversation_id" => 1,
+                 "command" => "fork",
+                 "args" => %{"at_entry_id" => primary_entry.id}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               secondary.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-secondary",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Secondary transcript message"}
+               },
+               ctx.daemon_opts
+             )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{primary.session_id}/conversations/1")
+
+    # Primary chat tab title displays the session title ("artifacts"), not generic "Chat".
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "artifacts")
+
+    # Open secondary session as a tab from the Sessions (inbox) pane quick-action button.
+    view
+    |> element(
+      ~s(#session-sidebar-inbox-tree button[phx-click="wb_open_session_pane"][phx-value-session_id="#{secondary.session_id}"][phx-value-position="tab"])
+    )
+    |> render_click()
+
+    sec_pane_id = "chat:#{secondary.session_id}"
+    sec_dom_id = "wb-chat-live-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    sec_prefix = "emb-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "artifacts")
+
+    assert has_element?(
+             view,
+             ~s(.wb-tab.is-active[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-title),
+             "billing-refactor"
+           )
+
+    sec_child = find_live_child(view, sec_dom_id)
+    assert sec_child != nil
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary transcript message")
+    assert has_element?(sec_child, "##{sec_prefix}composer-form")
+
+    # Open primary's forked branch side-by-side via conversations pane quick-action button.
+    view
+    |> element(
+      ~s(#branches-list button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{branch_cid}"][phx-value-position="right"])
+    )
+    |> render_click()
+
+    branch_pane_id = "chat:#{primary.session_id}:#{branch_cid}"
+    branch_dom_id = "wb-chat-live-" <> String.replace(branch_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    branch_prefix = "emb-" <> String.replace(branch_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    assert has_element?(
+             view,
+             ~s(.wb-tab[data-tab-pane-id="#{branch_pane_id}"] .wb-tab-title),
+             "artifacts · ##{branch_cid}"
+           )
+
+    # Switch the left tab back to primary so primary AND side-by-side branch are visible simultaneously!
+    view
+    |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn))
+    |> render_click()
+
+    assert has_element?(view, "#entries-stream", "Primary transcript message")
+    assert has_element?(view, "#composer-form")
+
+    branch_child = find_live_child(view, branch_dom_id)
+    assert branch_child != nil
+
+    assert has_element?(
+             branch_child,
+             "##{branch_prefix}entries-stream",
+             "Primary transcript message"
+           )
+
+    assert has_element?(branch_child, "##{branch_prefix}composer-form")
+
+    # Ensure zero duplicate IDs across primary and embedded session panes.
+    assert has_element?(view, "##{branch_prefix}session-main")
+    assert has_element?(view, "#session-main")
+
+    # Closing the secondary session tab leaves the primary session intact.
+    view
+    |> element(~s(.wb-tab[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-close))
+    |> render_click()
+
+    refute has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{sec_pane_id}"]))
+    assert has_element?(view, "#wb-pane-chat #session-main")
+  end
+
+  test "opens Workspaces and bridged extension pages (Analytics) as interactive embedded workbench panes",
+       ctx do
+    prev_exts = Application.get_env(:harness_web, :web_extensions)
+
+    ext_spec = %{
+      ext_id: "analytics",
+      pages: [%{slug: "analytics", module: DemoExtensionPage, title: "Analytics"}]
+    }
+
+    Application.put_env(:harness_web, :web_extensions, [ext_spec])
+
+    on_exit(fn ->
+      if is_nil(prev_exts),
+        do: Application.delete_env(:harness_web, :web_extensions),
+        else: Application.put_env(:harness_web, :web_extensions, prev_exts)
+    end)
+
+    {:ok, %{session: session}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "Main Desk"}, ctx.daemon_opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{session.session_id}")
+
+    # Unified #app-menu exposes both Workspaces and auto-bridged Analytics page pane!
+    assert has_element?(view, "#app-menu #wb-add-workspaces-pane", "Workspaces")
+    assert has_element?(view, "#app-menu #wb-add-ext-analytics-analytics", "Analytics")
+
+    # Open Workspaces as a workbench pane.
+    view |> element("#wb-add-workspaces-pane") |> render_click()
+    assert has_element?(view, "#wb-pane-workspaces[data-pane-kind=workspaces]")
+
+    ws_child = find_live_child(view, "wb-ws-live-workspaces")
+    assert ws_child != nil
+    assert has_element?(ws_child, "#wb-ws-workspaces-workspace-path-input")
+    refute has_element?(ws_child, "header.app-bar")
+
+    # Open Analytics as an interactive embedded page pane.
+    view |> element("#wb-add-ext-analytics-analytics") |> render_click()
+    assert has_element?(view, "#wb-pane-ext-analytics-analytics[data-pane-kind=extension]")
+
+    ext_child = find_live_child(view, "wb-ext-ext-analytics-analytics-page")
+    assert ext_child != nil
+    assert has_element?(ext_child, "#demo-analytics-badge", "Indexed 2 sessions")
+
+    assert has_element?(
+             ext_child,
+             ~s(#demo-analytics-body[data-tab="overview"][data-filter="all"])
+           )
+
+    refute has_element?(ext_child, "header.app-bar")
+
+    # Embedded ext_embedded_patch switches tabs in-memory without crashing SessionLive!
+    render_hook(ext_child, "ext_embedded_patch", %{"to" => "/ext/analytics/models"})
+    assert has_element?(ext_child, ~s(#demo-analytics-body[data-tab="models"]))
+
+    # Extension handle_event returning push_patch is intercepted cleanly in-memory too!
+    ext_child |> element("#demo-analytics-filter-btn") |> render_click()
+
+    assert has_element?(
+             ext_child,
+             ~s(#demo-analytics-body[data-tab="models"][data-filter="recent"])
+           )
   end
 
   defp wait_until(fun, timeout_ms \\ 2_000) do
