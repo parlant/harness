@@ -31,6 +31,7 @@
         cwd_missing?={@cwd_missing?}
         picker={@picker}
         id_prefix={@dom_prefix}
+        embedded_pane?={true}
       />
       <.session_footer
         session_id={@session_id}
@@ -111,6 +112,7 @@
             inbox_filter={@inbox_filter}
             from_inbox?={@from_inbox?}
             id_prefix={@dom_prefix}
+            embedded_pane?={true}
           />
         <% "slash_help" -> %>
           <.slash_commands_help_pane id_prefix={@dom_prefix} />

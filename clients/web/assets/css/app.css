@@ -1341,6 +1341,7 @@
   }
 
   .wb-pane-body > .session-main,
+  .wb-pane-body > .wb-embedded-session-wrap,
   .wb-pane-body > .wb-embedded-session,
   .wb-pane-body > .wb-workspaces-pane,
   .wb-pane-body > .wb-sidebar-pane,
@@ -1348,20 +1349,30 @@
   .wb-pane-body > .wb-file-browser,
   .wb-pane-body > .wb-file-preview-pane,
   .wb-pane-body > .wb-extension-pane,
+  .wb-pane-body > .wb-utility-pane,
+  .wb-pane-body > .wb-settings-pane-wrap,
   .pane-exclusive-body > .session-main,
+  .pane-exclusive-body > .wb-embedded-session-wrap,
   .pane-exclusive-body > .wb-embedded-session,
   .pane-exclusive-body > .wb-workspaces-pane,
   .pane-exclusive-body > .wb-sidebar-pane,
   .pane-exclusive-body > .wb-inbox-pane,
   .pane-exclusive-body > .wb-file-browser,
   .pane-exclusive-body > .wb-file-preview-pane,
-  .pane-exclusive-body > .wb-extension-pane {
+  .pane-exclusive-body > .wb-extension-pane,
+  .pane-exclusive-body > .wb-utility-pane,
+  .pane-exclusive-body > .wb-settings-pane-wrap {
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;
   }
 
+  .wb-embedded-session-wrap,
+  .wb-embedded-session-wrap > div,
   .wb-embedded-session {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;

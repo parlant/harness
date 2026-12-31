@@ -11,9 +11,17 @@ defmodule HWeb.DynamicWorkbench do
 
   use HWeb, :html
 
+  @doc "Sanitizes a pane or extension identifier into a safe HTML DOM ID fragment."
+  @spec dom_safe_id(String.t()) :: String.t()
+  def dom_safe_id(id) when is_binary(id) do
+    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
+  end
+
   @doc "Builds the exclusive browser-tab URL for a workbench pane."
   @spec pane_tab_url(String.t(), String.t(), String.t(), map()) :: String.t()
   def pane_tab_url(session_id, conversation_id, pane_id, pane \\ %{})
+
+  def pane_tab_url(session_id, conversation_id, pane_id, pane)
       when is_binary(session_id) and is_binary(conversation_id) and is_binary(pane_id) do
     {target_sid, target_cid, target_pane_id} =
       resolve_tab_target(session_id, conversation_id, pane_id, pane)
@@ -724,8 +732,4 @@ defmodule HWeb.DynamicWorkbench do
 
   defp maybe_put_query(map, _key, val) when not is_binary(val) or val == "", do: map
   defp maybe_put_query(map, key, val), do: Map.put(map, key, val)
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
-  end
 end

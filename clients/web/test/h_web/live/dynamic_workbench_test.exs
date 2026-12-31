@@ -79,6 +79,90 @@ defmodule HWeb.DynamicWorkbenchTest do
     end
   end
 
+  defmodule LegacyPre013Backend do
+    @moduledoc false
+
+    alias HWeb.Backend.InVM
+
+    defdelegate list_environments(opts \\ []), to: InVM
+    defdelegate list_harnesses(opts \\ []), to: InVM
+    defdelegate browse_workspace(params \\ %{}, opts \\ []), to: InVM
+    defdelegate stream_workspace(params, emit, opts \\ []), to: InVM
+    defdelegate list_files(params \\ %{}, opts \\ []), to: InVM
+    defdelegate list_session_files(session_id, params \\ %{}, opts \\ []), to: InVM
+    defdelegate list_sessions(params \\ %{}, opts \\ []), to: InVM
+    defdelegate change_session_harness(session_id, harness_id, opts \\ []), to: InVM
+    defdelegate create_session(params, opts \\ []), to: InVM
+    defdelegate read_workspace_agents(env_id, cwd, opts \\ []), to: InVM
+    defdelegate save_workspace_agents(env_id, cwd, rev, text, opts \\ []), to: InVM
+    defdelegate open_workspace_review(params, opts \\ []), to: InVM
+    defdelegate review_workspace(session_id, params \\ %{}, opts \\ []), to: InVM
+    defdelegate read_review_file(session_id, path, source, opts \\ []), to: InVM
+    defdelegate save_review_file(session_id, path, rev, text, opts \\ []), to: InVM
+    defdelegate get_session_detail(session_id, opts \\ []), to: InVM
+    defdelegate get_session_tree(session_id, opts \\ []), to: InVM
+    defdelegate scan_entries(session_id, cid, params \\ %{}, opts \\ []), to: InVM
+    defdelegate get_extension_status(session_id, cid, opts \\ []), to: InVM
+    defdelegate list_models(opts \\ []), to: InVM
+    defdelegate list_all_stock_models(opts \\ []), to: InVM
+    defdelegate deliver_signal(session_id, envelope, opts \\ []), to: InVM
+    defdelegate triage_branch(session_id, cid, params, opts \\ []), to: InVM
+    defdelegate triage_session(session_id, params, opts \\ []), to: InVM
+    defdelegate stop_session(session_id, params \\ %{}, opts \\ []), to: InVM
+    defdelegate archive_session(session_id, params \\ %{}, opts \\ []), to: InVM
+    defdelegate fork_session(session_id, params, opts \\ []), to: InVM
+    defdelegate api_keys(opts \\ []), to: InVM
+    defdelegate put_api_key(params, opts \\ []), to: InVM
+    defdelegate use_api_key(params, opts \\ []), to: InVM
+    defdelegate remove_api_key(params, opts \\ []), to: InVM
+    defdelegate discover_logins(opts \\ []), to: InVM
+    defdelegate start_login(params, opts \\ []), to: InVM
+    defdelegate login_operation(op, params, opts \\ []), to: InVM
+    defdelegate add_account(params, opts \\ []), to: InVM
+    defdelegate activate_account(params, opts \\ []), to: InVM
+    defdelegate remove_account(params, opts \\ []), to: InVM
+    defdelegate set_codex_credits(params, opts \\ []), to: InVM
+    defdelegate provider_catalog(opts \\ []), to: InVM
+    defdelegate stage_provider(params, opts \\ []), to: InVM
+    defdelegate remove_provider(params, opts \\ []), to: InVM
+    defdelegate subscribe_sessions(pid, opts \\ []), to: InVM
+    defdelegate unsubscribe_sessions(opts \\ []), to: InVM
+    defdelegate unsubscribe_conversation(session_id, cid, opts \\ []), to: InVM
+
+    def list_workspace_presets(_opts \\ []), do: {:error, :not_found}
+    def save_workspace_preset(_params, _opts \\ []), do: {:error, :not_found}
+    def set_default_workspace_preset(_preset_id, _opts \\ []), do: {:error, :not_found}
+    def delete_workspace_preset(_preset_id, _opts \\ []), do: {:error, :not_found}
+
+    def execute_command(_session_id, %{"command" => "workspace"}, _opts) do
+      {:error, {:bad_request, "command: must be one of submit, fork, configure"}}
+    end
+
+    def execute_command(session_id, envelope, opts) do
+      InVM.execute_command(session_id, envelope, opts)
+    end
+
+    def subscribe_conversation(session_id, cid, subscriber_pid, last_event_id \\ nil, opts \\ []) do
+      case InVM.subscribe_conversation(session_id, cid, subscriber_pid, last_event_id, opts) do
+        {:ok, {:snapshot, seq, json_bin}} ->
+          stripped =
+            json_bin
+            |> JSON.decode!()
+            |> update_in(["docs"], fn
+              docs when is_map(docs) -> Map.delete(docs, "workspace")
+              other -> other
+            end)
+            |> JSON.encode_to_iodata!()
+            |> IO.iodata_to_binary()
+
+          {:ok, {:snapshot, seq, stripped}}
+
+        other ->
+          other
+      end
+    end
+  end
+
   test "renders default 4-pane modular workbench without duplicate headers, legacy drawer, or move menu, and supports tiling/floating persistence",
        ctx do
     File.write!(Path.join(ctx.projects_dir, "notes.md"), "# Dynamic Notes\n\nHello workbench.\n")
@@ -176,10 +260,9 @@ defmodule HWeb.DynamicWorkbenchTest do
     |> element(~s(#wb-pane-files button[phx-click="review_open"][phx-value-path="notes.md"]))
     |> render_click()
 
-    wait_until(fn ->
-      has_element?(view, ~s(#wb-pane-preview[data-pane-kind=file_preview])) and
-        has_element?(view, ~s(#session-file-review[data-review-file="notes.md"]))
-    end)
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, ~s(#wb-pane-preview[data-pane-kind=file_preview]))
+    assert has_element?(view, ~s(#session-file-review[data-review-file="notes.md"]))
 
     # Open sidebar as a dynamic pane.
     view |> element("#wb-add-sidebar-pane") |> render_click()
@@ -449,13 +532,13 @@ defmodule HWeb.DynamicWorkbenchTest do
                ctx.daemon_opts
              )
 
-    wait_until(fn ->
-      has_element?(view, "#wb-pane-preview[data-pane-kind=file_preview]") and
-        has_element?(view, ~s(#session-file-review[data-review-file="XYZ.md"]))
-    end)
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#wb-pane-preview[data-pane-kind=file_preview]")
+    assert has_element?(view, ~s(#session-file-review[data-review-file="XYZ.md"]))
 
     # Also verify H.Tools.Workspace execution from a model tool call updates the live DOM.
     File.write!(Path.join(ctx.projects_dir, "ABC.md"), "# ABC Spec\n")
+    assert {:ok, _} = Daemon.subscribe_conversation(sid, 1, self(), nil, ctx.daemon_opts)
 
     Fake.push_step(
       ctx.fake,
@@ -477,9 +560,9 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     view |> form("#composer-form", %{content: "Open ABC.md"}) |> render_submit()
 
-    wait_until(fn ->
-      has_element?(view, ~s(#session-file-review[data-review-file="ABC.md"]))
-    end)
+    await_commit_containing("Opened ABC.md in the preview pane.")
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, ~s(#session-file-review[data-review-file="ABC.md"]))
   end
 
   test "applies built-in presets, saves a custom preset, sets default for new sessions, and deletes it",
@@ -608,9 +691,8 @@ defmodule HWeb.DynamicWorkbenchTest do
                ctx.daemon_opts
              )
 
-    wait_until(fn ->
-      has_element?(chat_view, "#entries-stream", "Synced to exclusive chat tab")
-    end)
+    _ = :sys.get_state(chat_view.pid)
+    assert has_element?(chat_view, "#entries-stream", "Synced to exclusive chat tab")
 
     # Unauthenticated request to PaneLive redirects to /login.
     unauth_conn = get(build_conn(), "/sessions/#{sid}/panes/preview?path=notes.md")
@@ -971,21 +1053,325 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert redirected_to(conn_prov_ok) == session_return
   end
 
-  defp wait_until(fun, timeout_ms \\ 2_000) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    do_wait_until(fun, deadline)
+  test "session entry and branch switching focus primary chat instead of trapping mobile/tabbed views on inbox, conversations, or session_tree",
+       ctx do
+    {:ok, %{session: artifacts}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "artifacts"}, ctx.daemon_opts)
+
+    {:ok, %{session: peer}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "peer-session"}, ctx.daemon_opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               artifacts.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-artifacts-b1",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Artifacts root branch message"}
+               },
+               ctx.daemon_opts
+             )
+
+    {:ok, %{items: [root_entry]}} =
+      Daemon.scan_entries(artifacts.session_id, 1, %{}, ctx.daemon_opts)
+
+    assert {:ok, %{conversation_id: branch_cid}} =
+             Daemon.execute_command(
+               artifacts.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "fork-artifacts-b2",
+                 "conversation_id" => 1,
+                 "command" => "fork",
+                 "args" => %{"at_entry_id" => root_entry.id}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               artifacts.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-artifacts-b2",
+                 "conversation_id" => branch_cid,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Artifacts second branch message"}
+               },
+               ctx.daemon_opts
+             )
+
+    # Persist "inbox" as active_pane_id AND tab "conversations" over "chat" so "chat" is hidden!
+    assert {:ok, _} =
+             Daemon.execute_command(
+               artifacts.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "tab-conv-over-chat",
+                 "conversation_id" => 1,
+                 "command" => "workspace",
+                 "args" => %{
+                   "action" => "tab_pane",
+                   "pane_id" => "conversations",
+                   "target_pane_id" => "chat",
+                   "focus" => true
+                 }
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               artifacts.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "focus-inbox-before-leave",
+                 "conversation_id" => 1,
+                 "command" => "workspace",
+                 "args" => %{"action" => "focus_pane", "pane_id" => "inbox"}
+               },
+               ctx.daemon_opts
+             )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+
+    # 1. Opening /sessions/:sid directly focuses and activates primary "chat" immediately!
+    {:ok, view, _} = live(conn, ~p"/sessions/#{artifacts.session_id}")
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+    assert has_element?(view, ~s(#wb-pane-chat[data-active="true"] #session-main))
+    assert has_element?(view, "#entries-stream", "Artifacts root branch message")
+
+    # 2. Simulate mobile user switching to "Conversations" tab (persisting active_pane_id: "conversations").
+    view
+    |> element(
+      ~s(.wb-mobile-tabs button[phx-click="wb_focus_pane"][phx-value-pane_id="conversations"])
+    )
+    |> render_click()
+
+    assert has_element?(view, "#session-workbench[data-active-pane=conversations]")
+
+    # Tapping Branch #2 switches conversation AND focuses "chat" so mobile/tabbed views show the transcript!
+    view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{artifacts.session_id}/conversations/#{branch_cid}"])
+    )
+    |> render_click()
+
+    assert_patched(view, ~p"/sessions/#{artifacts.session_id}/conversations/#{branch_cid}")
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+    assert has_element?(view, "#entries-stream", "Artifacts second branch message")
+
+    # 3. Simulate mobile user switching to "Conversations" again and tapping the ALREADY-ACTIVE branch:
+    #    must still return focus to "chat" rather than leaving the user stuck on "conversations"!
+    view
+    |> element(
+      ~s(.wb-mobile-tabs button[phx-click="wb_focus_pane"][phx-value-pane_id="conversations"])
+    )
+    |> render_click()
+
+    assert has_element?(view, "#session-workbench[data-active-pane=conversations]")
+
+    view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{artifacts.session_id}/conversations/#{branch_cid}"])
+    )
+    |> render_click()
+
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+    assert has_element?(view, ~s(#wb-pane-chat[data-active="true"] #session-main))
+
+    # 4. Open Session tree pane (which focuses "session-tree") and click "Switch to #1":
+    #    must switch back to branch #1 AND focus primary "chat"!
+    view |> element("#session-tree-button") |> render_click()
+    assert has_element?(view, "#session-workbench[data-active-pane=session-tree]")
+
+    view
+    |> element(~s(#session-tree-list a[href="/sessions/#{artifacts.session_id}/conversations/1"]))
+    |> render_click()
+
+    assert_patched(view, ~p"/sessions/#{artifacts.session_id}/conversations/1")
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+    assert has_element?(view, "#entries-stream", "Artifacts root branch message")
+
+    # 5. Navigate to peer via mobile "Sessions" ("inbox") tab, then back to "artifacts":
+    #    neither session stays poisoned on "inbox"!
+    view
+    |> element(~s(.wb-mobile-tabs button[phx-click="wb_focus_pane"][phx-value-pane_id="inbox"]))
+    |> render_click()
+
+    assert has_element?(view, "#session-workbench[data-active-pane=inbox]")
+
+    {:ok, peer_view, _} =
+      view
+      |> element(~s(#session-sidebar-inbox-tree a[data-session-id="#{peer.session_id}"]))
+      |> render_click()
+      |> follow_redirect(conn)
+
+    assert has_element?(peer_view, "#session-workbench[data-active-pane=chat]")
+
+    peer_view
+    |> element(~s(.wb-mobile-tabs button[phx-click="wb_focus_pane"][phx-value-pane_id="inbox"]))
+    |> render_click()
+
+    {:ok, returned_view, _} =
+      peer_view
+      |> element(~s(#session-sidebar-inbox-tree a[data-session-id="#{artifacts.session_id}"]))
+      |> render_click()
+      |> follow_redirect(conn)
+
+    assert has_element?(returned_view, "#session-workbench[data-active-pane=chat]")
+    assert has_element?(returned_view, ~s(#wb-pane-chat[data-active="true"] #session-main))
   end
 
-  defp do_wait_until(fun, deadline) do
-    if fun.() do
-      :ok
-    else
-      if System.monotonic_time(:millisecond) < deadline do
-        Process.sleep(15)
-        do_wait_until(fun, deadline)
-      else
-        flunk("condition did not become true within timeout")
-      end
+  test "embedded secondary chat panes wrap live_render in flex container and route subsession/tree navigation inside the workbench, and pre-0.13 daemon attach preserves local workspace layout",
+       ctx do
+    {:ok, %{session: parent_sess}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "parent-desk"}, ctx.daemon_opts)
+
+    {:ok, %{session: sec_sess}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "secondary-desk"}, ctx.daemon_opts)
+
+    {:ok, %{session: child_sess}} =
+      Daemon.create_session(
+        %{
+          cwd: ctx.projects_dir,
+          title: "child-worker",
+          parent: %{session_id: sec_sess.session_id, conversation_id: 1}
+        },
+        ctx.daemon_opts
+      )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sec_sess.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-sec-b1",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Secondary branch 1"}
+               },
+               ctx.daemon_opts
+             )
+
+    {:ok, %{items: [sec_entry]}} =
+      Daemon.scan_entries(sec_sess.session_id, 1, %{}, ctx.daemon_opts)
+
+    assert {:ok, %{conversation_id: sec_b2}} =
+             Daemon.execute_command(
+               sec_sess.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "fork-sec-b2",
+                 "conversation_id" => 1,
+                 "command" => "fork",
+                 "args" => %{"at_entry_id" => sec_entry.id}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sec_sess.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-sec-b2",
+                 "conversation_id" => sec_b2,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Secondary branch 2"}
+               },
+               ctx.daemon_opts
+             )
+
+    prev_backend = Application.get_env(:harness_web, :backend)
+    Application.put_env(:harness_web, :backend, LegacyPre013Backend)
+
+    on_exit(fn ->
+      if is_nil(prev_backend),
+        do: Application.delete_env(:harness_web, :backend),
+        else: Application.put_env(:harness_web, :backend, prev_backend)
+    end)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{parent_sess.session_id}")
+
+    # Open secondary session as a tab while attached to a pre-0.13 daemon (snapshots lack docs["workspace"]).
+    view
+    |> element(
+      ~s(#session-sidebar-inbox-tree button[phx-click="wb_open_session_pane"][phx-value-session_id="#{sec_sess.session_id}"][phx-value-position="tab"])
+    )
+    |> render_click()
+
+    sec_pane_id = "chat:#{sec_sess.session_id}:#{sec_b2}"
+    sec_dom_id = "wb-chat-live-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    sec_prefix = "emb-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    assert has_element?(view, ".wb-embedded-session-wrap[data-chat-pane=\"#{sec_pane_id}\"]")
+
+    sec_child = find_live_child(view, sec_dom_id)
+    assert sec_child != nil
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary branch 2")
+
+    # Open /tree inside the embedded secondary session and click "Switch to #1" —
+    # switches in-place without hijacking the parent URL!
+    sec_child
+    |> form("##{sec_prefix}composer-form", %{content: "/tree"})
+    |> render_submit()
+
+    assert has_element?(
+             sec_child,
+             ~s(##{sec_prefix}session-tree-list button[phx-click="tree_switch_conversation"][phx-value-cid="1"])
+           )
+
+    sec_child
+    |> element(
+      ~s(##{sec_prefix}session-tree-list button[phx-click="tree_switch_conversation"][phx-value-cid="1"])
+    )
+    |> render_click()
+
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary branch 1")
+
+    # Trigger open_embedded_session from the embedded pane -> opens child_sess in parent workbench!
+    render_hook(sec_child, "open_embedded_session", %{
+      "sid" => child_sess.session_id,
+      "cid" => "1"
+    })
+
+    child_pane_id = "chat:#{child_sess.session_id}"
+
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{child_pane_id}"]))
+
+    # Committing a message on the primary session (whose pre-0.13 snapshot/commit lacks "workspace")
+    # preserves the local workbench tabs instead of resetting to WorkspaceLayout.default()!
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               parent_sess.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "parent-commit-under-legacy-daemon",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Parent note"}
+               },
+               ctx.daemon_opts
+             )
+
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#entries-stream", "Parent note")
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{sec_pane_id}"]))
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{child_pane_id}"]))
+  end
+
+  defp await_commit_containing(substring) when is_binary(substring) do
+    assert_receive {:commit_frame, _seq, json}, 2_000
+
+    if not String.contains?(json, substring) do
+      await_commit_containing(substring)
     end
   end
 end

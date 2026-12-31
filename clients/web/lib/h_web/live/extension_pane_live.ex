@@ -7,11 +7,12 @@ defmodule HWeb.ExtensionPaneLive do
 
   use HWeb, :live_view
 
-  alias HWeb.Extensions
+  alias HWeb.{DynamicWorkbench, Extensions}
 
   @impl true
   def mount(:not_mounted_at_router, %{"slug" => slug} = session, socket) do
     pane_id = session["pane_id"] || slug
+    embedded_dom_id = "ext-embedded-" <> DynamicWorkbench.dom_safe_id(pane_id)
 
     case Extensions.find_page(slug) do
       {:ok, page} ->
@@ -21,6 +22,7 @@ defmodule HWeb.ExtensionPaneLive do
           assign(socket,
             embedded_pane?: true,
             pane_id: pane_id,
+            embedded_dom_id: embedded_dom_id,
             page_title: page[:title] || page.slug,
             __ext_page__: page,
             ext_slug: page.slug,
@@ -57,6 +59,7 @@ defmodule HWeb.ExtensionPaneLive do
          assign(socket,
            embedded_pane?: true,
            pane_id: pane_id,
+           embedded_dom_id: embedded_dom_id,
            page_title: "Extension not found",
            __ext_page__: nil,
            ext_slug: slug,
@@ -108,15 +111,10 @@ defmodule HWeb.ExtensionPaneLive do
 
   @impl true
   def render(%{__ext_page__: %{module: mod}} = assigns) do
-    assigns =
-      assign(assigns,
-        __embedded_dom_id__:
-          "ext-embedded-" <> dom_safe_id(assigns.pane_id || assigns.ext_slug || "ext"),
-        __delegated_content__: mod.render(assigns)
-      )
+    assigns = assign(assigns, :__delegated_content__, mod.render(assigns))
 
     ~H"""
-    <div id={@__embedded_dom_id__} class="wb-ext-embedded-root" phx-hook="WorkbenchExtensionPage">
+    <div id={@embedded_dom_id} class="wb-ext-embedded-root" phx-hook="WorkbenchExtensionPage">
       {@__delegated_content__}
     </div>
     """
@@ -194,9 +192,5 @@ defmodule HWeb.ExtensionPaneLive do
       _ ->
         []
     end
-  end
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
   end
 end

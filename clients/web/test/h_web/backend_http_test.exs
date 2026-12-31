@@ -804,8 +804,12 @@ defmodule HWeb.BackendHTTPTest do
     assert is_binary(eph_bin) and byte_size(eph_bin) > 0
     assert is_map(JSON.decode!(eph_bin))
 
+    assert_receive {:commit_frame, user_seq, user_bin}, 2_000
+    assert user_seq > conv_seq
+    assert JSON.decode!(user_bin)["session_id"] == sid
+
     assert_receive {:commit_frame, commit_seq, commit_bin}, 2_000
-    assert commit_seq > conv_seq
+    assert commit_seq > user_seq
     assert JSON.decode!(commit_bin)["session_id"] == sid
 
     # Verify replay when re-subscribing with last_event_id
@@ -961,5 +965,29 @@ defmodule HWeb.BackendHTTPTest do
     end
 
     assert :ok = HTTP.unsubscribe_conversation(sid, "1", ctx.http_opts)
+  end
+
+  test "Transport passes finch: [name: pool] without Req deprecation warnings and omits :finch when :connect_options is set",
+       ctx do
+    start_supervised!({Finch, name: HWeb.Backend.Finch, pools: %{default: [size: 4, count: 1]}})
+
+    assert {:ok, cfg} = HTTP.config(ctx.http_opts)
+    req_opts = HTTP.build_req_opts(cfg, "/api/v1/sessions")
+    assert Keyword.get(req_opts, :finch) == [name: HWeb.Backend.Finch]
+
+    atom_override = HTTP.build_req_opts(cfg, "/api/v1/sessions", finch: HWeb.Backend.Finch)
+    assert Keyword.get(atom_override, :finch) == [name: HWeb.Backend.Finch]
+
+    probe_cfg = %{cfg | req_opts: [connect_options: [timeout: 2_000], redirect: false]}
+    probe_opts = HTTP.build_req_opts(probe_cfg, "/api/v1/daemon/status")
+    refute Keyword.has_key?(probe_opts, :finch)
+
+    stderr =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert {:ok, sessions} = HTTP.list_sessions(%{}, ctx.http_opts)
+        assert is_list(sessions)
+      end)
+
+    refute stderr =~ "setting `:finch` to a Finch pool name is deprecated"
   end
 end

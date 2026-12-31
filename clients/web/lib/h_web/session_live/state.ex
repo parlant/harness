@@ -11,10 +11,12 @@ defmodule HWeb.SessionLive.State do
 
   import Phoenix.LiveView,
     only: [
+      allow_upload: 3,
       connected?: 1,
       push_navigate: 2,
       put_flash: 3,
       stream: 4,
+      stream_configure: 3,
       stream_delete: 3,
       stream_insert: 4
     ]
@@ -23,6 +25,7 @@ defmodule HWeb.SessionLive.State do
     AgentSettings,
     Backend,
     CatalogState,
+    ComposerAttachment,
     Extensions,
     InboxFilter,
     PageTitle,
@@ -35,6 +38,7 @@ defmodule HWeb.SessionLive.State do
     Composer,
     DirectoryPicker,
     FolderNav,
+    SidebarComponents,
     TreeState,
     UsageDisplay,
     Workbench
@@ -63,67 +67,107 @@ defmodule HWeb.SessionLive.State do
   def format_error(:harness_unavailable), do: "Harness profile is unavailable."
   def format_error(other), do: inspect(other)
 
-  @doc "Returns ordered built-in and extension sidebar items."
-  @spec ordered_sidebar_items() :: [map()]
-  def ordered_sidebar_items do
-    builtins = [
-      %{id: "session-agent", kind: :builtin},
-      %{id: "session-meta", kind: :builtin},
-      %{id: "session-lineage", kind: :builtin},
-      %{id: "session-tags", kind: :builtin},
-      %{id: "session-conversations", kind: :builtin},
-      %{id: "session-inbox-switcher", kind: :builtin}
-    ]
+  @doc """
+  Initializes mount-, session-, and conversation-scoped assigns, uploads, `:entries`
+  stream configuration, catalog subscription, and initial session detail for
+  `HWeb.SessionLive`, `HWeb.EmbeddedSessionLive`, and `HWeb.PaneLive`.
+  """
+  @spec init_socket(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def init_socket(socket, cfg) when is_map(cfg) do
+    %{
+      session_id: session_id,
+      url_cid: url_cid,
+      cid: cid,
+      params: params
+    } = cfg
 
-    Extensions.order_sidebar_items(builtins, Extensions.sidebar_items())
+    embedded_pane? = Map.get(cfg, :embedded_pane?, false)
+    embedded_pane_id = Map.get(cfg, :embedded_pane_id)
+    dom_prefix = Map.get(cfg, :dom_prefix, "")
+    load_workbench_chrome? = Map.get(cfg, :load_workbench_chrome?, not embedded_pane?)
+
+    models = if connected?(socket), do: Backend.list_models(), else: []
+
+    presets =
+      if load_workbench_chrome?,
+        do: Workbench.load_presets(),
+        else: %{default_preset_id: "default", presets: []}
+
+    ext_panes = if load_workbench_chrome?, do: Extensions.panes(), else: []
+
+    socket
+    |> assign(
+      embedded_pane?: embedded_pane?,
+      embedded_pane_id: embedded_pane_id,
+      embedded_panel: nil,
+      params_handled?: false,
+      dom_prefix: dom_prefix,
+      session_id: session_id,
+      conversation_id: cid,
+      url_conversation_id: url_cid,
+      from_inbox?: params["from"] == "inbox",
+      review_file: nil,
+      inbox_filter: InboxFilter.from_params(params),
+      subscribed_cid: nil,
+      catalog: CatalogState.new(),
+      catalog_subscribed?: false,
+      sidebar_items: SidebarComponents.ordered_items(),
+      folder_nav: %FolderNav{},
+      agent_modal: %AgentModal{},
+      picker: %DirectoryPicker{},
+      tree: TreeState.new(cid),
+      fork_edit: nil,
+      harnesses: Backend.list_harnesses(),
+      session_tags: [],
+      tag_error: nil,
+      open_reply_by_default?: false,
+      session: nil,
+      session_parent: nil,
+      conversations: [],
+      tasks: [],
+      profile: nil,
+      thinking_levels: AgentSettings.thinking_levels(),
+      transcript: Transcript.new(session_id: session_id, conversation_id: cid),
+      cursor_seq: nil,
+      ephemeral_live: %{},
+      tail_activity: nil,
+      tool_inspection: nil,
+      inbox: [],
+      agent: %{},
+      usage: %{},
+      usage_summary: nil,
+      usage_details: UsageDisplay.details(nil),
+      running_context: %{},
+      workspace: H.WorkspaceLayout.default(),
+      pane_titles: %{},
+      artifacts: %{},
+      workspace_presets: presets,
+      extension_panes: ext_panes,
+      running_context_md: nil,
+      show_running_context_pane?: false,
+      has_visible_message?: false,
+      show_running_context_override: nil,
+      turn_metrics: [],
+      before_entry_id: nil,
+      has_more: false,
+      run_active?: false,
+      extension_status: nil,
+      extension_status_loaded?: false,
+      extension_status_summary: "",
+      composer_text: "",
+      composer_destination: Composer.composer_destination(session_id, cid, nil),
+      attachment_error: nil,
+      cwd_missing?: false,
+      error_banner: nil,
+      info_banner: nil
+    )
+    |> assign_model_groups(models)
+    |> sync_derived_assigns()
+    |> allow_upload(:attachment, ComposerAttachment.upload_options())
+    |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
+    |> load_catalog()
+    |> load_initial(session_id, url_cid)
   end
-
-  @doc "Formats token usage (`input` / `output`) with `k`/`m` compact suffixes, or `nil` when zero."
-  @spec usage_summary(term()) :: String.t() | nil
-  def usage_summary(usage) when is_map(usage) do
-    input = usage["input_tokens"] || usage["input"] || 0
-    output = usage["output_tokens"] || usage["output"] || 0
-    total = usage["total_tokens"] || input + output
-
-    if total == 0 and input == 0 and output == 0 do
-      nil
-    else
-      "tokens: #{compact_token_count(input)} in / #{compact_token_count(output)} out"
-    end
-  end
-
-  def usage_summary(_), do: nil
-
-  @doc "Formats extension status namespaces and sorted `k=v` pairs into a single-line summary."
-  @spec format_extension_status_summary(term()) :: String.t()
-  def format_extension_status_summary(%{"extensions" => extensions})
-      when is_map(extensions) and map_size(extensions) > 0 do
-    extensions
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.map_join(" · ", fn {ns, data} ->
-      details =
-        if is_map(data) do
-          data
-          |> Enum.sort_by(&elem(&1, 0))
-          |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{v}" end)
-        else
-          inspect(data)
-        end
-
-      if details == "", do: ns, else: "#{ns} (#{details})"
-    end)
-  end
-
-  def format_extension_status_summary(_), do: ""
-
-  @doc "Maps raw turn-step entry kinds to compact tree badge labels."
-  @spec tree_kind_label(String.t()) :: String.t()
-  def tree_kind_label("user"), do: "user"
-  def tree_kind_label("assistant"), do: "assistant"
-  def tree_kind_label("tool_result"), do: "tool"
-  def tree_kind_label("user_shell"), do: "shell"
-  def tree_kind_label("compaction"), do: "compact"
-  def tree_kind_label(other), do: other
 
   @doc """
   Assigns `models`, `model_groups`, and `completion_metadata_json`, re-streaming
@@ -384,7 +428,7 @@ defmodule HWeb.SessionLive.State do
     |> assign(
       page_title: PageTitle.session(session, sid),
       session: session,
-      session_parent: resolve_session_parent(session, catalog, sid),
+      session_parent: FolderNav.resolve_parent(session, catalog, sid),
       conversations: detail.conversations,
       tasks: detail.tasks
     )
@@ -573,70 +617,20 @@ defmodule HWeb.SessionLive.State do
       folder_nav: %FolderNav{} = folder_nav
     } = socket.assigns
 
-    current = catalog.by_id[sid] || socket.assigns.session
-
-    current_root =
-      if not is_nil(current) and CatalogState.subsession?(current) do
-        case CatalogState.ancestor_root_id(current, catalog.by_id) do
-          nil -> current
-          root_id -> catalog.by_id[root_id] || current
-        end
-      else
-        current
-      end
-
-    workspace = if current_root, do: {current_root.env_id, current_root.cwd}
-    include_subsessions? = folder_nav.show_subsessions?
-
-    visible_roots =
-      Enum.filter(catalog.sessions, fn s ->
-        CatalogState.root_session?(s) and workspace == {s.env_id, s.cwd} and
-          (s.session_id == sid or
-             (not is_nil(current_root) and s.session_id == current_root.session_id) or
-             not s.archived)
-      end)
-
-    visible_root_ids = MapSet.new(visible_roots, & &1.session_id)
-
-    visible_subsessions =
-      Enum.filter(catalog.sessions, fn s ->
-        CatalogState.subsession?(s) and (s.session_id == sid or not s.archived) and
-          case CatalogState.ancestor_root_id(s, catalog.by_id) do
-            nil -> s.session_id == sid
-            root_id -> MapSet.member?(visible_root_ids, root_id)
-          end
-      end)
-
-    folder_sessions = visible_roots ++ visible_subsessions
-
-    folder_groups =
-      CatalogState.group_by_workspace(folder_sessions, include_subsessions: include_subsessions?)
-
-    neighbors =
-      if socket.assigns.from_inbox? do
-        opts = [include_subsessions: filter.subsessions]
-
-        filter
-        |> InboxFilter.scope(catalog.sessions)
-        |> CatalogState.filter_sessions(filter.mode, "", opts)
-        |> CatalogState.group_by_workspace(opts)
-        |> Enum.flat_map(&inbox_order(&1.sessions))
-        |> inbox_neighbors(sid)
-      end
-
-    next_folder_nav = %FolderNav{
-      folder_nav
-      | groups: folder_groups,
-        filter: %InboxFilter{workspace: workspace, subsessions: include_subsessions?},
-        subsessions_count: CatalogState.subsession_count(folder_sessions),
-        inbox_neighbors: neighbors
-    }
+    next_folder_nav =
+      FolderNav.project(folder_nav, %{
+        catalog: catalog,
+        session: socket.assigns.session,
+        session_id: sid,
+        inbox_filter: filter,
+        from_inbox?: socket.assigns.from_inbox?
+      })
 
     socket
     |> assign(
       page_title: PageTitle.session(socket.assigns.session, sid),
       folder_nav: next_folder_nav,
-      session_parent: resolve_session_parent(socket.assigns.session, catalog, sid)
+      session_parent: FolderNav.resolve_parent(socket.assigns.session, catalog, sid)
     )
     |> sync_derived_assigns()
   end
@@ -691,9 +685,10 @@ defmodule HWeb.SessionLive.State do
       sidebar_context: build_sidebar_context(a),
       pane_titles: pane_titles,
       selected_preview_path: Workbench.selected_preview_path(workspace, a.review_file),
-      usage_summary: usage_summary(a.usage),
+      usage_summary: UsageDisplay.summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
-      extension_status_summary: format_extension_status_summary(a.extension_status),
+      extension_status_summary:
+        SidebarComponents.format_extension_status_summary(a.extension_status),
       composer_destination:
         Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),
       empty_root_session?: Composer.empty_root_session?(socket),
@@ -706,7 +701,11 @@ defmodule HWeb.SessionLive.State do
           nil
         ),
       review_link_fn:
-        build_review_link_fn(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id),
+        if(Map.get(a, :embedded_pane?, false),
+          do: nil,
+          else:
+            build_review_link_fn(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id)
+        ),
       can_fork_entries?: not is_nil(a.session) and a.session.status != "archived"
     )
   end
@@ -796,18 +795,6 @@ defmodule HWeb.SessionLive.State do
     end
   end
 
-  defp inbox_order(sessions), do: Enum.flat_map(sessions, &[&1 | inbox_order(&1.children)])
-
-  defp inbox_neighbors(sessions, sid) do
-    case Enum.split_while(sessions, &(&1.session_id != sid)) do
-      {before, [_current | after_current]} ->
-        %{previous: List.last(before), next: List.first(after_current)}
-
-      _ ->
-        nil
-    end
-  end
-
   # Streams don't retain rendered rows. Reinsert only changed cards, and drop
   # a provisional result-only card if its earlier call is loaded later.
   defp stream_transcript_rows(socket, rows, transcript, opts \\ [])
@@ -887,11 +874,7 @@ defmodule HWeb.SessionLive.State do
   end
 
   defp apply_empty_rows_commit(socket, next_t) do
-    compact =
-      next_t
-      |> Transcript.compact_assigns()
-      |> Map.delete(:committed_docs)
-
+    compact = compact_transcript_assigns(next_t, Map.get(socket.assigns, :workspace))
     subagent_changed? = socket.assigns.transcript.subagent_rows != next_t.subagent_rows
 
     if not subagent_changed? and workspace_echo_only?(socket.assigns, compact) do
@@ -910,13 +893,22 @@ defmodule HWeb.SessionLive.State do
     end)
   end
 
-  defp apply_transcript(socket, transcript) do
-    prev_ws = Map.get(socket.assigns, :workspace)
-
-    assigns =
+  defp compact_transcript_assigns(transcript, prev_ws) do
+    {committed, compact} =
       transcript
       |> Transcript.compact_assigns()
-      |> Map.delete(:committed_docs)
+      |> Map.pop(:committed_docs, %{})
+
+    if not Map.has_key?(committed, "workspace") and is_map(prev_ws) do
+      Map.put(compact, :workspace, prev_ws)
+    else
+      compact
+    end
+  end
+
+  defp apply_transcript(socket, transcript) do
+    prev_ws = Map.get(socket.assigns, :workspace)
+    assigns = compact_transcript_assigns(transcript, prev_ws)
 
     model_changed? = socket.assigns.agent["model"] != assigns.agent["model"]
 
@@ -1024,27 +1016,4 @@ defmodule HWeb.SessionLive.State do
         |> stream(:entries, [], reset: true)
     end
   end
-
-  defp resolve_session_parent(session, catalog, session_id) do
-    raw_parent =
-      cond do
-        is_map(session) and not is_nil(Map.get(session, :parent)) ->
-          session.parent
-
-        is_map(catalog) ->
-          case Map.get(catalog.by_id, session_id) do
-            %{parent: parent} when not is_nil(parent) -> parent
-            _ -> nil
-          end
-
-        true ->
-          nil
-      end
-
-    CatalogState.normalize_parent(raw_parent)
-  end
-
-  defp compact_token_count(n) when n >= 1_000_000, do: "#{div(n, 1_000_000)}m"
-  defp compact_token_count(n) when n >= 1_000, do: "#{div(n, 1_000)}k"
-  defp compact_token_count(n), do: to_string(n)
 end

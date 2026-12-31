@@ -261,6 +261,7 @@ defmodule HWeb.ConversationComponents do
   attr(:tasks, :list, default: [])
   attr(:children, :map, default: %{})
   attr(:id_prefix, :string, default: "")
+  attr(:open_session_event, :string, default: nil)
 
   def live_region(assigns) do
     live = assigns.live || %{}
@@ -477,7 +478,19 @@ defmodule HWeb.ConversationComponents do
         <ul class="subagent-wait-list">
           <li :for={sub_wait <- @subagent_waits} id={"#{@id_prefix}subagent-wait-#{sub_wait.id}"}>
             <div class="subagent-wait-row">
+              <button
+                :if={@open_session_event}
+                type="button"
+                class="subagent-open-link"
+                phx-click={@open_session_event}
+                phx-value-sid={sub_wait.sid}
+                phx-value-cid={sub_wait.cid}
+                title="Open subsession"
+              >
+                {sub_wait.title}
+              </button>
               <.link
+                :if={is_nil(@open_session_event)}
                 navigate={
                   if sub_wait.cid,
                     do: ~p"/sessions/#{sub_wait.sid}/conversations/#{sub_wait.cid}",
@@ -560,6 +573,7 @@ defmodule HWeb.ConversationComponents do
   attr(:model_groups, :map, default: %{})
   attr(:can_fork?, :boolean, default: false)
   attr(:active_task_id, :string, default: nil)
+  attr(:open_session_event, :string, default: nil)
 
   def subagent_card(assigns) do
     %{card: card, child: child} = assigns
@@ -633,6 +647,7 @@ defmodule HWeb.ConversationComponents do
             copy_label="Copy prompt"
             can_fork?={@can_fork?}
             child_sid={@card.child_id}
+            open_session_event={@open_session_event}
           />
         </article>
       </details>
@@ -646,6 +661,7 @@ defmodule HWeb.ConversationComponents do
   attr(:can_fork?, :boolean, required: true)
   attr(:edit?, :boolean, default: false)
   attr(:child_sid, :string, default: nil)
+  attr(:open_session_event, :string, default: nil)
   attr(:copy_label, :string, default: "Copy message")
 
   defp entry_toolbar(assigns) do
@@ -698,8 +714,17 @@ defmodule HWeb.ConversationComponents do
         <.icon name={:git_branch} class="toolbar-icon" />
         <span>Fork</span>
       </button>
+      <button
+        :if={not is_nil(@child_sid) and not is_nil(@open_session_event)}
+        type="button"
+        class="toolbar-btn subagent-open-link"
+        phx-click={@open_session_event}
+        phx-value-sid={@child_sid}
+      >
+        Open subsession
+      </button>
       <.link
-        :if={@child_sid}
+        :if={not is_nil(@child_sid) and is_nil(@open_session_event)}
         navigate={~p"/sessions/#{@child_sid}"}
         class="toolbar-btn subagent-open-link"
       >

@@ -11,7 +11,7 @@ defmodule HWeb.Panes.InboxPane do
 
   use HWeb, :html
 
-  alias HWeb.{CatalogState, InboxComponents, InboxFilter}
+  alias HWeb.{CatalogState, DynamicWorkbench, InboxComponents, InboxFilter}
   alias HWeb.SessionLive.FolderNav
 
   @valid_scopes ~w(folder all)
@@ -29,7 +29,7 @@ defmodule HWeb.Panes.InboxPane do
     pane = assigns.pane
     pane_id = pane["id"] || "inbox"
     primary? = pane_id == "inbox"
-    dom_id = dom_safe_id(pane_id)
+    dom_id = DynamicWorkbench.dom_safe_id(pane_id)
     params = pane["params"] || %{}
 
     scope = normalize_scope(params["scope"])
@@ -185,11 +185,11 @@ defmodule HWeb.Panes.InboxPane do
 
   defp project_sessions(catalog, session, sid, opts) do
     %{scope: scope, mode: mode, subsessions?: include_subsessions?} = opts
-    workspace = resolve_root_workspace(catalog, session, sid)
+    {workspace, folder_sessions} = FolderNav.scoped_sessions(catalog, session, sid)
 
     scoped_sessions =
       case scope do
-        "folder" -> folder_scoped_sessions(catalog, session, sid, workspace)
+        "folder" -> folder_sessions
         "all" -> catalog.sessions
       end
 
@@ -216,52 +216,6 @@ defmodule HWeb.Panes.InboxPane do
     {groups, subsessions_count, effective_filter}
   end
 
-  defp resolve_root_workspace(catalog, session, sid) do
-    current = catalog.by_id[sid] || session
-
-    current_root =
-      if not is_nil(current) and CatalogState.subsession?(current) do
-        case CatalogState.ancestor_root_id(current, catalog.by_id) do
-          nil -> current
-          root_id -> catalog.by_id[root_id] || current
-        end
-      else
-        current
-      end
-
-    if current_root, do: {current_root.env_id, current_root.cwd}
-  end
-
-  defp folder_scoped_sessions(catalog, session, sid, workspace) do
-    current = catalog.by_id[sid] || session
-
-    current_root_id =
-      if not is_nil(current) and CatalogState.subsession?(current) do
-        CatalogState.ancestor_root_id(current, catalog.by_id)
-      end
-
-    visible_roots =
-      Enum.filter(catalog.sessions, fn s ->
-        CatalogState.root_session?(s) and workspace == {s.env_id, s.cwd} and
-          (s.session_id == sid or
-             (not is_nil(current_root_id) and s.session_id == current_root_id) or
-             not s.archived)
-      end)
-
-    visible_root_ids = MapSet.new(visible_roots, & &1.session_id)
-
-    visible_subsessions =
-      Enum.filter(catalog.sessions, fn s ->
-        CatalogState.subsession?(s) and (s.session_id == sid or not s.archived) and
-          case CatalogState.ancestor_root_id(s, catalog.by_id) do
-            nil -> s.session_id == sid
-            root_id -> MapSet.member?(visible_root_ids, root_id)
-          end
-      end)
-
-    visible_roots ++ visible_subsessions
-  end
-
   defp resolve_subsessions(params, %FolderNav{show_subsessions?: fallback?}) do
     case Map.fetch(params, "subsessions") do
       {:ok, val} when is_boolean(val) -> val
@@ -280,8 +234,4 @@ defmodule HWeb.Panes.InboxPane do
   defp empty_message("folder", "all"), do: "No sessions in this folder."
   defp empty_message("folder", _mode), do: "No matching sessions in this folder."
   defp empty_message("all", _mode), do: "No sessions match the current filter."
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
-  end
 end

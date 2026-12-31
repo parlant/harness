@@ -308,6 +308,12 @@ defmodule HWeb.CatalogState do
   @spec active_inbox?(session()) :: boolean()
   def active_inbox?(%{archived: archived}), do: not archived
 
+  @doc "Returns true when `session` is archived (either `archived: true` or `status: \"archived\"`)."
+  @spec archived?(map() | nil) :: boolean()
+  def archived?(%{archived: true}), do: true
+  def archived?(%{status: "archived"}), do: true
+  def archived?(_), do: false
+
   @doc """
   Computes live inbox / attention / processing / archived / total counts over root
   sessions, plus `subsessions` and `subsessions_running` totals. The archived count
@@ -583,8 +589,7 @@ defmodule HWeb.CatalogState do
           add_ancestor_ids(sid, by_id, acc)
         end)
 
-      sessions
-      |> Enum.filter(fn s ->
+      Enum.filter(sessions, fn s ->
         MapSet.member?(kept_ids, s.session_id) and
           (Map.has_key?(eligible_by_id, s.session_id) or root_session?(s))
       end)

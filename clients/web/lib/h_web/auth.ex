@@ -61,7 +61,15 @@ defmodule HWeb.Auth do
     end
   end
 
-  @doc "Accepts local absolute paths only; unsafe destinations fall back to the workspace."
+  @doc "Accepts local `/sessions/...` return paths only; unsafe or non-session paths fall back to `fallback`."
+  @spec session_return_to(term(), String.t()) :: String.t()
+  def session_return_to(target, fallback) when is_binary(fallback) do
+    case return_to(target) do
+      "/sessions/" <> _ = safe -> safe
+      _ -> fallback
+    end
+  end
+
   def return_to("/" <> rest = target) do
     # Browsers strip control characters and treat backslashes as URL separators.
     # Reject them rather than allowing a local path to become a network URL.

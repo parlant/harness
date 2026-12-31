@@ -197,7 +197,8 @@ defmodule HWeb.SessionLive.ChromeComponents do
   end
 
   defp toggle_running_context_js do
-    JS.toggle_attribute({"hidden", ""}, to: "#running-context-pane")
+    %JS{}
+    |> JS.toggle_attribute({"hidden", ""}, to: "#running-context-pane")
     |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#app-bar-title-toggle")
   end
 end

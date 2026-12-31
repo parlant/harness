@@ -1,7 +1,7 @@
 defmodule H.Session.Server.Commands.Workspace do
   @moduledoc false
 
-  alias H.{Document, Storage, Submission, WorkspaceLayout, WorkspacePresets}
+  alias H.{Document, Schema, Storage, Submission, WorkspaceLayout, WorkspacePresets}
   alias H.Session.Server.Commands.Context
   alias H.Session.Server.{ConversationEvents, StagedBatch, State, Stream}
 
@@ -120,19 +120,17 @@ defmodule H.Session.Server.Commands.Workspace do
     {{:error, "invalid_arguments", "Unsupported workspace tool operation."}, state}
   end
 
-  defp transition_workspace(current, %{action: "apply_preset", preset_id: preset_id}, daemon_opts) do
-    with {:ok, preset} <- WorkspacePresets.get_preset(preset_id, daemon_opts) do
-      WorkspaceLayout.apply_preset(current, preset)
-    end
-  end
+  defp transition_workspace(current, args, daemon_opts) when is_map(args) do
+    case Schema.get_field(args, :action) do
+      "apply_preset" ->
+        preset_id = Schema.get_field(args, :preset_id)
 
-  defp transition_workspace(
-         current,
-         %{"action" => "apply_preset", "preset_id" => preset_id},
-         daemon_opts
-       ) do
-    with {:ok, preset} <- WorkspacePresets.get_preset(preset_id, daemon_opts) do
-      WorkspaceLayout.apply_preset(current, preset)
+        with {:ok, preset} <- WorkspacePresets.get_preset(preset_id, daemon_opts) do
+          WorkspaceLayout.apply_preset(current, preset)
+        end
+
+      _ ->
+        WorkspaceLayout.apply_action(current, args)
     end
   end
 

@@ -25,36 +25,27 @@ defmodule HWeb.PaneLive do
 
   alias HWeb.{
     Activity,
-    AgentSettings,
     Backend,
-    BranchTriage,
     CatalogState,
-    ComposerAttachment,
     DynamicWorkbench,
     Extensions,
     InboxFilter,
     Layouts,
     PageTitle,
-    PathCompletion,
-    ReviewPath,
-    SessionRename,
-    SlashCommands,
-    Transcript
+    ReviewPath
   }
 
   alias HWeb.SessionLive.{
-    AgentModal,
     Commands,
-    Composer,
-    DirectoryPicker,
-    FolderNav,
-    State,
-    TreeState
+    Events,
+    State
   }
 
   @doc "Resolves a pane descriptor from `workspace`, `pane_id`, and URL `query` parameters."
   @spec resolve_pane(map(), String.t(), map()) :: map() | nil
   def resolve_pane(workspace, pane_id, query \\ %{})
+
+  def resolve_pane(workspace, pane_id, query)
       when is_map(workspace) and is_binary(pane_id) and is_map(query) do
     panes = Map.get(workspace, "panes") || %{}
 
@@ -71,77 +62,22 @@ defmodule HWeb.PaneLive do
   def mount(%{"session_id" => session_id, "pane_id" => pane_id} = params, _session, socket) do
     url_cid = url_conversation_id(socket, params)
     cid = url_cid || "1"
-    models = if connected?(socket), do: Backend.list_models(), else: []
 
     socket =
       socket
       |> assign(
-        session_id: session_id,
-        conversation_id: cid,
-        url_conversation_id: url_cid,
         pane_id: pane_id,
         pane_query: extract_pane_query(params),
         resolved_pane: nil,
-        pane_title: pane_id,
-        from_inbox?: params["from"] == "inbox",
-        review_file: nil,
-        inbox_filter: InboxFilter.from_params(params),
-        subscribed_cid: nil,
-        catalog: CatalogState.new(),
-        catalog_subscribed?: false,
-        sidebar_items: State.ordered_sidebar_items(),
-        folder_nav: %FolderNav{},
-        agent_modal: %AgentModal{},
-        picker: %DirectoryPicker{},
-        tree: TreeState.new(cid),
-        fork_edit: nil,
-        harnesses: Backend.list_harnesses(),
-        session_tags: [],
-        tag_error: nil,
-        open_reply_by_default?: false,
-        session: nil,
-        session_parent: nil,
-        conversations: [],
-        tasks: [],
-        profile: nil,
-        thinking_levels: AgentSettings.thinking_levels(),
-        transcript: Transcript.new(session_id: session_id, conversation_id: cid),
-        cursor_seq: nil,
-        ephemeral_live: %{},
-        tail_activity: nil,
-        tool_inspection: nil,
-        inbox: [],
-        agent: %{},
-        usage: %{},
-        usage_summary: nil,
-        usage_details: HWeb.SessionLive.UsageDisplay.details(nil),
-        running_context: %{},
-        workspace: H.WorkspaceLayout.default(),
-        artifacts: %{},
-        running_context_md: nil,
-        show_running_context_pane?: false,
-        has_visible_message?: false,
-        show_running_context_override: nil,
-        turn_metrics: [],
-        before_entry_id: nil,
-        has_more: false,
-        run_active?: false,
-        extension_status: nil,
-        extension_status_loaded?: false,
-        extension_status_summary: "",
-        composer_text: "",
-        composer_destination: Composer.composer_destination(session_id, cid, nil),
-        attachment_error: nil,
-        cwd_missing?: false,
-        error_banner: nil,
-        info_banner: nil
+        pane_title: pane_id
       )
-      |> State.assign_model_groups(models)
-      |> State.sync_derived_assigns()
-      |> allow_upload(:attachment, ComposerAttachment.upload_options())
-      |> stream_configure(:entries, dom_id: &"entry-#{&1["id"]}")
-      |> State.load_catalog()
-      |> State.load_initial(session_id, url_cid)
+      |> State.init_socket(%{
+        session_id: session_id,
+        url_cid: url_cid,
+        cid: cid,
+        params: params,
+        load_workbench_chrome?: false
+      })
       |> sync_pane_assigns()
 
     {:ok, socket}
@@ -217,9 +153,7 @@ defmodule HWeb.PaneLive do
 
   @impl true
   def handle_info({:workbench_open_file, %{path: path} = payload}, socket) when is_binary(path) do
-    query =
-      %{"path" => path}
-      |> State.maybe_put("source", Map.get(payload, :source))
+    query = State.maybe_put(%{"path" => path}, "source", Map.get(payload, :source))
 
     destination =
       ~p"/sessions/#{socket.assigns.session_id}/conversations/#{socket.assigns.conversation_id}/panes/preview?#{query}"
@@ -229,25 +163,6 @@ defmodule HWeb.PaneLive do
 
   @impl true
   def handle_info({:workbench_open_file, _payload}, socket), do: {:noreply, socket}
-
-  @impl true
-  def handle_event("dismiss_error", _params, socket),
-    do: {:noreply, assign(socket, :error_banner, nil)}
-
-  @impl true
-  def handle_event("dismiss_info", _params, socket),
-    do: {:noreply, assign(socket, :info_banner, nil)}
-
-  @impl true
-  def handle_event("toggle_running_context", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_running_context_override, not socket.assigns.show_running_context_pane?)
-     |> State.sync_derived_assigns()}
-  end
-
-  @impl true
-  def handle_event("new_session", _params, socket), do: Commands.new_session(socket, :keep_draft)
 
   @impl true
   def handle_event("wb_inbox_pane_param", params, socket) when is_map(params) do
@@ -261,255 +176,11 @@ defmodule HWeb.PaneLive do
   end
 
   @impl true
-  def handle_event("toggle_folder_subsessions", _params, socket) do
-    %FolderNav{} = folder_nav = socket.assigns.folder_nav
-    next_nav = %FolderNav{folder_nav | show_subsessions?: not folder_nav.show_subsessions?}
-
-    {:noreply,
-     socket
-     |> assign(:folder_nav, next_nav)
-     |> State.recompute_catalog_assigns()}
-  end
-
-  @impl true
-  def handle_event("add_session_tags", %{"tags" => raw_tags}, socket) when is_binary(raw_tags) do
-    new_tags =
-      raw_tags |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
-
-    tags = Enum.uniq(socket.assigns.session_tags ++ new_tags)
-
-    socket =
-      case State.save_session_tags(socket, tags) do
-        {:ok, socket} -> push_event(socket, "session_tags_added", %{value: raw_tags})
-        {:error, socket} -> socket
-      end
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("remove_session_tag", %{"tag" => tag}, socket) when is_binary(tag) do
-    {_result, socket} =
-      State.save_session_tags(socket, List.delete(socket.assigns.session_tags, tag))
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("rename_session", %{"sid" => sid, "title" => title}, socket) do
-    case socket.assigns.catalog.by_id[sid] do
-      %{status: "ok", archived: false, root_conversation_id: cid} ->
-        case SessionRename.rename(sid, cid, title) do
-          {:ok, %{session: session}} ->
-            normalized = CatalogState.normalize_session(session)
-
-            {:noreply,
-             socket
-             |> assign(session: normalized, error_banner: nil)
-             |> State.apply_session_to_catalog(normalized)
-             |> sync_pane_assigns()}
-
-          {:error, reason} ->
-            {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-        end
-
-      _ ->
-        {:noreply, socket}
-    end
-  end
-
-  @impl true
-  def handle_event("triage_branch", %{"cid" => cid} = params, socket) do
-    case Backend.triage_branch(socket.assigns.session_id, cid, BranchTriage.params(params)) do
-      {:ok, %{session: updated}} ->
-        normalized = CatalogState.normalize_session(updated)
-
-        {:noreply,
-         socket
-         |> assign(session: normalized, error_banner: nil)
-         |> State.apply_session_to_catalog(normalized)}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-    end
-  end
-
-  @impl true
-  def handle_event("composer_change", %{"content" => content} = params, socket)
-      when is_binary(content) do
-    socket = assign(socket, :composer_text, content)
-
-    socket =
-      if params["_target"] == ["attachment"],
-        do: assign(socket, :attachment_error, nil),
-        else: socket
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("remove_attachment", %{"ref" => ref}, socket) do
-    {:noreply, socket |> Composer.remove_attachment(ref) |> assign(:attachment_error, nil)}
-  end
-
-  @impl true
-  def handle_event("cancel_fork_edit", _params, socket),
-    do: {:noreply, Composer.cancel_fork_edit(socket)}
-
-  @impl true
-  def handle_event("select_empty_harness", %{"harness_id" => id}, socket) do
-    if Composer.empty_root_session?(socket) and
-         Enum.any?(socket.assigns.harnesses, &(&1.id == id)) do
-      case Backend.change_session_harness(socket.assigns.session_id, id) do
-        {:ok, _} ->
-          {:noreply,
-           socket
-           |> assign(:error_banner, nil)
-           |> State.refresh_detail()
-           |> State.sync_derived_assigns()}
-
-        {:error, reason} ->
-          {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-      end
-    else
-      {:noreply, socket}
-    end
-  end
-
-  @impl true
-  def handle_event("submit", params, socket) do
-    raw_text = if is_binary(params["content"]), do: params["content"], else: ""
-    text = State.non_empty(raw_text) || ""
-    submit_mode = if params["mode"] == "steer", do: :steer, else: :follow_up
-
-    cond do
-      params["destination"] != socket.assigns.composer_destination ->
-        {:noreply, socket}
-
-      fork_edit = socket.assigns.fork_edit ->
-        if String.trim(raw_text) == "/fork cancel" do
-          {:noreply, Composer.cancel_fork_edit(socket)}
-        else
-          Composer.submit_fork_edit(socket, fork_edit, text, params["request_id"])
-        end
-
-      true ->
-        dispatch_composer_submit(socket, raw_text, text, submit_mode, params["request_id"])
-    end
-  end
-
-  @impl true
-  def handle_event("continue_run", params, socket) do
-    {tag, next_socket} =
-      Composer.send_submit(socket, %{"type" => "continue"}, params["request_id"],
-        clear_composer?: false
-      )
-
-    {tag, State.sync_derived_assigns(next_socket)}
-  end
-
-  @impl true
-  def handle_event("abort", params, socket) do
-    execute_conversation_command(socket, "abort", %{}, params["request_id"])
-  end
-
-  @impl true
-  def handle_event("abort_task", params, socket) do
-    task_id = params["task-id"] || params["task_id"]
-    Commands.abort_specific_task(socket, task_id, params["request_id"], clear_composer?: false)
-  end
-
-  @impl true
-  def handle_event("approve_tool", params, socket) do
-    task_id_raw = params["task-id"] || params["task_id"]
-    decision = params["decision"]
-    reason = State.non_empty(params["reason"])
-
-    case {Commands.parse_pos_int(task_id_raw), decision} do
-      {{:ok, task_id}, d} when d in ["allow", "deny"] ->
-        args = State.maybe_put(%{"task_id" => task_id, "decision" => d}, "reason", reason)
-        execute_conversation_command(socket, "approve_tool", args, params["request_id"])
-
-      _ ->
-        {:noreply, assign(socket, :error_banner, "Invalid tool approval parameters.")}
-    end
-  end
-
-  @impl true
-  def handle_event("workspace_wait", params, socket) do
-    args = Map.take(params, ["action", "task_id", "lease_id"])
-    execute_conversation_command(socket, "workspace_wait", args, params["request_id"])
-  end
-
-  @impl true
   def handle_event("open_agent_settings", _params, socket) do
     {:noreply,
      socket
      |> State.hydrate_agent_modal(tab: "agent")
      |> push_event("open_panel", %{id: "agent-options"})}
-  end
-
-  @impl true
-  def handle_event("select_agent_settings_tab", %{"tab" => tab}, socket)
-      when tab in ["agent", "policy", "budget"] do
-    %AgentModal{} = modal = socket.assigns.agent_modal
-    {:noreply, assign(socket, :agent_modal, %AgentModal{modal | tab: tab})}
-  end
-
-  @impl true
-  def handle_event("select_provider", %{"provider" => provider}, socket)
-      when is_binary(provider) do
-    if is_map_key(socket.assigns.model_groups, provider) do
-      %AgentModal{} = current_modal = socket.assigns.agent_modal
-      modal = %AgentModal{current_modal | provider_filter: provider}
-      {:noreply, socket |> assign(:agent_modal, modal) |> State.sync_derived_assigns()}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  @impl true
-  def handle_event("configure", params, socket) do
-    args = Map.take(params, ["model", "thinking"])
-
-    if map_size(args) == 0 do
-      {:noreply, socket}
-    else
-      execute_conversation_command(socket, "configure", args, params["request_id"])
-    end
-  end
-
-  @impl true
-  def handle_event("complete_path", params, socket) do
-    kind = params["kind"] || "path"
-    prefix = if is_binary(params["prefix"]), do: params["prefix"], else: ""
-    session = socket.assigns.session
-    env_id = if(session, do: session.env_id) || "host"
-    cwd = if(session && is_binary(session.cwd), do: session.cwd, else: "/")
-
-    result =
-      case kind do
-        "workspace_file" ->
-          PathCompletion.complete_session_files(socket.assigns.session_id, prefix)
-
-        _ ->
-          PathCompletion.complete_paths(env_id, cwd, prefix, shell?: params["shell"] == true)
-      end
-
-    items =
-      case result do
-        {:ok, list} -> list
-        _ -> []
-      end
-
-    {:noreply,
-     push_event(socket, "completion_results", %{
-       lookup_id: params["lookup_id"],
-       target_id: params["target_id"] || "prompt-input",
-       kind: kind,
-       prefix: prefix,
-       items: items
-     })}
   end
 
   @impl true
@@ -524,15 +195,17 @@ defmodule HWeb.PaneLive do
   end
 
   @impl true
-  def handle_event("load_earlier", _params, socket), do: {:noreply, State.load_earlier(socket)}
-
-  @impl true
-  def handle_event("edit_entry", %{"entry_id" => entry_id}, socket) when is_binary(entry_id) do
-    {:noreply, Composer.begin_fork_edit(socket, entry_id, socket.assigns.conversation_id)}
+  def handle_event("rename_session" = event, params, socket) do
+    {tag, next_socket} = Events.handle_event(event, params, socket)
+    {tag, sync_pane_assigns(next_socket)}
   end
 
   @impl true
-  def handle_event(_event, _params, socket), do: {:noreply, socket}
+  def handle_event(event, params, socket) do
+    Events.handle_event(event, params, socket)
+  end
+
+  # Private helpers
 
   defp sync_pane_assigns(socket) do
     a = socket.assigns
@@ -547,34 +220,6 @@ defmodule HWeb.PaneLive do
       page_title: "#{pane_title} · #{session_label}",
       session_back_path: ~p"/sessions/#{a.session_id}/conversations/#{a.conversation_id}"
     )
-  end
-
-  defp dispatch_composer_submit(socket, raw_text, text, submit_mode, request_id) do
-    case SlashCommands.parse_input(raw_text) do
-      {:command, cmd, arg} when submit_mode != :steer ->
-        {tag, next_socket} = Commands.execute_slash_command(socket, cmd, arg, request_id)
-        {tag, State.sync_derived_assigns(next_socket)}
-
-      {:user_shell, shell_cmd, context_mode} when submit_mode != :steer ->
-        Commands.execute_user_shell(socket, shell_cmd, context_mode, request_id)
-
-      {:message, clean_text} ->
-        {tag, next_socket} = Composer.submit_message(socket, clean_text, submit_mode, request_id)
-        {tag, State.sync_derived_assigns(next_socket)}
-
-      _ ->
-        {tag, next_socket} = Composer.submit_message(socket, text, submit_mode, request_id)
-        {tag, State.sync_derived_assigns(next_socket)}
-    end
-  end
-
-  defp execute_conversation_command(socket, command, args, request_id) do
-    envelope = Commands.build_envelope(socket, command, args, request_id)
-
-    case Backend.execute_command(socket.assigns.session_id, envelope) do
-      {:ok, _receipt} -> {:noreply, assign(socket, :error_banner, nil)}
-      {:error, reason} -> {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-    end
   end
 
   defp extract_pane_query(params) when is_map(params) do

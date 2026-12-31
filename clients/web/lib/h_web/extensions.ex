@@ -171,15 +171,11 @@ defmodule HWeb.Extensions do
 
   def static_file(ext_id, path_segments, opts)
       when is_binary(ext_id) and is_list(path_segments) and path_segments != [] do
-    with true <- Regex.match?(@ext_id_regex, ext_id),
-         true <- Enum.all?(path_segments, &valid_segment?/1),
-         %{static_dir: static_dir} when is_binary(static_dir) <-
-           Enum.find(list(opts), &(Map.get(&1, :ext_id) == ext_id)),
-         {:ok, %File.Stat{type: :directory}} <- File.lstat(static_dir),
+    with :ok <- ensure_valid_static_request(ext_id, path_segments),
+         {:ok, static_dir} <- fetch_extension_static_dir(ext_id, opts),
          {:ok, full_path} <- walk_regular_no_symlink(static_dir, path_segments),
-         true <- contained_within?(full_path, static_dir),
-         content_type when is_binary(content_type) <-
-           Map.get(@content_types, Path.extname(full_path)) do
+         :ok <- ensure_contained_within(full_path, static_dir),
+         {:ok, content_type} <- Map.fetch(@content_types, Path.extname(full_path)) do
       {:ok, full_path, content_type}
     else
       _ -> :error
@@ -278,9 +274,28 @@ defmodule HWeb.Extensions do
     end
   end
 
-  defp contained_within?(full_path, base_dir) do
+  defp ensure_valid_static_request(ext_id, path_segments) do
+    if Regex.match?(@ext_id_regex, ext_id) and Enum.all?(path_segments, &valid_segment?/1),
+      do: :ok,
+      else: :error
+  end
+
+  defp fetch_extension_static_dir(ext_id, opts) do
+    with %{static_dir: static_dir} when is_binary(static_dir) <-
+           Enum.find(list(opts), &(Map.get(&1, :ext_id) == ext_id)),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(static_dir) do
+      {:ok, static_dir}
+    else
+      _ -> :error
+    end
+  end
+
+  defp ensure_contained_within(full_path, base_dir) do
     expanded_base = Path.expand(base_dir)
     expanded_full = Path.expand(full_path)
-    String.starts_with?(expanded_full, expanded_base <> "/")
+
+    if String.starts_with?(expanded_full, expanded_base <> "/"),
+      do: :ok,
+      else: :error
   end
 end

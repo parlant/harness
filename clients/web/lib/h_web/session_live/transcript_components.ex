@@ -27,8 +27,16 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :cwd_missing?, :boolean, default: false
   attr :picker, DirectoryPicker, required: true
   attr :id_prefix, :string, default: ""
+  attr :embedded_pane?, :boolean, default: false
 
   def transcript_viewport(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :open_session_event,
+        if(assigns.embedded_pane?, do: "open_embedded_session")
+      )
+
     ~H"""
     <div
       id={@id_prefix <> "transcript-scroll"}
@@ -62,6 +70,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
             catalog_by_id={@catalog_by_id}
             model_groups={@model_groups}
             can_fork?={@can_fork_entries?}
+            open_session_event={@open_session_event}
           />
         </div>
 
@@ -70,6 +79,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           inbox_filter={@inbox_filter}
           from_inbox?={@from_inbox?}
           id_prefix={@id_prefix}
+          open_session_event={@open_session_event}
         />
         <ConversationComponents.live_region
           live={@ephemeral_live}
@@ -78,6 +88,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
           tasks={@tasks}
           children={@catalog_by_id}
           id_prefix={@id_prefix}
+          open_session_event={@open_session_event}
         />
         <.directory_recovery_pane
           session={@session}
@@ -97,6 +108,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :catalog_by_id, :map, required: true
   attr :model_groups, :map, default: %{}
   attr :can_fork?, :boolean, default: false
+  attr :open_session_event, :string, default: nil
 
   def transcript_row(%{entry: %{"activity" => activity}} = assigns)
       when not is_nil(activity) do
@@ -123,6 +135,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
       child={@child}
       model_groups={@model_groups}
       can_fork?={@can_fork?}
+      open_session_event={@open_session_event}
     />
     """
   end
@@ -155,6 +168,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
   attr :id_prefix, :string, default: ""
+  attr :open_session_event, :string, default: nil
 
   def workspace_wait_card(%{wait: nil} = assigns) do
     ~H"""
@@ -181,8 +195,20 @@ defmodule HWeb.SessionLive.TranscriptComponents do
     <div id={@id_prefix <> "workspace-wait"} class="entry-card entry-live" role="status">
       <p>
         Waiting for workspace held by <span :if={@file_review?}>a file review save</span>
+        <button
+          :if={not @file_review? and not is_nil(@open_session_event)}
+          id={@id_prefix <> "workspace-holder-link"}
+          type="button"
+          class="btn btn-sm btn-ghost"
+          phx-click={@open_session_event}
+          phx-value-sid={@wait["holder_session_id"]}
+          phx-value-cid={@wait["holder_conversation_id"]}
+        >
+          session <span class="mono">{@wait["holder_session_id"]}</span>,
+          conversation #{@wait["holder_conversation_id"]}
+        </button>
         <.link
-          :if={not @file_review?}
+          :if={not @file_review? and is_nil(@open_session_event)}
           id={@id_prefix <> "workspace-holder-link"}
           navigate={@holder_path}
         >

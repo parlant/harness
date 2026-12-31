@@ -10,12 +10,14 @@ defmodule HWeb.WorkspaceLive do
     Backend,
     CatalogActions,
     CatalogState,
+    DynamicWorkbench,
     InboxComponents,
     Layouts,
     PathCompletion
   }
 
   alias HWeb.AgentSettings.SessionDraft
+  alias HWeb.SessionLive.Workbench
   alias HWeb.WorkspaceLive.{Browser, Components, Scanner}
 
   @impl true
@@ -23,7 +25,11 @@ defmodule HWeb.WorkspaceLive do
     raw_params = if is_map(params), do: params, else: %{}
     embedded_pane? = is_map(session) and session["embedded_pane"] == true
     pane_id = if is_map(session), do: non_empty(session["pane_id"]), else: nil
-    id_prefix = if embedded_pane?, do: "wb-ws-#{dom_safe_id(pane_id || "workspaces")}-", else: ""
+
+    id_prefix =
+      if embedded_pane?,
+        do: "wb-ws-#{DynamicWorkbench.dom_safe_id(pane_id || "workspaces")}-",
+        else: ""
 
     environments = Backend.list_environments()
     harnesses = Backend.list_harnesses()
@@ -282,17 +288,13 @@ defmodule HWeb.WorkspaceLive do
 
     case Backend.create_session(AgentSettings.create_params(draft)) do
       {:ok, %{session: session}} ->
-        if socket.assigns.embedded_pane? and is_pid(socket.parent_pid) do
-          send(
-            socket.parent_pid,
-            {:workbench_open_session_pane,
-             %{
-               session_id: session.session_id,
-               conversation_id: "1",
-               title: session.title,
-               position: "tab"
-             }}
-          )
+        if socket.assigns.embedded_pane? do
+          Workbench.notify_parent_open_session(socket, %{
+            session_id: session.session_id,
+            conversation_id: "1",
+            title: session.title,
+            position: "tab"
+          })
 
           {:noreply,
            socket
@@ -367,16 +369,12 @@ defmodule HWeb.WorkspaceLive do
   @impl true
   def handle_event("wb_open_session_pane", %{"session_id" => sid} = params, socket)
       when is_binary(sid) and sid != "" do
-    if socket.assigns.embedded_pane? and is_pid(socket.parent_pid) do
-      send(
-        socket.parent_pid,
-        {:workbench_open_session_pane,
-         %{
-           session_id: sid,
-           conversation_id: non_empty(params["conversation_id"]) || "1",
-           position: non_empty(params["position"]) || "tab"
-         }}
-      )
+    if socket.assigns.embedded_pane? do
+      Workbench.notify_parent_open_session(socket, %{
+        session_id: sid,
+        conversation_id: non_empty(params["conversation_id"]) || "1",
+        position: non_empty(params["position"]) || "tab"
+      })
     end
 
     {:noreply, socket}
@@ -550,8 +548,4 @@ defmodule HWeb.WorkspaceLive do
   end
 
   defp non_empty(_), do: nil
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
-  end
 end

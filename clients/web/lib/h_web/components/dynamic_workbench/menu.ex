@@ -66,7 +66,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
       </button>
       <button
         :for={ext_pane <- @ext_panes}
-        id={"wb-add-ext-" <> dom_safe_id(ext_pane.ext_id <> "-" <> ext_pane.id)}
+        id={"wb-add-ext-" <> DynamicWorkbench.dom_safe_id(ext_pane.ext_id <> "-" <> ext_pane.id)}
         type="button"
         phx-click="wb_open_pane"
         phx-value-kind="extension"
@@ -162,8 +162,4 @@ defmodule HWeb.DynamicWorkbench.Menu do
 
   defp ext_pane_icon(%{id: "analytics"}), do: :bar_chart_3
   defp ext_pane_icon(_), do: :puzzle
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
-  end
 end

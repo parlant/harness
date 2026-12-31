@@ -7,12 +7,51 @@ defmodule HWeb.SessionLive.Workbench do
   import Phoenix.Component, only: [assign: 2, assign: 3]
   import Phoenix.LiveView, only: [connected?: 1]
 
-  alias H.{WorkspaceLayout, WorkspacePresets}
+  alias H.{Schema, WorkspaceLayout, WorkspacePresets}
   alias HWeb.{Backend, CatalogState, PageTitle, ReviewPath}
   alias HWeb.SessionLive.{Commands, State}
 
   @valid_inbox_scopes ~w(folder all)
   @valid_inbox_modes ~w(all inbox attention running archived)
+  @preserved_entry_pane_kinds ~w(settings agent_settings)
+
+  @doc "Notifies a parent workbench LiveView (when embedded via `live_render/3`) to open a session chat pane."
+  @spec notify_parent_open_session(Phoenix.LiveView.Socket.t(), map()) :: :ok
+  def notify_parent_open_session(socket, attrs) when is_map(attrs) do
+    if is_pid(socket.parent_pid) do
+      send(socket.parent_pid, {:workbench_open_session_pane, attrs})
+    end
+
+    :ok
+  end
+
+  @doc "Notifies a parent workbench LiveView that an embedded chat pane switched conversation branches."
+  @spec notify_parent_update_chat_branch(
+          Phoenix.LiveView.Socket.t(),
+          String.t() | nil,
+          String.t(),
+          String.t()
+        ) :: :ok
+  def notify_parent_update_chat_branch(socket, pane_id, session_id, conversation_id) do
+    if is_pid(socket.parent_pid) do
+      send(
+        socket.parent_pid,
+        {:workbench_update_chat_pane, pane_id, session_id, conversation_id}
+      )
+    end
+
+    :ok
+  end
+
+  @doc "Notifies a parent workbench LiveView to close an embedded pane."
+  @spec notify_parent_close_pane(Phoenix.LiveView.Socket.t(), String.t() | nil) :: :ok
+  def notify_parent_close_pane(socket, pane_id) do
+    if is_pid(socket.parent_pid) and is_binary(pane_id) do
+      send(socket.parent_pid, {:workbench_close_pane, pane_id})
+    end
+
+    :ok
+  end
 
   @doc "Returns the initial preset catalog (`%{default_preset_id, presets}`)."
   @spec load_presets() :: %{default_preset_id: String.t(), presets: [map()]}
@@ -73,12 +112,12 @@ defmodule HWeb.SessionLive.Workbench do
   @spec open_session_pane(Phoenix.LiveView.Socket.t(), map()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def open_session_pane(socket, params) when is_map(params) do
-    sid = State.non_empty(params[:session_id] || params["session_id"])
+    sid = State.non_empty(Schema.get_field(params, :session_id))
 
     if is_nil(sid) do
       {:noreply, socket}
     else
-      raw_cid = params[:conversation_id] || params["conversation_id"]
+      raw_cid = Schema.get_field(params, :conversation_id)
       catalog_session = socket.assigns.catalog.by_id[sid]
 
       cid =
@@ -95,9 +134,9 @@ defmodule HWeb.SessionLive.Workbench do
         end
 
       if sid == socket.assigns.session_id and cid == socket.assigns.conversation_id do
-        execute_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => "chat"})
+        {:noreply, focus_primary_chat(socket)}
       else
-        position = normalize_open_position(params[:position] || params["position"])
+        position = normalize_open_position(Schema.get_field(params, :position))
 
         args =
           %{
@@ -107,7 +146,7 @@ defmodule HWeb.SessionLive.Workbench do
             "params" => %{"session_id" => sid, "conversation_id" => cid}
           }
           |> maybe_put_chat_anchor(socket.assigns.workspace)
-          |> State.maybe_put("title", State.non_empty(params[:title] || params["title"]))
+          |> State.maybe_put("title", State.non_empty(Schema.get_field(params, :title)))
 
         execute_workspace_action(socket, args)
       end
@@ -280,15 +319,16 @@ defmodule HWeb.SessionLive.Workbench do
   @spec open_file_from_browser(Phoenix.LiveView.Socket.t(), map()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def open_file_from_browser(socket, %{path: path} = payload) when is_binary(path) do
+    base_params = %{
+      "path" => path,
+      "source" => Map.get(payload, :source) || "working",
+      "changed" => Map.get(payload, :changed?) == true,
+      "deleted" => Map.get(payload, :deleted?) == true,
+      "readonly" => false
+    }
+
     pane_params =
-      %{
-        "path" => path,
-        "source" => Map.get(payload, :source) || "working",
-        "changed" => Map.get(payload, :changed?) == true,
-        "deleted" => Map.get(payload, :deleted?) == true,
-        "readonly" => false
-      }
-      |> State.maybe_put("alternate_source", Map.get(payload, :alternate_source))
+      State.maybe_put(base_params, "alternate_source", Map.get(payload, :alternate_source))
 
     args = %{
       "action" => "open_pane",
@@ -319,12 +359,45 @@ defmodule HWeb.SessionLive.Workbench do
     end
   end
 
-  @doc "Focuses the primary `\"chat\"` pane (activating its tab if hidden)."
+  @doc """
+  Focuses the primary `"chat"` pane when entering a session unless the persisted
+  active pane is an in-progress settings view (`"settings"` or `"agent_settings"`).
+  """
+  @spec focus_primary_chat_on_entry(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def focus_primary_chat_on_entry(%{assigns: %{embedded_pane?: true}} = socket), do: socket
+
+  def focus_primary_chat_on_entry(socket) do
+    ws = socket.assigns.workspace
+    active_id = ws["active_pane_id"]
+    active_kind = get_in(ws, ["panes", active_id, "kind"])
+
+    if active_kind in @preserved_entry_pane_kinds do
+      socket
+    else
+      focus_primary_chat(socket)
+    end
+  end
+
+  @doc "Focuses the primary `\"chat\"` pane (activating its tab if hidden) when not already active and visible."
   @spec focus_primary_chat(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def focus_primary_chat(%{assigns: %{embedded_pane?: true}} = socket), do: socket
+
   def focus_primary_chat(socket) do
-    case apply_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => "chat"}) do
-      {:ok, next_socket} -> next_socket
-      {:error, next_socket} -> next_socket
+    ws = socket.assigns.workspace
+
+    case resolve_primary_chat_pane_id(ws) do
+      nil ->
+        socket
+
+      pane_id ->
+        if ws["active_pane_id"] == pane_id and pane_visible?(ws, pane_id) do
+          socket
+        else
+          case apply_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => pane_id}) do
+            {:ok, next_socket} -> next_socket
+            {:error, _err_socket} -> socket
+          end
+        end
     end
   end
 
@@ -355,13 +428,16 @@ defmodule HWeb.SessionLive.Workbench do
       )
       when is_binary(pane_id) and is_binary(target_id) and is_binary(side) do
     args =
-      %{
-        "action" => "move_pane",
-        "pane_id" => pane_id,
-        "target_pane_id" => target_id,
-        "side" => side
-      }
-      |> maybe_put_float("ratio", params["ratio"])
+      maybe_put_float(
+        %{
+          "action" => "move_pane",
+          "pane_id" => pane_id,
+          "target_pane_id" => target_id,
+          "side" => side
+        },
+        "ratio",
+        params["ratio"]
+      )
 
     execute_workspace_action(socket, args)
   end
@@ -400,8 +476,11 @@ defmodule HWeb.SessionLive.Workbench do
   def handle_event("wb_activate_tab", %{"pane_id" => pane_id} = params, socket)
       when is_binary(pane_id) do
     args =
-      %{"action" => "activate_tab", "pane_id" => pane_id}
-      |> maybe_put_bool("focus", params["focus"])
+      maybe_put_bool(
+        %{"action" => "activate_tab", "pane_id" => pane_id},
+        "focus",
+        params["focus"]
+      )
 
     execute_workspace_action(socket, args)
   end
@@ -500,28 +579,30 @@ defmodule HWeb.SessionLive.Workbench do
   def handle_event("wb_apply_preset", %{"preset_id" => preset_id}, socket)
       when is_binary(preset_id) do
     prev_ws = socket.assigns.workspace
-    preset = Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id))
 
-    case preset && WorkspaceLayout.apply_preset(prev_ws, preset) do
-      {:ok, next_ws} ->
-        socket =
-          socket
-          |> assign(workspace: next_ws, error_banner: nil)
-          |> State.sync_derived_assigns()
-          |> maybe_restream_primary_chat(prev_ws, next_ws)
-
-        persist_workspace_command(socket, %{
-          "action" => "apply_preset",
-          "preset_id" => preset_id
-        })
-
-        {:noreply, socket}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, reason)}
-
+    case Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id)) do
       nil ->
         {:noreply, assign(socket, :error_banner, "Workspace preset not found.")}
+
+      preset ->
+        case WorkspaceLayout.apply_preset(prev_ws, preset) do
+          {:ok, next_ws} ->
+            socket =
+              socket
+              |> assign(workspace: next_ws, error_banner: nil)
+              |> State.sync_derived_assigns()
+              |> maybe_restream_primary_chat(prev_ws, next_ws)
+
+            persist_workspace_command(socket, %{
+              "action" => "apply_preset",
+              "preset_id" => preset_id
+            })
+
+            {:noreply, socket}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, reason)}
+        end
     end
   end
 
@@ -559,8 +640,7 @@ defmodule HWeb.SessionLive.Workbench do
     case Backend.set_default_workspace_preset(preset_id) do
       {:ok, %{default_preset_id: default_id}} ->
         {:noreply,
-         socket
-         |> assign(
+         assign(socket,
            workspace_presets: load_presets(),
            error_banner: nil,
            info_banner: "Default layout for new sessions set to #{default_id}."
@@ -576,8 +656,7 @@ defmodule HWeb.SessionLive.Workbench do
     case Backend.delete_workspace_preset(preset_id) do
       {:ok, %{deleted_id: deleted_id}} ->
         {:noreply,
-         socket
-         |> assign(
+         assign(socket,
            workspace_presets: load_presets(),
            error_banner: nil,
            info_banner: "Deleted layout preset #{deleted_id}."
@@ -628,7 +707,7 @@ defmodule HWeb.SessionLive.Workbench do
   end
 
   defp persist_workspace_command(socket, args) do
-    if connected?(socket) and not session_archived?(socket.assigns.session) do
+    if connected?(socket) and not CatalogState.archived?(socket.assigns.session) do
       sid = socket.assigns.session_id
       envelope = Commands.build_envelope(socket, "workspace", args, nil)
 
@@ -658,10 +737,6 @@ defmodule HWeb.SessionLive.Workbench do
     not is_nil(Process.whereis(HWeb.TaskSupervisor)) and
       (Backend.impl() == HWeb.Backend.HTTP or socket.assigns.run_active?)
   end
-
-  defp session_archived?(%{archived: true}), do: true
-  defp session_archived?(%{status: "archived"}), do: true
-  defp session_archived?(_), do: false
 
   defp build_open_pane_args(params) do
     kind = params["kind"]
@@ -781,4 +856,17 @@ defmodule HWeb.SessionLive.Workbench do
       do: Map.put(args, "relative_to", "chat"),
       else: args
   end
+
+  defp resolve_primary_chat_pane_id(%{"panes" => panes}) when is_map(panes) do
+    if Map.has_key?(panes, "chat") do
+      "chat"
+    else
+      Enum.find_value(panes, fn
+        {id, %{"kind" => "chat"}} -> id
+        _ -> nil
+      end)
+    end
+  end
+
+  defp resolve_primary_chat_pane_id(_), do: nil
 end

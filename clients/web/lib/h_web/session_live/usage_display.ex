@@ -4,6 +4,22 @@ defmodule HWeb.SessionLive.UsageDisplay do
   in older documents are unknown, not evidence of complete billing data.
   """
 
+  @doc "Formats token usage (`input` / `output`) with `k`/`m` compact suffixes, or `nil` when zero."
+  @spec summary(term()) :: String.t() | nil
+  def summary(usage) when is_map(usage) do
+    input = usage["input_tokens"] || usage["input"] || 0
+    output = usage["output_tokens"] || usage["output"] || 0
+    total = usage["total_tokens"] || input + output
+
+    if total == 0 and input == 0 and output == 0 do
+      nil
+    else
+      "tokens: #{compact_token_count(input)} in / #{compact_token_count(output)} out"
+    end
+  end
+
+  def summary(_), do: nil
+
   @doc "Returns cost, cache and coverage lines for a conversation usage document."
   @spec details(term()) :: map()
   def details(usage) when is_map(usage) do
@@ -78,4 +94,8 @@ defmodule HWeb.SessionLive.UsageDisplay do
   end
 
   defp valid_count?(value), do: is_integer(value) and value >= 0
+
+  defp compact_token_count(n) when n >= 1_000_000, do: "#{div(n, 1_000_000)}m"
+  defp compact_token_count(n) when n >= 1_000, do: "#{div(n, 1_000)}k"
+  defp compact_token_count(n), do: to_string(n)
 end

@@ -26,7 +26,7 @@ defmodule H.Extensions.Web do
       when is_map(spec) and is_binary(ext_id) and is_binary(pkg_path) do
     static_dir = Path.join([pkg_path, "priv", "static"])
 
-    with [] <- Map.keys(spec) -- @allowed_keys,
+    with :ok <- ensure_allowed_keys(spec, @allowed_keys),
          {:ok, pages} <- validate_list(Map.get(spec, :pages, []), &validate_page(&1, ext_id)),
          {:ok, nav_items} <-
            validate_list(Map.get(spec, :nav_items, []), &validate_nav_item(&1, ext_id)),
@@ -56,9 +56,6 @@ defmodule H.Extensions.Web do
          stylesheets: stylesheets,
          scripts: scripts
        }}
-    else
-      {:error, _} = err -> err
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 
@@ -67,6 +64,15 @@ defmodule H.Extensions.Web do
   @doc "Checks whether `value` matches the web extension slug/ID format."
   @spec valid_slug?(term()) :: boolean()
   def valid_slug?(value), do: is_binary(value) and Regex.match?(@slug_regex, value)
+
+  defp ensure_allowed_keys(map, allowed) do
+    if Map.keys(map) -- allowed == [],
+      do: :ok,
+      else: {:error, :invalid_web_contribution}
+  end
+
+  defp ensure_valid(true), do: :ok
+  defp ensure_valid(false), do: {:error, :invalid_web_contribution}
 
   defp validate_list(list, fun) when is_list(list) do
     list
@@ -87,12 +93,11 @@ defmodule H.Extensions.Web do
   defp validate_page(%{slug: slug, module: mod} = page, ext_id) when is_atom(mod) do
     title = Map.get(page, :title)
 
-    with [] <- Map.keys(page) -- [:slug, :module, :title],
-         true <- valid_slug?(slug),
-         true <- is_nil(title) or (is_binary(title) and String.valid?(title)),
-         true <- Code.ensure_loaded?(mod),
-         true <- function_exported?(mod, :render, 1),
-         true <- valid_optional_page_callbacks?(mod) do
+    with :ok <- ensure_allowed_keys(page, [:slug, :module, :title]),
+         :ok <- ensure_valid(valid_slug?(slug)),
+         :ok <- ensure_valid(is_nil(title) or (is_binary(title) and String.valid?(title))),
+         :ok <- ensure_valid(Code.ensure_loaded?(mod) and function_exported?(mod, :render, 1)),
+         :ok <- ensure_valid(valid_optional_page_callbacks?(mod)) do
       {:ok,
        %{
          ext_id: ext_id,
@@ -101,8 +106,6 @@ defmodule H.Extensions.Web do
          module: mod,
          title: title
        }}
-    else
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 
@@ -121,11 +124,10 @@ defmodule H.Extensions.Web do
 
   defp validate_nav_item(%{id: id, label: label} = item, ext_id) do
     order = Map.get(item, :order, 50)
+    valid_label? = is_binary(label) and byte_size(label) in 1..64 and String.valid?(label)
 
-    with [] <- Map.keys(item) -- [:id, :label, :slug, :path, :order, :section],
-         true <- valid_slug?(id),
-         true <- is_binary(label) and byte_size(label) in 1..64 and String.valid?(label),
-         true <- is_integer(order),
+    with :ok <- ensure_allowed_keys(item, [:id, :label, :slug, :path, :order, :section]),
+         :ok <- ensure_valid(valid_slug?(id) and valid_label? and is_integer(order)),
          {:ok, slug} <- nav_slug(item) do
       section = Map.get(item, :section, {:ext, slug})
 
@@ -138,8 +140,6 @@ defmodule H.Extensions.Web do
          section: section,
          order: order
        }}
-    else
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 
@@ -149,32 +149,29 @@ defmodule H.Extensions.Web do
     if valid_slug?(slug) and path == "/ext/" <> slug do
       {:ok, slug}
     else
-      :error
+      {:error, :invalid_web_contribution}
     end
   end
 
   defp nav_slug(%{slug: slug}) do
-    if valid_slug?(slug), do: {:ok, slug}, else: :error
+    if valid_slug?(slug), do: {:ok, slug}, else: {:error, :invalid_web_contribution}
   end
 
   defp nav_slug(%{path: "/ext/" <> slug}) do
-    if valid_slug?(slug), do: {:ok, slug}, else: :error
+    if valid_slug?(slug), do: {:ok, slug}, else: {:error, :invalid_web_contribution}
   end
 
-  defp nav_slug(_), do: :error
+  defp nav_slug(_), do: {:error, :invalid_web_contribution}
 
   defp validate_sidebar_item(%{id: id, position: pos, module: mod} = item, ext_id)
        when is_atom(mod) do
     fun = Map.get(item, :function, :render)
     order = Map.get(item, :order, 50)
 
-    with [] <- Map.keys(item) -- [:id, :position, :module, :function, :order],
-         true <- valid_slug?(id),
-         true <- valid_sidebar_position?(pos),
-         true <- is_atom(fun),
-         true <- is_integer(order),
-         true <- Code.ensure_loaded?(mod),
-         true <- function_exported?(mod, fun, 1) do
+    with :ok <- ensure_allowed_keys(item, [:id, :position, :module, :function, :order]),
+         :ok <- ensure_valid(valid_slug?(id) and valid_sidebar_position?(pos)),
+         :ok <- ensure_valid(is_atom(fun) and is_integer(order)),
+         :ok <- ensure_valid(Code.ensure_loaded?(mod) and function_exported?(mod, fun, 1)) do
       {:ok,
        %{
          ext_id: ext_id,
@@ -184,8 +181,6 @@ defmodule H.Extensions.Web do
          function: fun,
          order: order
        }}
-    else
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 
@@ -204,12 +199,10 @@ defmodule H.Extensions.Web do
     fun = Map.get(item, :function, :render)
     description = Map.get(item, :description)
 
-    with [] <- Map.keys(item) -- [:id, :title, :module, :function, :description],
-         true <- valid_slug?(id),
-         true <- valid_pane_title?(title),
-         true <- valid_pane_description?(description),
-         true <- is_atom(fun),
-         true <- Code.ensure_loaded?(mod),
+    with :ok <- ensure_allowed_keys(item, [:id, :title, :module, :function, :description]),
+         :ok <- ensure_valid(valid_slug?(id) and valid_pane_title?(title)),
+         :ok <- ensure_valid(valid_pane_description?(description) and is_atom(fun)),
+         :ok <- ensure_valid(Code.ensure_loaded?(mod)),
          {:ok, kind} <- resolve_pane_kind(mod, fun, explicit_function?) do
       {:ok,
        %{
@@ -221,8 +214,6 @@ defmodule H.Extensions.Web do
          kind: kind,
          description: description
        }}
-    else
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 
@@ -254,7 +245,7 @@ defmodule H.Extensions.Web do
         {:ok, :live_component}
 
       true ->
-        :error
+        {:error, :invalid_web_contribution}
     end
   end
 
@@ -272,13 +263,11 @@ defmodule H.Extensions.Web do
   end
 
   defp validate_asset(rel_path, ext_id, static_dir, allowed_exts, url_key) do
-    with true <- valid_rel_path?(rel_path),
-         true <- Path.extname(rel_path) in allowed_exts,
+    with :ok <- ensure_valid(valid_rel_path?(rel_path)),
+         :ok <- ensure_valid(Path.extname(rel_path) in allowed_exts),
          :ok <- verify_static_regular_file(static_dir, rel_path) do
       url_path = "/ext-assets/#{ext_id}/#{rel_path}"
       {:ok, Map.put(%{ext_id: ext_id, file: rel_path}, url_key, url_path)}
-    else
-      _ -> {:error, :invalid_web_contribution}
     end
   end
 

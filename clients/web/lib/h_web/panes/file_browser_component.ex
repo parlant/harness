@@ -13,7 +13,7 @@ defmodule HWeb.Panes.FileBrowserComponent do
 
   use HWeb, :live_component
 
-  alias HWeb.{Backend, ReviewNavigation}
+  alias HWeb.{Backend, CatalogState, ReviewNavigation}
   alias HWeb.ReviewLive.{Components, State}
 
   @optional %{
@@ -55,7 +55,7 @@ defmodule HWeb.Panes.FileBrowserComponent do
     assigns = Map.merge(@optional, assigns)
     tab = normalize_tab(assigns.initial_tab)
     commit = normalize_commit(assigns.initial_commit)
-    archived? = session_archived?(assigns.session)
+    archived? = CatalogState.archived?(assigns.session)
     init_key = {assigns.session_id, tab, commit}
 
     socket =
@@ -75,7 +75,13 @@ defmodule HWeb.Panes.FileBrowserComponent do
 
     socket =
       if socket.assigns[:browser_init_key] != init_key do
-        init_browser_state(socket, assigns.session_id, tab, commit, archived?, init_key)
+        init_browser_state(socket, %{
+          session_id: assigns.session_id,
+          tab: tab,
+          commit: commit,
+          archived?: archived?,
+          init_key: init_key
+        })
       else
         assign_new(socket, :archived?, fn -> archived? end)
       end
@@ -402,7 +408,10 @@ defmodule HWeb.Panes.FileBrowserComponent do
     """
   end
 
-  defp init_browser_state(socket, session_id, "files", nil, archived?, init_key) do
+  defp init_browser_state(
+         socket,
+         %{session_id: session_id, tab: "files", commit: nil, archived?: archived?, init_key: key}
+       ) do
     if Backend.impl() == HWeb.Backend.HTTP and connected?(socket) and
          not is_nil(Process.whereis(HWeb.TaskSupervisor)) do
       dom_id = socket.assigns.id
@@ -412,11 +421,11 @@ defmodule HWeb.Panes.FileBrowserComponent do
           HWeb.TaskSupervisor,
           __MODULE__,
           :fetch_initial_root_dir,
-          [dom_id, session_id, init_key]
+          [dom_id, session_id, key]
         )
 
       assign(socket,
-        browser_init_key: init_key,
+        browser_init_key: key,
         review: State.new(),
         archived?: archived?,
         loading_initial?: true
@@ -426,7 +435,7 @@ defmodule HWeb.Panes.FileBrowserComponent do
       {review, next_archived?} = State.apply_root_dir_result(State.new(), result, archived?)
 
       assign(socket,
-        browser_init_key: init_key,
+        browser_init_key: key,
         review: review,
         archived?: next_archived?,
         loading_initial?: false
@@ -434,14 +443,17 @@ defmodule HWeb.Panes.FileBrowserComponent do
     end
   end
 
-  defp init_browser_state(socket, session_id, tab, commit, archived?, init_key) do
+  defp init_browser_state(
+         socket,
+         %{session_id: session_id, tab: tab, commit: commit, archived?: archived?, init_key: key}
+       ) do
     cursor = %ReviewNavigation{tab: tab, commit: commit}
 
     {review, next_archived?} =
       State.restore_cursor(State.new(), session_id, archived?, cursor)
 
     assign(socket,
-      browser_init_key: init_key,
+      browser_init_key: key,
       review: review,
       archived?: next_archived?,
       loading_initial?: false
@@ -474,10 +486,6 @@ defmodule HWeb.Panes.FileBrowserComponent do
 
   defp normalize_commit(commit) when is_binary(commit) and commit != "", do: commit
   defp normalize_commit(_), do: nil
-
-  defp session_archived?(%{archived: true}), do: true
-  defp session_archived?(%{status: "archived"}), do: true
-  defp session_archived?(_), do: false
 
   defp commit_base_label("empty"), do: "Changes in the initial commit"
 

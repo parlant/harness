@@ -470,13 +470,23 @@ defmodule HWeb.SessionLive.Commands do
          |> Composer.clear_composer_and_draft()}
 
       parent ->
-        {:noreply,
-         socket
-         |> Composer.clear_composer_and_draft()
-         |> State.unsubscribe_current()
-         |> push_navigate(
-           to: ~p"/sessions/#{parent.session_id}/conversations/#{parent.conversation_id}"
-         )}
+        if Map.get(socket.assigns, :embedded_pane?, false) do
+          notify_parent_open_session(
+            socket,
+            parent.session_id,
+            to_string(parent.conversation_id)
+          )
+
+          {:noreply, Composer.clear_composer_and_draft(socket)}
+        else
+          {:noreply,
+           socket
+           |> Composer.clear_composer_and_draft()
+           |> State.unsubscribe_current()
+           |> push_navigate(
+             to: ~p"/sessions/#{parent.session_id}/conversations/#{parent.conversation_id}"
+           )}
+        end
     end
   end
 
@@ -747,61 +757,15 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/dequeue", _arg, request_id) do
-    ids =
-      socket.assigns.inbox
-      |> Enum.map(& &1["submission_id"])
-      |> Enum.flat_map(fn
-        id when is_integer(id) and id > 0 ->
-          [id]
+    case queued_submission_ids(socket.assigns.inbox) do
+      [] ->
+        {:noreply,
+         socket
+         |> assign(error_banner: nil, info_banner: "No queued prompts to withdraw.")
+         |> Composer.clear_composer_and_draft()}
 
-        id when is_binary(id) ->
-          case Integer.parse(id) do
-            {n, ""} when n > 0 -> [n]
-            _ -> []
-          end
-
-        _ ->
-          []
-      end)
-
-    if ids == [] do
-      {:noreply,
-       socket
-       |> assign(error_banner: nil, info_banner: "No queued prompts to withdraw.")
-       |> Composer.clear_composer_and_draft()}
-    else
-      envelope = build_envelope(socket, "withdraw", %{"submission_ids" => ids}, request_id)
-
-      case Backend.execute_command(socket.assigns.session_id, envelope) do
-        {:ok, receipt} ->
-          withdrawn = Map.get(receipt, :withdrawn, [])
-
-          restored =
-            withdrawn
-            |> Enum.map(fn item ->
-              Composer.extract_entry_plain_text(%{"content" => item["content"]})
-            end)
-            |> Enum.reject(&(&1 in [nil, ""]))
-            |> Enum.join("\n\n")
-
-          socket =
-            assign(socket,
-              error_banner: nil,
-              info_banner: "Withdrew #{length(ids)} queued prompt(s)."
-            )
-
-          socket =
-            if restored != "" do
-              Composer.set_composer_draft(socket, restored, open_reply?: true)
-            else
-              Composer.clear_composer_and_draft(socket)
-            end
-
-          {:noreply, socket}
-
-        {:error, reason} ->
-          {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-      end
+      ids ->
+        withdraw_queued_prompts(socket, ids, request_id)
     end
   end
 
@@ -881,55 +845,10 @@ defmodule HWeb.SessionLive.Commands do
     else
       case String.downcase(arg) do
         v when v in ["off", "false", "unarchive", "restore"] ->
-          case Backend.archive_session(socket.assigns.session_id, %{"archived" => false}) do
-            {:ok, %{session: updated}} ->
-              normalized = CatalogState.normalize_session(updated)
-
-              {:noreply,
-               socket
-               |> assign(
-                 session: normalized,
-                 error_banner: nil,
-                 info_banner: "Session restored from archive."
-               )
-               |> State.apply_session_to_catalog(normalized)
-               |> Composer.clear_composer_and_draft()}
-
-            {:error, reason} ->
-              {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-          end
+          unarchive_from_slash(socket)
 
         v when v in ["", "on", "true", "force", "stop"] ->
-          stop? = v in ["force", "stop"]
-
-          case Backend.archive_session(socket.assigns.session_id, %{
-                 "archived" => true,
-                 "stop" => stop?
-               }) do
-            {:ok, _} ->
-              if Map.get(socket.assigns, :embedded_pane?, false) do
-                if is_pid(socket.parent_pid) do
-                  send(
-                    socket.parent_pid,
-                    {:workbench_close_pane, socket.assigns.embedded_pane_id}
-                  )
-                end
-
-                {:noreply,
-                 socket
-                 |> Composer.clear_composer_and_draft()
-                 |> State.unsubscribe_current()}
-              else
-                {:noreply,
-                 socket
-                 |> Composer.clear_composer_and_draft()
-                 |> State.unsubscribe_current()
-                 |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
-              end
-
-            {:error, reason} ->
-              {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-          end
+          archive_from_slash(socket, v in ["force", "stop"])
 
         _ ->
           {:noreply, assign(socket, :error_banner, "Usage: /archive [force|off]")}
@@ -958,13 +877,12 @@ defmodule HWeb.SessionLive.Commands do
           Phoenix.LiveView.Socket.t()
   def navigate_or_switch_conversation(socket, target_cid) when is_binary(target_cid) do
     if Map.get(socket.assigns, :embedded_pane?, false) do
-      if is_pid(socket.parent_pid) do
-        send(
-          socket.parent_pid,
-          {:workbench_update_chat_pane, socket.assigns.embedded_pane_id,
-           socket.assigns.session_id, target_cid}
-        )
-      end
+      Workbench.notify_parent_update_chat_branch(
+        socket,
+        socket.assigns.embedded_pane_id,
+        socket.assigns.session_id,
+        target_cid
+      )
 
       State.reset_for_conversation_switch(socket, target_cid)
     else
@@ -981,13 +899,11 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   defp notify_parent_open_session(socket, session_id, conversation_id) do
-    if is_pid(socket.parent_pid) do
-      send(
-        socket.parent_pid,
-        {:workbench_open_session_pane,
-         %{session_id: session_id, conversation_id: conversation_id, position: "tab"}}
-      )
-    end
+    Workbench.notify_parent_open_session(socket, %{
+      session_id: session_id,
+      conversation_id: conversation_id,
+      position: "tab"
+    })
   end
 
   defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, _position) do
@@ -1006,6 +922,89 @@ defmodule HWeb.SessionLive.Commands do
          ) do
       {:ok, %{items: [latest | _]}} -> latest.id
       _ -> nil
+    end
+  end
+
+  defp queued_submission_ids(inbox) do
+    Enum.flat_map(inbox, fn item ->
+      case parse_pos_int(item["submission_id"]) do
+        {:ok, id} -> [id]
+        :error -> []
+      end
+    end)
+  end
+
+  defp withdraw_queued_prompts(socket, ids, request_id) do
+    envelope = build_envelope(socket, "withdraw", %{"submission_ids" => ids}, request_id)
+
+    case Backend.execute_command(socket.assigns.session_id, envelope) do
+      {:ok, receipt} ->
+        restored =
+          receipt
+          |> Map.get(:withdrawn, [])
+          |> Enum.map(&Composer.extract_entry_plain_text(%{"content" => &1["content"]}))
+          |> Enum.reject(&(&1 in [nil, ""]))
+          |> Enum.join("\n\n")
+
+        socket =
+          assign(socket,
+            error_banner: nil,
+            info_banner: "Withdrew #{length(ids)} queued prompt(s)."
+          )
+
+        next_socket =
+          if restored != "",
+            do: Composer.set_composer_draft(socket, restored, open_reply?: true),
+            else: Composer.clear_composer_and_draft(socket)
+
+        {:noreply, next_socket}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+    end
+  end
+
+  defp unarchive_from_slash(socket) do
+    case Backend.archive_session(socket.assigns.session_id, %{"archived" => false}) do
+      {:ok, %{session: updated}} ->
+        normalized = CatalogState.normalize_session(updated)
+
+        {:noreply,
+         socket
+         |> assign(
+           session: normalized,
+           error_banner: nil,
+           info_banner: "Session restored from archive."
+         )
+         |> State.apply_session_to_catalog(normalized)
+         |> Composer.clear_composer_and_draft()}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+    end
+  end
+
+  defp archive_from_slash(socket, stop?) do
+    case Backend.archive_session(socket.assigns.session_id, %{
+           "archived" => true,
+           "stop" => stop?
+         }) do
+      {:ok, _} ->
+        socket =
+          socket
+          |> Composer.clear_composer_and_draft()
+          |> State.unsubscribe_current()
+
+        if Map.get(socket.assigns, :embedded_pane?, false) do
+          Workbench.notify_parent_close_pane(socket, socket.assigns.embedded_pane_id)
+          {:noreply, socket}
+        else
+          {:noreply,
+           push_navigate(socket, to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
+        end
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
     end
   end
 end

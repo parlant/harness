@@ -8,15 +8,16 @@ defmodule HWeb.SessionLive.PaneComponents do
 
   use HWeb, :html
 
-  alias HWeb.{Extensions, FilePane, InboxFilter, ReviewPath}
+  alias HWeb.{CatalogState, DynamicWorkbench, Extensions, FilePane, InboxFilter, ReviewPath}
   alias HWeb.Panes.FileBrowserComponent
+  alias HWeb.SessionLive.State
 
   @doc "Returns true when `pane` is the primary URL-anchored `\"chat\"` pane."
   @spec primary_chat_pane?(map(), String.t(), String.t()) :: boolean()
   def primary_chat_pane?(%{"id" => "chat", "params" => params}, session_id, conversation_id)
       when is_map(params) do
-    param_sid = non_empty(params["session_id"])
-    param_cid = non_empty(params["conversation_id"])
+    param_sid = State.non_empty(params["session_id"])
+    param_cid = State.non_empty(params["conversation_id"])
 
     (is_nil(param_sid) or param_sid == session_id) and
       (is_nil(param_cid) or param_cid == conversation_id)
@@ -34,15 +35,16 @@ defmodule HWeb.SessionLive.PaneComponents do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "chat"
-    target_sid = non_empty(params["session_id"]) || assigns.session_id
+    target_sid = State.non_empty(params["session_id"]) || assigns.session_id
 
     target_cid =
-      non_empty(params["conversation_id"]) ||
+      State.non_empty(params["conversation_id"]) ||
         if(target_sid == assigns.session_id, do: assigns.conversation_id, else: "1")
 
     assigns =
       assign(assigns,
-        dom_id: "wb-chat-live-" <> dom_safe_id(pane_id),
+        pane_id: pane_id,
+        dom_id: "wb-chat-live-" <> DynamicWorkbench.dom_safe_id(pane_id),
         live_session: %{
           "embedded_pane" => true,
           "pane_id" => pane_id,
@@ -52,7 +54,9 @@ defmodule HWeb.SessionLive.PaneComponents do
       )
 
     ~H"""
-    {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
+    <div id={@dom_id <> "-wrap"} class="wb-embedded-session-wrap" data-chat-pane={@pane_id}>
+      {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
+    </div>
     """
   end
 
@@ -65,7 +69,7 @@ defmodule HWeb.SessionLive.PaneComponents do
 
   def file_browser_pane(assigns) do
     params = assigns.pane["params"] || %{}
-    dom_id = "wb-fb-" <> dom_safe_id(assigns.pane["id"] || "files")
+    dom_id = "wb-fb-" <> DynamicWorkbench.dom_safe_id(assigns.pane["id"] || "files")
 
     assigns =
       assign(assigns,
@@ -103,12 +107,12 @@ defmodule HWeb.SessionLive.PaneComponents do
     pane_id = pane["id"] || "preview"
     raw_path = params["path"]
     path = if is_binary(raw_path) and ReviewPath.valid?(raw_path), do: raw_path
-    source = non_empty(params["source"]) || "working"
+    source = State.non_empty(params["source"]) || "working"
 
     alternate_source =
-      non_empty(params["alternate_source"]) || if(source == "working", do: "head")
+      State.non_empty(params["alternate_source"]) || if(source == "working", do: "head")
 
-    archived? = session_archived?(assigns.session)
+    archived? = CatalogState.archived?(assigns.session)
     readonly? = params["readonly"] == true or archived? or source != "working"
 
     full_review_path =
@@ -123,7 +127,7 @@ defmodule HWeb.SessionLive.PaneComponents do
       end
 
     primary_review_dom? = pane_id == "preview"
-    dom_id = dom_safe_id(pane_id)
+    dom_id = DynamicWorkbench.dom_safe_id(pane_id)
 
     assigns =
       assign(assigns,
@@ -223,8 +227,7 @@ defmodule HWeb.SessionLive.PaneComponents do
       end
 
     pane_context =
-      assigns.sidebar_context
-      |> Map.merge(%{
+      Map.merge(assigns.sidebar_context, %{
         pane_id: pane["id"],
         params: params,
         workspace: assigns.workspace,
@@ -237,7 +240,7 @@ defmodule HWeb.SessionLive.PaneComponents do
         pane_slug: pane_slug,
         resolved: resolved,
         pane_context: pane_context,
-        dom_id: "wb-ext-" <> dom_safe_id(pane["id"] || "ext")
+        dom_id: "wb-ext-" <> DynamicWorkbench.dom_safe_id(pane["id"] || "ext")
       )
 
     ~H"""
@@ -288,12 +291,12 @@ defmodule HWeb.SessionLive.PaneComponents do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "workspaces"
-    env_id = non_empty(params["env_id"]) || (assigns.session && assigns.session.env_id)
-    path = non_empty(params["path"]) || (assigns.session && assigns.session.cwd) || ""
+    env_id = State.non_empty(params["env_id"]) || (assigns.session && assigns.session.env_id)
+    path = State.non_empty(params["path"]) || (assigns.session && assigns.session.cwd) || ""
 
     assigns =
       assign(assigns,
-        dom_id: "wb-ws-live-" <> dom_safe_id(pane_id),
+        dom_id: "wb-ws-live-" <> DynamicWorkbench.dom_safe_id(pane_id),
         live_session: %{
           "embedded_pane" => true,
           "pane_id" => pane_id,
@@ -322,11 +325,11 @@ defmodule HWeb.SessionLive.PaneComponents do
 
     assigns =
       assign(assigns,
-        dom_id: "wb-settings-live-" <> dom_safe_id(pane_id),
+        dom_id: "wb-settings-live-" <> DynamicWorkbench.dom_safe_id(pane_id),
         live_session: %{
           "pane_id" => pane_id,
-          "tab" => non_empty(params["tab"]),
-          "provider" => non_empty(params["provider"]),
+          "tab" => State.non_empty(params["tab"]),
+          "provider" => State.non_empty(params["provider"]),
           "return_to" => return_to
         }
       )
@@ -360,19 +363,4 @@ defmodule HWeb.SessionLive.PaneComponents do
   defp source_label("working"), do: "Working file"
   defp source_label("head"), do: "HEAD"
   defp source_label(_commit), do: "Commit file"
-
-  defp session_archived?(%{archived: true}), do: true
-  defp session_archived?(%{status: "archived"}), do: true
-  defp session_archived?(_), do: false
-
-  defp non_empty(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp non_empty(_), do: nil
-
-  defp dom_safe_id(id) when is_binary(id) do
-    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
-  end
 end

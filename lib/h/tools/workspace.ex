@@ -76,6 +76,7 @@ defmodule H.Tools.Workspace do
     end
   end
 
+  @impl true
   def execute(_args, _context) do
     error_output("invalid_arguments", "Workspace tool arguments and context must be maps.")
   end
@@ -123,8 +124,7 @@ defmodule H.Tools.Workspace do
   defp build_request(%{"op" => "arrange", "action" => action} = args)
        when action in @arrange_actions do
     action_args =
-      args
-      |> Map.take([
+      Map.take(args, [
         "action",
         "pane_id",
         "target_pane_id",
@@ -152,33 +152,33 @@ defmodule H.Tools.Workspace do
   end
 
   defp normalize_open_pane_params(args) do
-    raw_params =
-      case Map.get(args, "params") do
-        nil -> %{}
-        map when is_map(map) -> map
-        _ -> :invalid
+    with {:ok, raw_params} <- fetch_optional_object(args, "params") do
+      maybe_normalize_preview_path(args, raw_params)
+    end
+  end
+
+  defp fetch_optional_object(map, key) do
+    case Map.get(map, key) do
+      nil -> {:ok, %{}}
+      obj when is_map(obj) and not is_struct(obj) -> {:ok, obj}
+      _ -> {:error, "invalid_arguments", "#{key} must be a JSON object."}
+    end
+  end
+
+  defp maybe_normalize_preview_path(args, raw_params) do
+    if args["kind"] == "file_preview" or is_binary(Map.get(args, "path")) do
+      case Map.get(args, "path") || Map.get(raw_params, "path") do
+        nil ->
+          {:ok, raw_params}
+
+        path ->
+          case normalize_safe_relative_path(path) do
+            {:ok, safe_path} -> {:ok, Map.put(raw_params, "path", safe_path)}
+            {:error, msg} -> {:error, "invalid_path", msg}
+          end
       end
-
-    cond do
-      raw_params == :invalid ->
-        {:error, "invalid_arguments", "params must be a JSON object."}
-
-      args["kind"] == "file_preview" or is_binary(Map.get(args, "path")) ->
-        raw_path = Map.get(args, "path") || Map.get(raw_params, "path")
-
-        case raw_path do
-          nil ->
-            {:ok, raw_params}
-
-          path ->
-            case normalize_safe_relative_path(path) do
-              {:ok, safe_path} -> {:ok, Map.put(raw_params, "path", safe_path)}
-              {:error, msg} -> {:error, "invalid_path", msg}
-            end
-        end
-
-      true ->
-        {:ok, raw_params}
+    else
+      {:ok, raw_params}
     end
   end
 

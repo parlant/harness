@@ -5,7 +5,7 @@ defmodule HWeb.ProviderConfigController do
   """
   use HWeb, :controller
 
-  alias HWeb.Backend
+  alias HWeb.{Auth, Backend}
 
   def create(conn, %{"provider" => params} = raw_params) when is_map(params) do
     return_to = raw_params["return_to"] || params["return_to"]
@@ -14,12 +14,12 @@ defmodule HWeb.ProviderConfigController do
       :ok ->
         conn
         |> put_flash(:info, "Provider configuration saved for the next daemon restart.")
-        |> redirect(to: safe_return_to(return_to, ~p"/settings"))
+        |> redirect(to: Auth.session_return_to(return_to, ~p"/settings"))
 
       {:error, reason} ->
         conn
         |> put_flash(:error, message(reason))
-        |> redirect(to: safe_return_to(return_to, edit_path(params["id"])))
+        |> redirect(to: Auth.session_return_to(return_to, edit_path(params["id"])))
     end
   end
 
@@ -28,11 +28,11 @@ defmodule HWeb.ProviderConfigController do
 
     conn
     |> put_flash(:error, message(:invalid_provider_config))
-    |> redirect(to: safe_return_to(return_to, ~p"/settings/providers/new"))
+    |> redirect(to: Auth.session_return_to(return_to, ~p"/settings/providers/new"))
   end
 
   def remove(conn, params) when is_map(params) do
-    target = safe_return_to(params["return_to"], ~p"/settings")
+    target = Auth.session_return_to(params["return_to"], ~p"/settings")
 
     payload = %{
       "id" => params["provider_id"] || params["id"],
@@ -51,18 +51,6 @@ defmodule HWeb.ProviderConfigController do
         |> redirect(to: target)
     end
   end
-
-  defp safe_return_to(rt, fallback) when is_binary(rt) do
-    if String.starts_with?(rt, "/sessions/") and
-         not String.starts_with?(rt, "//") and
-         not String.contains?(rt, ["\\", "\r", "\n", "\t"]) do
-      rt
-    else
-      fallback
-    end
-  end
-
-  defp safe_return_to(_rt, fallback), do: fallback
 
   defp edit_path(id) when is_binary(id) and id != "" do
     if Regex.match?(~r/\A[a-z][a-z0-9_-]{0,31}\z/, id) do

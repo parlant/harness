@@ -15,7 +15,7 @@ defmodule HWeb.SessionLive.Composer do
     ]
 
   alias HWeb.{Backend, ComposerAttachment, InboxFilter, SlashCommands, Transcript}
-  alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State}
+  alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State, Workbench}
 
   @doc "True when the current session is an untouched root with no transcript or tasks."
   @spec empty_root_session?(Phoenix.LiveView.Socket.t()) :: boolean()
@@ -369,13 +369,11 @@ defmodule HWeb.SessionLive.Composer do
               |> clear_composer_and_draft(preserve_saved?: true)
 
             if Map.get(socket.assigns, :embedded_pane?, false) do
-              if is_pid(socket.parent_pid) do
-                send(
-                  socket.parent_pid,
-                  {:workbench_open_session_pane,
-                   %{session_id: new_sid, conversation_id: "1", position: "tab"}}
-                )
-              end
+              Workbench.notify_parent_open_session(socket, %{
+                session_id: new_sid,
+                conversation_id: "1",
+                position: "tab"
+              })
 
               {:noreply, socket}
             else

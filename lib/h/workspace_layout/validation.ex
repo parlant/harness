@@ -71,12 +71,13 @@ defmodule H.WorkspaceLayout.Validation do
       "preset_id" => "default",
       "active_pane_id" => "chat",
       "panes" => %{
-        "chat" => default_pane("chat", "chat", "Chat", false, %{}),
-        "sidebar" => default_pane("sidebar", "sidebar", "Session details", true, %{}),
-        "conversations" =>
-          default_pane("conversations", "conversations", "Conversations", true, %{}),
+        "chat" => default_pane("chat", "chat", "Chat", closable: false),
+        "sidebar" => default_pane("sidebar", "sidebar", "Session details"),
+        "conversations" => default_pane("conversations", "conversations", "Conversations"),
         "inbox" =>
-          default_pane("inbox", "inbox", "Sessions", true, %{"scope" => "folder", "mode" => "all"})
+          default_pane("inbox", "inbox", "Sessions",
+            params: %{"scope" => "folder", "mode" => "all"}
+          )
       },
       "root" => %{
         "type" => "split",
@@ -110,7 +111,7 @@ defmodule H.WorkspaceLayout.Validation do
       "version" => @version,
       "preset_id" => "focused-chat",
       "active_pane_id" => "chat",
-      "panes" => %{"chat" => default_pane("chat", "chat", "Chat", false, %{})},
+      "panes" => %{"chat" => default_pane("chat", "chat", "Chat", closable: false)},
       "root" => default_leaf("chat"),
       "floating" => []
     }
@@ -226,8 +227,14 @@ defmodule H.WorkspaceLayout.Validation do
 
   def apply_preset(_current_layout, _preset), do: {:error, "preset must be a map"}
 
-  defp default_pane(id, kind, title, closable, params) do
-    %{"id" => id, "kind" => kind, "title" => title, "closable" => closable, "params" => params}
+  defp default_pane(id, kind, title, opts \\ []) do
+    %{
+      "id" => id,
+      "kind" => kind,
+      "title" => title,
+      "closable" => Keyword.get(opts, :closable, true),
+      "params" => Keyword.get(opts, :params, %{})
+    }
   end
 
   defp default_leaf(pane_id) do

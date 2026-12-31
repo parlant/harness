@@ -143,8 +143,7 @@ defmodule H.WorkspaceLayout.Reducer do
           next_root = Tree.activate_leaf_tab(layout["root"], pane_id)
           next_active = if focus, do: pane_id, else: layout["active_pane_id"]
 
-          %{layout | "root" => next_root, "active_pane_id" => next_active}
-          |> Validation.validate()
+          Validation.validate(%{layout | "root" => next_root, "active_pane_id" => next_active})
       end
     end
   end
@@ -198,8 +197,9 @@ defmodule H.WorkspaceLayout.Reducer do
   end
 
   defp reduce_action(layout, %{action: "update_pane_params", pane_id: pane_id} = args) do
-    with {:ok, updated_layout} <-
-           update_pane_entry(layout, pane_id, args, args.replace_params) do
+    params_mode = if args.replace_params, do: :replace, else: :merge
+
+    with {:ok, updated_layout} <- update_pane_entry(layout, pane_id, args, params_mode) do
       Validation.validate(updated_layout)
     end
   end
@@ -399,9 +399,14 @@ defmodule H.WorkspaceLayout.Reducer do
     end)
   end
 
-  defp update_pane_entry(layout, pane_id, args, replace?) do
+  defp update_pane_entry(layout, pane_id, args, params_mode)
+       when params_mode in [:merge, :replace] do
     with {:ok, pane} <- fetch_open_pane(layout, pane_id) do
-      merged_params = if replace?, do: args.params, else: Map.merge(pane["params"], args.params)
+      merged_params =
+        case params_mode do
+          :replace -> args.params
+          :merge -> Map.merge(pane["params"], args.params)
+        end
 
       with {:ok, clean_params} <- Validation.validate_params(merged_params) do
         updated_pane = pane |> Map.put("params", clean_params) |> maybe_put_title(args)
@@ -411,7 +416,7 @@ defmodule H.WorkspaceLayout.Reducer do
   end
 
   defp update_existing_open_pane(layout, pane_id, args) do
-    with {:ok, updated_layout} <- update_pane_entry(layout, pane_id, args, false),
+    with {:ok, updated_layout} <- update_pane_entry(layout, pane_id, args, :merge),
          {:ok, next_layout} <- maybe_reposition_existing_pane(updated_layout, pane_id, args) do
       next_layout
       |> maybe_focus_pane(pane_id, args.focus)

@@ -85,6 +85,7 @@ defmodule HWeb.Backend.HTTP.Transport do
       |> maybe_put_finch(extra, cfg.req_opts)
       |> Kernel.++(Keyword.drop(extra, [:bearer?, :headers]))
       |> Kernel.++(cfg.req_opts || [])
+      |> normalize_finch_option()
 
     if cfg.unix_socket do
       Keyword.put(base, :unix_socket, cfg.unix_socket)
@@ -270,13 +271,24 @@ defmodule HWeb.Backend.HTTP.Transport do
   defp maybe_put_finch(base, extra, cfg_opts) do
     cfg_list = cfg_opts || []
 
-    if Keyword.has_key?(extra, :finch) or Keyword.has_key?(cfg_list, :finch) do
+    if Keyword.has_key?(extra, :finch) or Keyword.has_key?(cfg_list, :finch) or
+         Keyword.has_key?(extra, :connect_options) or Keyword.has_key?(cfg_list, :connect_options) do
       base
     else
       case ensure_finch_pool() do
         nil -> base
-        finch_name -> Keyword.put(base, :finch, finch_name)
+        finch_name -> Keyword.put(base, :finch, name: finch_name)
       end
+    end
+  end
+
+  defp normalize_finch_option(opts) do
+    case Keyword.fetch(opts, :finch) do
+      {:ok, name} when is_atom(name) and not is_nil(name) and not is_boolean(name) ->
+        Keyword.put(opts, :finch, name: name)
+
+      _ ->
+        opts
     end
   end
 

@@ -8,7 +8,7 @@ defmodule HWeb.SessionLive.DirectoryPicker do
   import Phoenix.LiveView, only: [push_navigate: 2]
 
   alias HWeb.{Backend, InboxFilter}
-  alias HWeb.SessionLive.State
+  alias HWeb.SessionLive.{State, Workbench}
 
   @type t :: %__MODULE__{
           open?: boolean(),
@@ -129,13 +129,11 @@ defmodule HWeb.SessionLive.DirectoryPicker do
           new_sid = new_session.session_id
 
           if Map.get(socket.assigns, :embedded_pane?, false) do
-            if is_pid(socket.parent_pid) do
-              send(
-                socket.parent_pid,
-                {:workbench_open_session_pane,
-                 %{session_id: new_sid, conversation_id: "1", position: "tab"}}
-              )
-            end
+            Workbench.notify_parent_open_session(socket, %{
+              session_id: new_sid,
+              conversation_id: "1",
+              position: "tab"
+            })
 
             {:noreply, close_fork_picker(socket)}
           else

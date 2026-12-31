@@ -16,7 +16,7 @@ defmodule HWeb.SessionLive.DialogComponents do
     SlashCommands
   }
 
-  alias HWeb.SessionLive.{AgentModal, State, TreeState}
+  alias HWeb.SessionLive.{AgentModal, TreeState}
 
   @tree_filter_modes [
     {"default", "Default"},
@@ -47,18 +47,6 @@ defmodule HWeb.SessionLive.DialogComponents do
     <Layouts.panel id={@id_prefix <> "tool-inspection"} title={@title} wide>
       <.tool_inspection_body tool_inspection={@tool_inspection} />
     </Layouts.panel>
-    """
-  end
-
-  attr :tool_inspection, :map, default: nil
-
-  defp tool_inspection_body(assigns) do
-    ~H"""
-    <ConversationComponents.tool_inspection
-      :if={@tool_inspection}
-      inspection={@tool_inspection}
-    />
-    <p :if={is_nil(@tool_inspection)} class="muted">Tool call details are no longer available.</p>
     """
   end
 
@@ -228,6 +216,100 @@ defmodule HWeb.SessionLive.DialogComponents do
         <button type="button" class="btn" data-close-panel>Done</button>
       </:actions>
     </AgentSettingsComponents.dialog>
+    """
+  end
+
+  attr :tree, TreeState, required: true
+  attr :session_id, :string, required: true
+  attr :session, :map, default: nil
+  attr :inbox_filter, InboxFilter, required: true
+  attr :from_inbox?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
+  attr :embedded_pane?, :boolean, default: false
+
+  def session_tree_pane(assigns) do
+    assigns = assign_session_tree_derived(assigns)
+
+    ~H"""
+    <div id={@id_prefix <> "session-tree-panel"} class="wb-utility-pane wb-session-tree-pane">
+      <.session_tree_body
+        tree={@tree}
+        session_id={@session_id}
+        inbox_filter={@inbox_filter}
+        from_inbox?={@from_inbox?}
+        id_prefix={@id_prefix}
+        embedded_pane?={@embedded_pane?}
+        filter_modes={@filter_modes}
+        can_fork?={@can_fork?}
+        search_form={@search_form}
+      />
+    </div>
+    """
+  end
+
+  attr :tree, TreeState, required: true
+  attr :session_id, :string, required: true
+  attr :session, :map, default: nil
+  attr :inbox_filter, InboxFilter, required: true
+  attr :from_inbox?, :boolean, default: false
+  attr :id_prefix, :string, default: ""
+  attr :embedded_pane?, :boolean, default: false
+
+  def session_tree_panel(assigns) do
+    assigns = assign_session_tree_derived(assigns)
+
+    ~H"""
+    <Layouts.panel id={@id_prefix <> "session-tree-panel"} title="Session tree" wide>
+      <.session_tree_body
+        tree={@tree}
+        session_id={@session_id}
+        inbox_filter={@inbox_filter}
+        from_inbox?={@from_inbox?}
+        id_prefix={@id_prefix}
+        embedded_pane?={@embedded_pane?}
+        filter_modes={@filter_modes}
+        can_fork?={@can_fork?}
+        search_form={@search_form}
+      />
+    </Layouts.panel>
+    """
+  end
+
+  attr :id_prefix, :string, default: ""
+
+  def slash_commands_help_pane(assigns) do
+    assigns = assign(assigns, :commands, SlashCommands.all())
+
+    ~H"""
+    <div id={@id_prefix <> "slash-commands-help"} class="wb-utility-pane wb-slash-help-pane">
+      <.slash_commands_help_body commands={@commands} id_prefix={@id_prefix} />
+    </div>
+    """
+  end
+
+  attr :id_prefix, :string, default: ""
+
+  def slash_commands_help_panel(assigns) do
+    assigns = assign(assigns, :commands, SlashCommands.all())
+
+    ~H"""
+    <Layouts.panel id={@id_prefix <> "slash-commands-help"} title="Slash commands" wide>
+      <.slash_commands_help_body commands={@commands} id_prefix={@id_prefix} />
+    </Layouts.panel>
+    """
+  end
+
+  # Private helpers & subcomponents
+
+  attr :tool_inspection, :map, default: nil
+
+  defp tool_inspection_body(assigns) do
+    ~H"""
+    <ConversationComponents.tool_inspection
+      :if={@tool_inspection}
+      inspection={@tool_inspection}
+    />
+    <p :if={is_nil(@tool_inspection)} class="muted">Tool call details are no longer available.</p>
     """
   end
 
@@ -433,58 +515,6 @@ defmodule HWeb.SessionLive.DialogComponents do
     """
   end
 
-  attr :tree, TreeState, required: true
-  attr :session_id, :string, required: true
-  attr :session, :map, default: nil
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
-  attr :id_prefix, :string, default: ""
-
-  def session_tree_pane(assigns) do
-    assigns = assign_session_tree_derived(assigns)
-
-    ~H"""
-    <div id={@id_prefix <> "session-tree-panel"} class="wb-utility-pane wb-session-tree-pane">
-      <.session_tree_body
-        tree={@tree}
-        session_id={@session_id}
-        inbox_filter={@inbox_filter}
-        from_inbox?={@from_inbox?}
-        id_prefix={@id_prefix}
-        filter_modes={@filter_modes}
-        can_fork?={@can_fork?}
-        search_form={@search_form}
-      />
-    </div>
-    """
-  end
-
-  attr :tree, TreeState, required: true
-  attr :session_id, :string, required: true
-  attr :session, :map, default: nil
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
-  attr :id_prefix, :string, default: ""
-
-  def session_tree_panel(assigns) do
-    assigns = assign_session_tree_derived(assigns)
-
-    ~H"""
-    <Layouts.panel id={@id_prefix <> "session-tree-panel"} title="Session tree" wide>
-      <.session_tree_body
-        tree={@tree}
-        session_id={@session_id}
-        inbox_filter={@inbox_filter}
-        from_inbox?={@from_inbox?}
-        id_prefix={@id_prefix}
-        filter_modes={@filter_modes}
-        can_fork?={@can_fork?}
-        search_form={@search_form}
-      />
-    </Layouts.panel>
-    """
-  end
-
   defp assign_session_tree_derived(assigns) do
     can_fork? = not is_nil(assigns.session) and assigns.session.status != "archived"
 
@@ -577,32 +607,9 @@ defmodule HWeb.SessionLive.DialogComponents do
         from_inbox?={@from_inbox?}
         can_fork?={@can_fork?}
         id_prefix={@id_prefix}
+        embedded_pane?={@embedded_pane?}
       />
     </div>
-    """
-  end
-
-  attr :id_prefix, :string, default: ""
-
-  def slash_commands_help_pane(assigns) do
-    assigns = assign(assigns, :commands, SlashCommands.all())
-
-    ~H"""
-    <div id={@id_prefix <> "slash-commands-help"} class="wb-utility-pane wb-slash-help-pane">
-      <.slash_commands_help_body commands={@commands} id_prefix={@id_prefix} />
-    </div>
-    """
-  end
-
-  attr :id_prefix, :string, default: ""
-
-  def slash_commands_help_panel(assigns) do
-    assigns = assign(assigns, :commands, SlashCommands.all())
-
-    ~H"""
-    <Layouts.panel id={@id_prefix <> "slash-commands-help"} title="Slash commands" wide>
-      <.slash_commands_help_body commands={@commands} id_prefix={@id_prefix} />
-    </Layouts.panel>
     """
   end
 
@@ -630,6 +637,7 @@ defmodule HWeb.SessionLive.DialogComponents do
   attr :from_inbox?, :boolean, default: false
   attr :can_fork?, :boolean, default: false
   attr :id_prefix, :string, default: ""
+  attr :embedded_pane?, :boolean, default: false
 
   defp tree_step_row(assigns) do
     row = assigns.row
@@ -650,7 +658,7 @@ defmodule HWeb.SessionLive.DialogComponents do
 
     assigns =
       assign(assigns,
-        kind_label: State.tree_kind_label(row.kind),
+        kind_label: TreeState.kind_label(row.kind),
         switchable_tips: switchable_tips
       )
 
@@ -720,14 +728,26 @@ defmodule HWeb.SessionLive.DialogComponents do
         </span>
       </div>
       <div class="tree-row-actions">
-        <.link
-          :for={tip <- @switchable_tips}
-          data-panel-navigate
-          patch={tip.path}
-          class="btn btn-sm"
-        >
-          Switch to #{tip.id}
-        </.link>
+        <%= if @embedded_pane? do %>
+          <button
+            :for={tip <- @switchable_tips}
+            type="button"
+            class="btn btn-sm"
+            phx-click="tree_switch_conversation"
+            phx-value-cid={tip.id}
+          >
+            Switch to #{tip.id}
+          </button>
+        <% else %>
+          <.link
+            :for={tip <- @switchable_tips}
+            data-panel-navigate
+            patch={tip.path}
+            class="btn btn-sm"
+          >
+            Switch to #{tip.id}
+          </.link>
+        <% end %>
         <button
           :if={@can_fork?}
           type="button"

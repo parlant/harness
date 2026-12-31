@@ -148,7 +148,9 @@ defmodule H.WorkspacePresets do
 
   @doc "Lists all built-in and user-defined workspace presets plus the active default preset ID."
   @spec list_presets(keyword()) :: {:ok, %{default_preset_id: String.t(), presets: [map()]}}
-  def list_presets(opts \\ []) when is_list(opts) do
+  def list_presets(opts \\ [])
+
+  def list_presets(opts) when is_list(opts) do
     builtins = builtin_presets()
     builtin_ids = MapSet.new(builtins, & &1["id"])
     store = read_store(resolve_data_dir(opts), builtin_ids)
@@ -167,7 +169,9 @@ defmodule H.WorkspacePresets do
   @doc "Fetches a single workspace preset by ID."
   @spec get_preset(term(), keyword()) ::
           {:ok, map()} | {:error, :not_found | {:bad_request, String.t()}}
-  def get_preset(preset_id, opts \\ []) when is_list(opts) do
+  def get_preset(preset_id, opts \\ [])
+
+  def get_preset(preset_id, opts) when is_list(opts) do
     with {:ok, id} <- validate_preset_id(preset_id),
          {:ok, %{presets: presets}} <- list_presets(opts) do
       case Enum.find(presets, &(&1["id"] == id)) do
@@ -191,46 +195,7 @@ defmodule H.WorkspacePresets do
     with {:ok, data_dir} <- require_data_dir(opts),
          {:ok, parsed} <- validate_save_params(params) do
       with_dir_lock(data_dir, fn ->
-        builtin_ids = builtin_id_set()
-
-        if MapSet.member?(builtin_ids, parsed.id) do
-          {:error, {:conflict, "cannot overwrite built-in preset"}}
-        else
-          store = read_store(data_dir, builtin_ids)
-
-          if not Map.has_key?(store.presets, parsed.id) and
-               map_size(store.presets) >= @max_user_presets do
-            {:error, {:bad_request, "maximum user preset limit (#{@max_user_presets}) reached"}}
-          else
-            now = System.system_time(:millisecond)
-
-            preset = %{
-              "id" => parsed.id,
-              "name" => parsed.name,
-              "builtin" => false,
-              "layout" => Map.put(parsed.template, "preset_id", parsed.id),
-              "updated_at" => now
-            }
-
-            next_presets = Map.put(store.presets, parsed.id, preset)
-
-            next_default =
-              if parsed.set_default do
-                parsed.id
-              else
-                effective_default_id(
-                  store.default_preset_id,
-                  builtin_presets() ++ Map.values(next_presets)
-                )
-              end
-
-            next_store = %{default_preset_id: next_default, presets: next_presets}
-
-            with :ok <- write_store(data_dir, next_store) do
-              {:ok, %{preset: preset, default_preset_id: next_default}}
-            end
-          end
-        end
+        do_save_preset(data_dir, parsed)
       end)
     end
   end
@@ -239,48 +204,22 @@ defmodule H.WorkspacePresets do
 
   @doc "Deletes a user-defined workspace preset by ID."
   @spec delete_preset(term(), keyword()) :: {:ok, map()} | {:error, term()}
-  def delete_preset(preset_id, opts \\ []) when is_list(opts) do
+  def delete_preset(preset_id, opts \\ [])
+
+  def delete_preset(preset_id, opts) when is_list(opts) do
     with {:ok, data_dir} <- require_data_dir(opts),
          {:ok, id} <- validate_preset_id(preset_id) do
       with_dir_lock(data_dir, fn ->
-        builtin_ids = builtin_id_set()
-
-        if MapSet.member?(builtin_ids, id) do
-          {:error, {:conflict, "cannot delete built-in preset"}}
-        else
-          store = read_store(data_dir, builtin_ids)
-
-          if Map.has_key?(store.presets, id) do
-            next_presets = Map.delete(store.presets, id)
-
-            next_default =
-              if store.default_preset_id == id do
-                @default_preset_id
-              else
-                effective_default_id(
-                  store.default_preset_id,
-                  builtin_presets() ++ Map.values(next_presets)
-                )
-              end
-
-            with :ok <-
-                   write_store(data_dir, %{
-                     default_preset_id: next_default,
-                     presets: next_presets
-                   }) do
-              {:ok, %{deleted_id: id, default_preset_id: next_default}}
-            end
-          else
-            {:error, :not_found}
-          end
-        end
+        do_delete_preset(data_dir, id)
       end)
     end
   end
 
   @doc "Sets the default preset ID used when initializing new sessions."
   @spec set_default_preset(term(), keyword()) :: {:ok, map()} | {:error, term()}
-  def set_default_preset(preset_id, opts \\ []) when is_list(opts) do
+  def set_default_preset(preset_id, opts \\ [])
+
+  def set_default_preset(preset_id, opts) when is_list(opts) do
     with {:ok, data_dir} <- require_data_dir(opts),
          {:ok, id} <- validate_preset_id(preset_id) do
       with_dir_lock(data_dir, fn ->
@@ -303,7 +242,9 @@ defmodule H.WorkspacePresets do
   configured default preset, falling back to `H.WorkspaceLayout.default/0`.
   """
   @spec initial_layout(keyword()) :: WorkspaceLayout.t()
-  def initial_layout(opts \\ []) when is_list(opts) do
+  def initial_layout(opts \\ [])
+
+  def initial_layout(opts) when is_list(opts) do
     {:ok, %{default_preset_id: default_id, presets: presets}} = list_presets(opts)
 
     case Enum.find(presets, &(&1["id"] == default_id)) do
@@ -322,6 +263,78 @@ defmodule H.WorkspacePresets do
   end
 
   # Private validation & storage helpers
+
+  defp do_save_preset(data_dir, parsed) do
+    builtin_ids = builtin_id_set()
+    store = read_store(data_dir, builtin_ids)
+
+    with :ok <- ensure_mutable_preset_id(builtin_ids, parsed.id, "overwrite"),
+         :ok <- ensure_user_preset_capacity(store.presets, parsed.id) do
+      preset = %{
+        "id" => parsed.id,
+        "name" => parsed.name,
+        "builtin" => false,
+        "layout" => Map.put(parsed.template, "preset_id", parsed.id),
+        "updated_at" => System.system_time(:millisecond)
+      }
+
+      next_presets = Map.put(store.presets, parsed.id, preset)
+
+      next_default =
+        if parsed.set_default do
+          parsed.id
+        else
+          effective_default_id(
+            store.default_preset_id,
+            builtin_presets() ++ Map.values(next_presets)
+          )
+        end
+
+      with :ok <- write_store(data_dir, %{default_preset_id: next_default, presets: next_presets}) do
+        {:ok, %{preset: preset, default_preset_id: next_default}}
+      end
+    end
+  end
+
+  defp do_delete_preset(data_dir, id) do
+    builtin_ids = builtin_id_set()
+    store = read_store(data_dir, builtin_ids)
+
+    with :ok <- ensure_mutable_preset_id(builtin_ids, id, "delete"),
+         :ok <- ensure_user_preset_exists(store.presets, id) do
+      next_presets = Map.delete(store.presets, id)
+
+      next_default =
+        if store.default_preset_id == id do
+          @default_preset_id
+        else
+          effective_default_id(
+            store.default_preset_id,
+            builtin_presets() ++ Map.values(next_presets)
+          )
+        end
+
+      with :ok <- write_store(data_dir, %{default_preset_id: next_default, presets: next_presets}) do
+        {:ok, %{deleted_id: id, default_preset_id: next_default}}
+      end
+    end
+  end
+
+  defp ensure_mutable_preset_id(builtin_ids, id, verb) do
+    if MapSet.member?(builtin_ids, id),
+      do: {:error, {:conflict, "cannot #{verb} built-in preset"}},
+      else: :ok
+  end
+
+  defp ensure_user_preset_capacity(presets, id) do
+    if not Map.has_key?(presets, id) and map_size(presets) >= @max_user_presets,
+      do: {:error, {:bad_request, "maximum user preset limit (#{@max_user_presets}) reached"}},
+      else: :ok
+  end
+
+  defp ensure_user_preset_exists(presets, id) do
+    if Map.has_key?(presets, id), do: :ok, else: {:error, :not_found}
+  end
 
   defp builtin_id_set, do: MapSet.new(builtin_presets(), & &1["id"])
 
@@ -453,25 +466,40 @@ defmodule H.WorkspacePresets do
 
   defp normalize_stored_preset(id, entry, builtin_ids)
        when is_binary(id) and is_map(entry) do
-    with true <- Regex.match?(@preset_id_regex, id),
-         false <- MapSet.member?(builtin_ids, id),
-         name when is_binary(name) <- Map.get(entry, "name"),
-         :ok <- validate_name(String.trim(name)),
+    with :ok <- ensure_valid_stored_id(id, builtin_ids),
+         {:ok, trimmed_name} <- fetch_stored_name(entry),
          {:ok, template} <- WorkspaceLayout.to_preset_template(Map.get(entry, "layout")) do
       {:ok,
        %{
          "id" => id,
-         "name" => String.trim(name),
+         "name" => trimmed_name,
          "builtin" => false,
          "layout" => Map.put(template, "preset_id", id),
          "updated_at" => Map.get(entry, "updated_at")
        }}
     else
-      _ -> :skip
+      {:error, _} -> :skip
     end
   end
 
   defp normalize_stored_preset(_id, _entry, _builtin_ids), do: :skip
+
+  defp ensure_valid_stored_id(id, builtin_ids) do
+    if Regex.match?(@preset_id_regex, id) and not MapSet.member?(builtin_ids, id),
+      do: :ok,
+      else: {:error, :invalid_id}
+  end
+
+  defp fetch_stored_name(%{"name" => name}) when is_binary(name) do
+    trimmed = String.trim(name)
+
+    case validate_name(trimmed) do
+      :ok -> {:ok, trimmed}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp fetch_stored_name(_entry), do: {:error, :missing_name}
 
   defp effective_default_id(candidate, all_presets) when is_binary(candidate) do
     if Enum.any?(all_presets, &(&1["id"] == candidate)),

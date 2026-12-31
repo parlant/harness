@@ -7,9 +7,46 @@ defmodule HWeb.SessionLive.SidebarComponents do
 
   use HWeb, :html
 
-  alias HWeb.{CatalogState, InboxComponents, InboxFilter}
+  alias HWeb.{CatalogState, Extensions, InboxComponents, InboxFilter}
+
+  @builtin_sidebar_items [
+    %{id: "session-agent", kind: :builtin},
+    %{id: "session-meta", kind: :builtin},
+    %{id: "session-lineage", kind: :builtin},
+    %{id: "session-tags", kind: :builtin},
+    %{id: "session-conversations", kind: :builtin},
+    %{id: "session-inbox-switcher", kind: :builtin}
+  ]
 
   @excluded_sidebar_ids ["session-conversations", "session-inbox-switcher"]
+
+  @doc "Returns ordered built-in and extension sidebar items."
+  @spec ordered_items() :: [map()]
+  def ordered_items do
+    Extensions.order_sidebar_items(@builtin_sidebar_items, Extensions.sidebar_items())
+  end
+
+  @doc "Formats extension status namespaces and sorted `k=v` pairs into a single-line summary."
+  @spec format_extension_status_summary(term()) :: String.t()
+  def format_extension_status_summary(%{"extensions" => extensions})
+      when is_map(extensions) and map_size(extensions) > 0 do
+    extensions
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map_join(" · ", fn {ns, data} ->
+      details =
+        if is_map(data) do
+          data
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{v}" end)
+        else
+          inspect(data)
+        end
+
+      if details == "", do: ns, else: "#{ns} (#{details})"
+    end)
+  end
+
+  def format_extension_status_summary(_), do: ""
 
   attr :sidebar_items, :list, required: true
   attr :sidebar_context, :map, required: true
