@@ -1,7 +1,10 @@
 # Native publication and Hex publication are independent.
+# Native 0.12.1 published and verified on GitLab and GitHub from tagged 84b4f4589abe78a3826c0855ba2c971eaa8b347e (2026-12-31).
+# Hex 0.12.1 publication: 2026-12-31T12:05:28Z, has_docs true (verified API/HexDocs/consumer).
+# 0.12.0 was superseded by 0.12.1 before website promotion to fix OpenAI's 64-char prompt_cache_key limit.
 # Native 0.11.0 published 2026-12-29 at 23:59 UTC; downloads verified 2026-12-30.
 # Hex 0.11.0 publication: 2026-12-29T23:04:42Z, has_docs true (verified API/tarball).
-current_version: "0.11.0"
+current_version: "0.12.1"
 signer_identity: "bingboombam@parlant.xyz"
 signer_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsOhoxQkZ8pxWeObg2Q10fJ/Gcg0uL4pt1Oy/3vgLuN"
 github_repo: "https://github.com/parlant/harness"
@@ -13,6 +16,18 @@ hex_hiness: "https://hex.pm/packages/hiness"
 hexdocs_hiness: "https://hiness.hexdocs.pm/"
 
 news:
+  - id: v0-12-1-subagent-models-usage
+    date: "2026-12-31"
+    tag: "Release v0.12.1"
+    title: "H v0.12.1 adds subagent model choices, clearer usage accounting, and new-session harness controls"
+    summary: "Pick a tool-capable model and thinking level for a new subagent, inspect cumulative estimates alongside provider-reported USD costs in hiweb, and switch harness profiles in empty new sessions without losing your draft. Automatic compaction accounts for images and tool arguments and stops uncompactable oversized requests before dispatch. Patch 0.12.1 also keeps OpenAI prompt_cache_key within 64 bytes, preserves unsent web drafts across restarts, and renders subagent model listings as regular tool activity."
+    links:
+      - label: Download H v0.12.1
+        url: "https://gitlab.com/parlant-co/harness/-/releases/v0.12.1"
+      - label: View hiness 0.12.1 on Hex
+        url: "https://hex.pm/packages/hiness/0.12.1"
+      - label: Read the 0.12.1 API on HexDocs
+        url: "https://hiness.hexdocs.pm/0.12.1/overview.html"
   - id: v0-11-0-live-code-mode
     date: "2026-12-29"
     tag: "Release v0.11.0"
@@ -154,10 +169,44 @@ news:
     summary: "First signed standalone bundles for macOS Apple Silicon (darwin-arm64) and Linux (linux-arm64, linux-x86_64), the h_setup Mix archive, and the native AppKit H.app menu-bar launcher."
 
 entries:
+  - version: "0.12.1"
+    tag: "v0.12.1"
+    date: "2026-12-31"
+    status: "Current release"
+    title: "Subagent model choices, clearer usage accounting, and web workbench polish"
+    summary: "H v0.12.1 ships subagent model and thinking selection, cumulative web usage and coverage details, image-aware compaction sizing, and new-session harness controls in hiweb. Patch 0.12.1 supersedes 0.12.0 to keep derived OpenAI prompt_cache_key values within 64 characters, preserve unsent web drafts across H.app restarts, and show subagent mode=models calls inside normal tool activity."
+    artifacts:
+      - name: "H-v0.12.1-darwin-arm64.dmg"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Notarized macOS Disk Image (H.app)"
+      - name: "H-v0.12.1-darwin-arm64.app.zip"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Signed macOS Application Update"
+      - name: "harness-v0.12.1-darwin-arm64.tar.gz"
+        platform: "macOS 14+ (Apple Silicon)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.12.1-linux-arm64.tar.gz"
+        platform: "Linux aarch64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "harness-v0.12.1-linux-x86_64.tar.gz"
+        platform: "Linux x86_64 (glibc)"
+        kind: "Standalone CLI & OTP Daemon Tarball"
+      - name: "h_setup-v0.12.1.ez"
+        platform: "Elixir 1.20 / OTP 29"
+        kind: "Mix Archive Installer (signed release)"
+    highlights:
+      - "Query tool-capable provider:model options with subagent mode=models and pass explicit model and thinking values for a new child. Existing children retain their settings; catalog prices are guidance rather than quality benchmarks or quotes. Subagent cards in hiweb show each child's model and thinking level, while mode=models calls stay inside regular tool activity."
+      - "Inspect conversation-cumulative model-priced estimates, provider-reported USD costs, cache token counts, and missing usage coverage in hiweb Session details. Cumulative totals are for visibility and differ from a current-run invoice or a hard spending limit."
+      - "Switch the harness profile in an empty new web session from the composer or Agent settings before sending the first message without losing your draft. The composer keeps the attachment button leftmost, shows a borderless harness selector while configurable, and locks to a label once work begins."
+      - "Preserve unsent web composer drafts across H.app restarts and LiveView reconnects, and reach archived branches directly from web session navigation."
+      - "Estimate automatic compaction across text, images, and tool arguments and require a useful cut before summarizing. Uncompactable oversized requests stop with guidance before provider dispatch."
+      - "Attach a bounded 53-byte opaque per-conversation cache identity to supported OpenAI, managed Codex, and OpenRouter requests (staying within OpenAI's 64-character limit) without sending local session IDs or persisting provider cache keys."
+      - "Refresh copied strict subagent tool schemas for the models mode and new-spawn model/thinking options. Back up the data directory and finish active work before upgrading."
+
   - version: "0.11.0"
     tag: "v0.11.0"
     date: "2026-12-29"
-    status: "Current release"
+    status: "Previous release"
     title: "Live Code Mode and branch-aware workspaces"
     summary: "H v0.11.0 adds opt-in live async JavaScript tool calls, branch names and attention controls across clients, and reloadable file-review URLs. It preserves editor positions and large-file cursors, returns you to the current page after sign-in, and improves transient managed Codex retry backoff."
     artifacts:

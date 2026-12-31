@@ -23,11 +23,11 @@ curl -fsSL https://hiness.dev/install.sh | sh -s -- --service
 - **Install with the Mix archive**: when Elixir and Mix are installed on your machine, install `h_setup.ez` from the signed release and run `mix h.setup`:
 
 ```sh
-mix archive.install https://gitlab.com/parlant-co/harness/-/releases/v0.11.0/downloads/h_setup.ez
+mix archive.install https://gitlab.com/parlant-co/harness/-/releases/v0.12.1/downloads/h_setup.ez
 mix h.setup --service
 ```
 
-- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v0.11.0-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/v0.11.0), drag `H.app` to `/Applications`, and launch it. Production macOS releases are Developer ID-signed, notarized, and stapled; keep Gatekeeper checks enabled. `H.app` starts or attaches to the daemon on `~/.local/share/h` and opens the browser with a short-lived, single-use sign-in link. If you reach the login screen, choose **Open H Web UI** again or use **Copy Owner Sign-In Token** as a fallback. The menu also links `hi` onto `PATH` and drains and restarts the daemon.
+- **Install the macOS application bundle (`H.app`)**: visit [hiness.app](https://hiness.app) or download `H-v0.12.1-darwin-arm64.dmg` from [GitHub Releases](https://github.com/parlant/harness/releases) or [GitLab Releases](https://gitlab.com/parlant-co/harness/-/releases/v0.12.1), drag `H.app` to `/Applications`, and launch it. Production macOS releases are Developer ID-signed, notarized, and stapled; keep Gatekeeper checks enabled. `H.app` starts or attaches to the daemon on `~/.local/share/h` and opens the browser with a short-lived, single-use sign-in link. If you reach the login screen, choose **Open H Web UI** again or use **Copy Owner Sign-In Token** as a fallback. The menu also links `hi` onto `PATH` and drains and restarts the daemon.
 
 If macOS blocks a downloaded app, verify its source, signature, and notarization before proceeding. Follow the [macOS install and verification guide](https://hiness.app/bundle/#install-and-verify-happ-on-macos); leave quarantine attributes intact.
 
@@ -58,7 +58,7 @@ To install your source build into `~/.local/opt/harness/current` for daily use, 
 
 ## Try Code Mode
 
-Native 0.11.0 bundles include `hi-code-mode`, and the bundled launcher configures its path. Existing sessions retain their harness; create a new session to opt in.
+Native 0.12.1 bundles include `hi-code-mode`, and the bundled launcher configures its path. Existing sessions retain their harness; create a new session to opt in.
 
 For a source or Hex installation, build the optional `hi-code-mode` runner using the [native build instructions](https://github.com/parlant/harness/blob/main/native/code_mode/README.md), then set its absolute path in the daemon's environment before starting the daemon:
 

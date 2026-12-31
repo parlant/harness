@@ -19,9 +19,10 @@ For binary installation (`hi`, `h-daemon`, `hiweb`, `H.app`), interactive walkth
 
 Use Elixir 1.20, Erlang/OTP 29, and Rust/Cargo 1.91+ with a native linker to build the Scandir NIF. Add this dependency to `mix.exs` and run `mix deps.get`. The dependency key is the OTP application (`:harness`); `hex: :hiness` selects the package on Hex.
 
-This reference targets **0.12.1**. Before that version is published, use the
-[latest published package](https://hex.pm/packages/hiness) and its matching
-versioned documentation rather than assuming a source candidate is available.
+This reference targets **0.12.1**, published as
+[hiness 0.12.1 on Hex](https://hex.pm/packages/hiness/0.12.1) with
+[versioned API documentation](https://hiness.hexdocs.pm/0.12.1/overview.html).
+Use documentation matching the version in your application's lockfile.
 
 ```elixir
 def deps do

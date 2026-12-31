@@ -1,8 +1,8 @@
 # H 0.12.1 — Fix OpenAI cache key length and web polish
 
-**Candidate notes, not a published release.** Patch release on top of 0.12.0;
-downloads, Hex, signed H.app and websites must not be described as published
-until independently verified. See [the release procedure](../../releasing.md).
+Patch release published December 31, 2026 on top of 0.12.0 from tag `v0.12.1`
+(`84b4f4589abe78a3826c0855ba2c971eaa8b347e`). See the
+[publication record](README.md).
 
 ## Fix derived `prompt_cache_key` length
 

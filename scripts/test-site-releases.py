@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for the published H v0.11.0 website release.
+"""Offline checks for the published H v0.12.1 website release.
 
 Build both sites with make verify-prod first. Only local source and rendered
 HTML are inspected; download availability remains a separate release gate.
@@ -12,12 +12,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "websites"
-VERSION = "0.11.0"
+VERSION = "0.12.1"
 # Native and Hex publication may complete at different times.
-HEX_VERSION = "0.11.0"
+HEX_VERSION = "0.12.1"
 SOURCE_REFERENCE_VERSION = "0.12.1"
-# Actual native publication date (verification completed the following UTC day).
-RELEASE_DATE = "2026-12-29"
+# Actual native and Hex publication date.
+RELEASE_DATE = "2026-12-31"
+PREVIOUS_VERSION = "0.11.0"
+PREVIOUS_DATE = "2026-12-29"
 
 
 class Page(HTMLParser):
@@ -49,15 +51,20 @@ class SiteReleaseTest(unittest.TestCase):
             html = (SITES / site / "_site/releases/index.html").read_text()
             section = html.split('<div class="releases-ledger">', 1)[1].split("</main>", 1)[0]
             rendered.append(section)
+            self.assertLess(html.index('id="news-v0-12-1-subagent-models-usage"'), html.index('id="news-v0-11-0-live-code-mode"'))
             self.assertLess(html.index('id="news-v0-11-0-live-code-mode"'), html.index('id="news-v0-10-0-web-checkpoints"'))
+            self.assertLess(html.index('id="v0-12-1"'), html.index('id="v0-11-0"'))
             self.assertLess(html.index('id="v0-11-0"'), html.index('id="v0-10-0"'))
             self.assertLess(html.index('id="v0-10-0"'), html.index('id="v0-9-0"'))
             self.assertLess(html.index('id="v0-9-0"'), html.index('id="v0-8-0"'))
-            for version in (VERSION, "0.10.0", "0.9.0"):
+            for version in (VERSION, PREVIOUS_VERSION, "0.10.0", "0.9.0"):
                 self.assertIn(f"Release v{version}", html)
-            for anchor in ("news-v0-11-0-live-code-mode", "v0-11-0"):
+            for anchor in ("news-v0-12-1-subagent-models-usage", "v0-12-1"):
                 article = html.split(f'id="{anchor}"', 1)[1].split("</article>", 1)[0]
                 self.assertIn(f'<time datetime="{RELEASE_DATE}">{RELEASE_DATE}</time>', article)
+            for anchor in ("news-v0-11-0-live-code-mode", "v0-11-0"):
+                article = html.split(f'id="{anchor}"', 1)[1].split("</article>", 1)[0]
+                self.assertIn(f'<time datetime="{PREVIOUS_DATE}">{PREVIOUS_DATE}</time>', article)
             self.assertIn("2026-12-25", html)
             self.assertIn("previously created forks are not migrated", html)
         self.assertEqual(*rendered)
@@ -109,6 +116,8 @@ class SiteReleaseTest(unittest.TestCase):
             page = Page(SITES / site / "_site/releases/index.html")
             self.assertIn(f"https://hiness.hexdocs.pm/{HEX_VERSION}/overview.html", page.links)
             self.assertIn(f"https://hex.pm/packages/hiness/{HEX_VERSION}", page.links)
+            self.assertIn("https://hex.pm/packages/hiness/0.11.0", page.links)
+            self.assertIn("https://hiness.hexdocs.pm/0.11.0/overview.html", page.links)
             self.assertIn("https://hex.pm/packages/hiness/0.10.0", page.links)
             self.assertIn("https://hiness.hexdocs.pm/0.10.0/overview.html", page.links)
             self.assertIn("https://hex.pm/packages/hiness/0.9.0", page.links)
@@ -116,17 +125,19 @@ class SiteReleaseTest(unittest.TestCase):
     def test_ledger_source_order_dates_and_history(self):
         ledger = (SITES / "shared/data/releases.yml").read_text()
         news, entries = ledger.split("news:\n", 1)[1].split("entries:\n", 1)
-        self.assertTrue(news.startswith("  - id: v0-11-0-live-code-mode\n"))
+        self.assertTrue(news.startswith("  - id: v0-12-1-subagent-models-usage\n"))
         self.assertTrue(entries.startswith(f'  - version: "{VERSION}"\n'))
         for block in (news.split("  - id: ")[1], entries.split("  - version: ")[1]):
             self.assertIn(f'date: "{RELEASE_DATE}"', block)
-        current, previous = entries.split('  - version: "0.10.0"', 1)
+        current, previous = entries.split('  - version: "0.11.0"', 1)
         self.assertIn('status: "Current release"', current)
-        self.assertIn('status: "Previous release"', previous.split('  - version: "0.9.0"')[0])
-        self.assertIn("Promise.all", current)
-        self.assertIn("protocol v2", current)
-        self.assertIn("never restarts it automatically", current)
-        for version in ("0.10.0", "0.9.0", "0.8.0"):
+        self.assertIn('status: "Previous release"', previous.split('  - version: "0.10.0"')[0])
+        self.assertIn("provider-reported USD costs", current)
+        self.assertIn("before provider dispatch", current)
+        self.assertIn("Promise.all", previous)
+        self.assertIn("protocol v2", previous)
+        self.assertIn("never restarts it automatically", previous)
+        for version in (PREVIOUS_VERSION, "0.10.0", "0.9.0", "0.8.0"):
             self.assertIn(f'H-v{version}-darwin-arm64.dmg', previous)
             self.assertIn(f'harness-v{version}-linux-arm64.tar.gz', previous)
             self.assertIn(f'harness-v{version}-linux-x86_64.tar.gz', previous)
