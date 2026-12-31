@@ -1633,21 +1633,54 @@
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--muted);
     font-size: 12px;
     font-weight: 500;
-    cursor: pointer;
   }
 
   .wb-mobile-tab.is-active {
     background: var(--surface);
     color: var(--text);
     border-color: var(--h-border);
+  }
+
+  .wb-mobile-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .wb-mobile-tab.is-active:has(.wb-mobile-tab-close) .wb-mobile-tab-btn {
+    padding-inline-end: 4px;
+  }
+
+  .wb-mobile-tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin-inline-end: 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .wb-mobile-tab-close:hover {
+    color: var(--text);
+    background: var(--surface-2);
   }
 
   .pane-exclusive-shell {
@@ -5041,6 +5074,10 @@
 
     .wb-mobile-tabs {
       display: flex;
+    }
+
+    .wb-multi-pane .wb-pane-header {
+      display: none;
     }
 
     .wb-multi-pane .wb-splitter {

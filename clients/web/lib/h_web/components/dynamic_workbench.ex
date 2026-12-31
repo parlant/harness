@@ -121,6 +121,8 @@ defmodule HWeb.DynamicWorkbench do
         panes={@panes}
         ordered_ids={@ordered_ids}
         active_pane_id={@active_pane_id}
+        review_file={@review_file}
+        close_review_path={@close_review_path}
       />
 
       <div class="wb-tiled-stage">
@@ -547,23 +549,72 @@ defmodule HWeb.DynamicWorkbench do
   attr :panes, :map, required: true
   attr :ordered_ids, :list, required: true
   attr :active_pane_id, :string, default: nil
+  attr :review_file, :string, default: nil
+  attr :close_review_path, :string, default: nil
 
   def mobile_pane_switcher(assigns) do
+    items =
+      Enum.flat_map(assigns.ordered_ids, fn pane_id ->
+        case Map.get(assigns.panes, pane_id) do
+          %{} = pane ->
+            [
+              %{
+                id: pane_id,
+                title: pane_title(pane),
+                icon: pane_icon(pane["kind"]),
+                active?: assigns.active_pane_id == pane_id,
+                closable?: pane["closable"] != false,
+                review_close_patch?:
+                  review_close_patch?(pane, assigns.review_file, assigns.close_review_path)
+              }
+            ]
+
+          _ ->
+            []
+        end
+      end)
+
+    assigns = assign(assigns, :items, items)
+
     ~H"""
     <nav class="wb-mobile-tabs" role="tablist" aria-label="Open workspace panes">
-      <button
-        :for={pane_id <- @ordered_ids}
-        :if={Map.has_key?(@panes, pane_id)}
-        type="button"
-        role="tab"
-        class={["wb-mobile-tab", @active_pane_id == pane_id && "is-active"]}
-        aria-selected={to_string(@active_pane_id == pane_id)}
-        phx-click="wb_focus_pane"
-        phx-value-pane_id={pane_id}
+      <div
+        :for={item <- @items}
+        class={["wb-mobile-tab", item.active? && "is-active"]}
       >
-        <.icon name={pane_icon(@panes[pane_id]["kind"])} class="icon-xs" />
-        <span>{pane_title(@panes[pane_id])}</span>
-      </button>
+        <button
+          type="button"
+          role="tab"
+          class="wb-mobile-tab-btn"
+          aria-selected={to_string(item.active?)}
+          phx-click="wb_focus_pane"
+          phx-value-pane_id={item.id}
+        >
+          <.icon name={item.icon} class="icon-xs" />
+          <span>{item.title}</span>
+        </button>
+        <.link
+          :if={item.active? and item.closable? and item.review_close_patch?}
+          patch={@close_review_path}
+          replace
+          class="wb-mobile-tab-close"
+          aria-label={"Close " <> item.title}
+          title={"Close " <> item.title}
+        >
+          <.icon name={:x} class="icon-xs" />
+        </.link>
+        <button
+          :if={item.active? and item.closable? and not item.review_close_patch?}
+          type="button"
+          class="wb-mobile-tab-close"
+          phx-click="wb_close_pane"
+          phx-value-pane_id={item.id}
+          aria-label={"Close " <> item.title}
+          title={"Close " <> item.title}
+        >
+          <.icon name={:x} class="icon-xs" />
+        </button>
+      </div>
     </nav>
     """
   end
