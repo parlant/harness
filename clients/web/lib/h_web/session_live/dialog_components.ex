@@ -43,6 +43,9 @@ defmodule HWeb.SessionLive.DialogComponents do
   end
 
   attr :profile, :map, default: nil
+  attr :harnesses, :list, required: true
+  attr :harness_id, :string, required: true
+  attr :harness_configurable?, :boolean, required: true
   attr :agent_modal, AgentModal, required: true
   attr :models, :list, required: true
   attr :agent, :map, required: true
@@ -86,6 +89,27 @@ defmodule HWeb.SessionLive.DialogComponents do
       agents_available={not is_nil(@agent_modal.agents_file)}
     >
       <:agent>
+        <label class="field-group" for="settings-harness-select">
+          <span class="field-label">Harness</span>
+          <select
+            id="settings-harness-select"
+            name="harness_id"
+            class="select"
+            phx-change="select_empty_harness"
+            disabled={not @harness_configurable?}
+          >
+            <option
+              :for={harness <- @harnesses}
+              value={harness.id}
+              selected={harness.id == @harness_id}
+            >
+              {harness.name || harness.id}
+            </option>
+          </select>
+        </label>
+        <p :if={not @harness_configurable?} class="muted agent-note">
+          Harness is fixed after the first message.
+        </p>
         <div class="agent-current">
           <span class="section-title">Active in this conversation</span>
           <strong>{@profile.model_label}</strong>

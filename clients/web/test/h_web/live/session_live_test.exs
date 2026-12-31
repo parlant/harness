@@ -22,7 +22,24 @@ defmodule HWeb.SessionLiveTest do
     |> render_change(%{"harness_id" => "code_mode"})
 
     assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"][selected]))
+    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
+    refute has_element?(view, "#settings-harness-select[disabled]")
+    assert has_element?(view, "#composer-actions .composer-attach + .composer-harness")
     assert has_element?(view, "#prompt-input", "Unsent draft")
+
+    view
+    |> element("#settings-harness-select")
+    |> render_change(%{"harness_id" => "coding"})
+
+    assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
+    assert has_element?(view, ~s(#settings-harness-select option[value="coding"][selected]))
+    assert has_element?(view, "#prompt-input", "Unsent draft")
+
+    view
+    |> element("#composer-harness-select")
+    |> render_change(%{"harness_id" => "code_mode"})
+
+    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
 
     assert {:ok, %{session: %{session_id: ^sid, harness_id: "code_mode"}}} =
              Daemon.get_session_detail(sid, ctx.daemon_opts)
@@ -41,6 +58,22 @@ defmodule HWeb.SessionLiveTest do
              )
 
     refute has_element?(view, "#composer-harness-select")
+
+    assert has_element?(
+             view,
+             "#composer-actions .composer-attach + .composer-harness-name",
+             "Code Mode"
+           )
+
+    assert has_element?(view, "#settings-harness-select[disabled]")
+
+    render_hook(view, "select_empty_harness", %{"harness_id" => "coding"})
+
+    assert has_element?(view, "#settings-harness-select[disabled]")
+    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
+
+    assert {:ok, %{session: %{harness_id: "code_mode"}}} =
+             Daemon.get_session_detail(sid, ctx.daemon_opts)
   end
 
   test "conversation sidebar keeps long branch titles and fork provenance in separate truncation targets",

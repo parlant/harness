@@ -1,6 +1,7 @@
 # Release notes and preparation records
 
-Start with the [0.11.0 publication summary](v0.11.0/README.md) and
+The [0.12.0 candidate](v0.12.0/README.md) is not published. For the latest
+completed release, start with the [0.11.0 publication summary](v0.11.0/README.md) and
 [full publication evidence](../../websites/shared/docs/v0.11.0-promotion-preparation.md).
 At the audited repository revision `4cebf8a`, native 0.11.0, Hex/HexDocs and both
 websites were published. The [shared release ledger](../../websites/shared/data/releases.yml)
@@ -10,6 +11,7 @@ is the source for the public sites' version history and download links.
 
 | Version | Notes and handoff | Status of these records |
 | --- | --- | --- |
+| 0.12.0 | [Candidate notes](v0.12.0/release-notes.md) · [Preparation](v0.12.0/README.md) | Unpublished; release gate and owner approval outstanding. |
 | 0.11.0 | [Notes](v0.11.0/release-notes.md) · [Publication summary](v0.11.0/README.md) | Completed publication; historical preparation and native-review records are linked separately. |
 | 0.10.0 | [Notes](v0.10.0/release-notes.md) · [Handoff](v0.10.0/README.md) · [Verification](../../websites/shared/docs/v0.10.0-promotion-preparation.md) | Published December 25, 2026 (native) and December 26 (Hex); the handoff retains pre-tag evidence. |
 | 0.9.0 | [Candidate notes](v0.9.0/release-notes.md) · [Preparation](v0.9.0/README.md) | Historical preparation; the ledger records publication on December 25, 2026. |

@@ -94,8 +94,15 @@ class SiteReleaseTest(unittest.TestCase):
             self.assertIn(f'{{:harness, "~> {version}", hex: :hiness}}', source.read_text())
         reference = (ROOT / "docs/hexdocs.md").read_text()
         self.assertIn(f'This reference targets **{SOURCE_REFERENCE_VERSION}**', reference)
+        # The source candidate can advance before Hex and the public sites do.
+        # Check the package's own declared version independently of published docs.
         manifest = (ROOT / "mix.exs").read_text()
-        self.assertIn(f'@version "{SOURCE_REFERENCE_VERSION}"', manifest)
+        match = re.search(r'@version "(\d+\.\d+\.\d+)"', manifest)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(
+            tuple(map(int, match.group(1).split("."))),
+            tuple(map(int, SOURCE_REFERENCE_VERSION.split("."))),
+        )
         page = Page(SITES / "hiness.dev/_site/docs/architecture/index.html")
         self.assertRegex(page.content, rf'\{{\s*:harness\s*,\s*"~> {re.escape(HEX_VERSION)}"\s*,\s*hex:\s*:hiness\s*\}}')
         for site in ("hiness.dev", "hiness.app"):

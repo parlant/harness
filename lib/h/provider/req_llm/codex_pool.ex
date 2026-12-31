@@ -371,11 +371,12 @@ defmodule H.Provider.ReqLLM.CodexPool do
          },
          credential
        ) do
-    # The managed path intentionally does not inherit arbitrary provider options:
-    # only cache identity overrides survive alongside the selected credential.
+    # The managed path does not inherit arbitrary provider options. Only an
+    # explicit cache-key override may survive; RequestOpts derives the opaque
+    # session identity from the trusted request, never from config.
     cache_options =
       case config[:provider_options] do
-        options when is_list(options) -> Keyword.take(options, [:session_id, :prompt_cache_key])
+        options when is_list(options) -> Keyword.take(options, [:prompt_cache_key])
         _ -> []
       end
 

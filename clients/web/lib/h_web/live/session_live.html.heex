@@ -98,6 +98,9 @@
   <.tool_inspection_panel tool_inspection={@tool_inspection} />
   <.agent_settings_dialog
     profile={@profile}
+    harnesses={@harnesses}
+    harness_id={@session.harness_id}
+    harness_configurable?={@empty_root_session?}
     agent_modal={@agent_modal}
     models={@models}
     agent={@agent}

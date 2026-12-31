@@ -43,6 +43,11 @@ defmodule HWeb.SessionLive.ComposerComponents do
         active_entries: active_entries,
         has_draft?: assigns.composer_text != "" or assigns.attachment_upload.entries != [],
         placeholder: placeholder,
+        harness_name:
+          case Enum.find(assigns.harnesses, &(&1.id == assigns.session.harness_id)) do
+            nil -> assigns.session.harness_id
+            harness -> harness.name || harness.id
+          end,
         fork_edit_attr: if(not is_nil(assigns.fork_edit), do: "true"),
         composer_form:
           to_form(%{
@@ -209,13 +214,21 @@ defmodule HWeb.SessionLive.ComposerComponents do
           </p>
           <p :if={@attachment_error} role="alert" class="attachment-error">{@attachment_error}</p>
 
-          <div class="composer-actions">
+          <div id="composer-actions" class="composer-actions">
+            <label class="bar-button composer-attach" title="Attach files">
+              <.icon name={:paperclip} />
+              <.live_file_input
+                upload={@attachment_upload}
+                class="composer-file-input"
+                aria-label="Attach files"
+              />
+            </label>
             <label
               :if={@empty_root_session?}
               class="composer-harness"
               for="composer-harness-select"
             >
-              Harness
+              <span class="sr-only">Harness</span>
               <select
                 id="composer-harness-select"
                 name="harness_id"
@@ -232,14 +245,9 @@ defmodule HWeb.SessionLive.ComposerComponents do
                 </option>
               </select>
             </label>
-            <label class="bar-button composer-attach" title="Attach files">
-              <.icon name={:paperclip} />
-              <.live_file_input
-                upload={@attachment_upload}
-                class="composer-file-input"
-                aria-label="Attach files"
-              />
-            </label>
+            <span :if={not @empty_root_session?} class="composer-harness-name" title="Harness">
+              {@harness_name}
+            </span>
             <button
               type="button"
               class="bar-button composer-profile"

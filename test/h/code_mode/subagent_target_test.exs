@@ -268,7 +268,22 @@ defmodule H.CodeMode.SubagentTargetTest do
   test "automatic compaction preserves isolation and cancellation targets its exact request", s do
     state = :sys.get_state(s.server)
     File.write!(Path.join(state.cwd, "large.txt"), String.duplicate("detail ", 2000))
-    :sys.replace_state(s.server, &%{&1 | auto_compaction: %{:default => 2000}})
+
+    assert {:ok, %{seeded: 1}} =
+             Server.seed_entries(s.server, [
+               %{
+                 "kind" => "user",
+                 "data" => %{
+                   "content" => [
+                     %{"type" => "text", "text" => String.duplicate("history ", 8_250)}
+                   ]
+                 }
+               }
+             ])
+
+    :sys.replace_state(s.server, fn state ->
+      %{state | auto_compaction: %{default: 20_000}, compaction_keep_recent_chars: 1}
+    end)
 
     Fake.push_step(
       s.fake,
@@ -315,7 +330,22 @@ defmodule H.CodeMode.SubagentTargetTest do
   test "cancellation during active automatic compaction kills only that request", s do
     state = :sys.get_state(s.server)
     File.write!(Path.join(state.cwd, "large.txt"), String.duplicate("detail ", 2000))
-    :sys.replace_state(s.server, &%{&1 | auto_compaction: %{:default => 2000}})
+
+    assert {:ok, %{seeded: 1}} =
+             Server.seed_entries(s.server, [
+               %{
+                 "kind" => "user",
+                 "data" => %{
+                   "content" => [
+                     %{"type" => "text", "text" => String.duplicate("history ", 8_250)}
+                   ]
+                 }
+               }
+             ])
+
+    :sys.replace_state(s.server, fn state ->
+      %{state | auto_compaction: %{default: 20_000}, compaction_keep_recent_chars: 1}
+    end)
 
     Fake.push_step(
       s.fake,
