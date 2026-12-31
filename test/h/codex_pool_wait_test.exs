@@ -641,6 +641,7 @@ defmodule H.CodexPoolWaitTest do
     assert_receive {:derived_cache_opts, dispatch}, 2_000
     provider_opts = dispatch[:provider_options]
     assert String.starts_with?(provider_opts[:session_id], "h-v1-")
+    assert byte_size(provider_opts[:session_id]) <= 64
     assert provider_opts[:prompt_cache_key] == provider_opts[:session_id]
     refute provider_opts[:session_id] =~ sid
   end
@@ -697,6 +698,7 @@ defmodule H.CodexPoolWaitTest do
       provider_opts = dispatch[:provider_options]
       assert provider_opts[:prompt_cache_key] == "owner-override"
       assert String.starts_with?(provider_opts[:session_id], "h-v1-")
+      assert byte_size(provider_opts[:session_id]) <= 64
       refute provider_opts[:session_id] =~ sid
       assert provider_opts[:openai_stream_transport] == :sse
       refute Keyword.has_key?(provider_opts, :openai_parallel_tool_calls)

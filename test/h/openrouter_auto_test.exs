@@ -67,6 +67,7 @@ defmodule H.Provider.OpenRouterAutoTest do
       assert {:ok, _} = Adapter.stream_turn(config, request, fn _ -> :ok end)
       assert_receive {:request, "POST", "/v1/chat/completions", _, body}
       assert String.starts_with?(body["prompt_cache_key"], "h-v1-")
+      assert byte_size(body["prompt_cache_key"]) <= 64
       assert body["session_id"] == body["prompt_cache_key"]
       refute JSON.encode!(body) =~ sid
     end

@@ -15,7 +15,7 @@ SITES = ROOT / "websites"
 VERSION = "0.11.0"
 # Native and Hex publication may complete at different times.
 HEX_VERSION = "0.11.0"
-SOURCE_REFERENCE_VERSION = "0.11.0"
+SOURCE_REFERENCE_VERSION = "0.12.1"
 # Actual native publication date (verification completed the following UTC day).
 RELEASE_DATE = "2026-12-29"
 

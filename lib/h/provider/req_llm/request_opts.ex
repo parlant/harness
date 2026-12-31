@@ -263,15 +263,14 @@ defmodule H.Provider.ReqLLM.RequestOpts do
   end
 
   # The worker supplies trusted identity after context preparation. Derive a
-  # bounded opaque key so provider requests never expose local session IDs and
-  # sibling conversations do not share routing identity. Never persist the key.
+  # bounded opaque key (<= 64 bytes for OpenAI's prompt_cache_key limit) so
+  # provider requests never expose local session IDs and sibling conversations
+  # do not share routing identity. Never persist the key.
   defp put_cache_identity(opts, request, %LLMDB.Model{provider: provider})
        when provider in [:openai, :openai_codex, :openrouter] do
     with sid when is_binary(sid) and byte_size(sid) in 1..128 <- Map.get(request, :session_id),
          cid when is_integer(cid) and cid > 0 <- Map.get(request, :conversation_id) do
-      key =
-        "h-v1-" <>
-          Base.encode16(:crypto.hash(:sha256, :erlang.term_to_binary({sid, cid})), case: :lower)
+      key = derive_cache_identity(sid, cid)
 
       provider_opts = Keyword.get(opts, :provider_options, [])
 
@@ -298,6 +297,15 @@ defmodule H.Provider.ReqLLM.RequestOpts do
   end
 
   defp put_cache_identity(opts, _request, _model), do: opts
+
+  defp derive_cache_identity(sid, cid) do
+    digest =
+      :crypto.hash(:sha256, :erlang.term_to_binary({sid, cid}))
+      |> binary_part(0, 24)
+      |> Base.encode16(case: :lower)
+
+    "h-v1-" <> digest
+  end
 
   # ReqLLM 1.30 clamps Gemini reasoning_effort :xhigh/:max to :high, whereas
   # Gemini 4 Neon and Hydrogen support thinkingLevel "xhigh" natively.

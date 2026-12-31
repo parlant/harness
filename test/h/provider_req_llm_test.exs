@@ -155,6 +155,7 @@ defmodule H.Provider.ReqLLMTest do
         assert_receive {:cache_opts, other_session}
         key = (first[:provider_options] || [])[key_name]
         assert is_binary(key) and String.starts_with?(key, "h-v1-")
+        assert byte_size(key) <= 64
         refute key =~ "local-session"
         assert repeated[:provider_options][key_name] == key
         refute other_branch[:provider_options][key_name] == key
@@ -193,6 +194,7 @@ defmodule H.Provider.ReqLLMTest do
         assert {:ok, wire} = ReqLLM.Providers.OpenAI.attach_stream(model, context, opts, nil)
         body = JSON.decode!(IO.iodata_to_binary(wire.body))
         assert String.starts_with?(body["prompt_cache_key"], "h-v1-")
+        assert byte_size(body["prompt_cache_key"]) <= 64
         refute IO.iodata_to_binary(wire.body) =~ "private-local-session"
         send(owner, :openai_cache_key_on_wire)
         {:ok, [StreamEvent.new(:text_delta, "ok")]}
@@ -221,6 +223,7 @@ defmodule H.Provider.ReqLLMTest do
         body = JSON.decode!(IO.iodata_to_binary(wire.body))
         key = body["prompt_cache_key"]
         assert String.starts_with?(key, "h-v1-")
+        assert byte_size(key) <= 64
         assert {"session-id", key} in wire.headers
         refute IO.iodata_to_binary(wire.body) =~ local_sid
         send(owner, :identity_on_wire)
