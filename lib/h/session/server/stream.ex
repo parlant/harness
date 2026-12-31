@@ -475,7 +475,8 @@ defmodule H.Session.Server.Stream do
             "inbox" => conv_docs["inbox"],
             "agent" => conv_docs["agent"],
             "usage" => conv_docs["usage"],
-            "summary" => summary
+            "summary" => summary,
+            "workspace" => state.workspace
           }
         }
 

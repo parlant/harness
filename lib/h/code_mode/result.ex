@@ -108,6 +108,19 @@ defmodule H.CodeMode.Result do
   defp value("signals.wait", details, _text),
     do: project(details, topic: :text, signal_id: :id, request_id: :id, timed_out: :boolean)
 
+  defp value("workspace." <> op, details, _text)
+       when op in ["get", "open_pane", "close_pane", "arrange"] do
+    details
+    |> project(
+      active_pane_id: :text,
+      preset_id: :text,
+      open_count: :integer,
+      floating_count: :integer
+    )
+    |> Map.put("pane_ids", pane_ids(Schema.get_field(details, :pane_ids, []), [], 0))
+    |> Map.put("panes", pane_summaries(Schema.get_field(details, :panes, []), [], 0))
+  end
+
   defp value(_, _, _), do: nil
 
   defp project(details, fields) do
@@ -128,6 +141,28 @@ defmodule H.CodeMode.Result do
   end
 
   defp matches(_, _, _), do: :oversized
+
+  defp pane_ids([], acc, _count), do: Enum.reverse(acc)
+  defp pane_ids([_ | _], _acc, count) when count >= 16, do: :oversized
+
+  defp pane_ids([id | rest], acc, count) do
+    case identifier(id) do
+      nil -> pane_ids(rest, acc, count + 1)
+      clean -> pane_ids(rest, [clean | acc], count + 1)
+    end
+  end
+
+  defp pane_ids(_, _, _), do: :oversized
+
+  defp pane_summaries([], acc, _count), do: Enum.reverse(acc)
+  defp pane_summaries([_ | _], _acc, count) when count >= 16, do: :oversized
+
+  defp pane_summaries([pane | rest], acc, count) when is_map(pane) and not is_struct(pane) do
+    projected = project(pane, id: :id, kind: :text, title: :text, floating: :boolean)
+    pane_summaries(rest, [projected | acc], count + 1)
+  end
+
+  defp pane_summaries(_, _, _), do: :oversized
 
   defp content([], acc, omitted?, _), do: {:ok, Enum.reverse(acc), omitted?}
   defp content([_ | _], _, _, count) when count >= 256, do: :oversized

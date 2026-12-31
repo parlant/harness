@@ -22,7 +22,8 @@ defmodule H.Daemon do
     Daemon.WorkspaceAgents,
     Daemon.WorkspaceScan,
     EnvRegistry,
-    Harness
+    Harness,
+    WorkspacePresets
   }
 
   @default_pubsub H.PubSub
@@ -164,6 +165,31 @@ defmodule H.Daemon do
   @spec open_workspace_review(map(), keyword()) ::
           {:ok, %{session: map(), seq: non_neg_integer()}} | {:error, term()}
   defdelegate open_workspace_review(params, opts \\ []), to: Review
+
+  @doc "Lists built-in and user-defined workspace layout presets plus the active default preset ID."
+  @spec list_workspace_presets(keyword()) ::
+          {:ok, %{default_preset_id: String.t(), presets: [map()]}}
+  def list_workspace_presets(opts \\ []) when is_list(opts) do
+    WorkspacePresets.list_presets(opts)
+  end
+
+  @doc "Creates or updates a user-defined workspace layout preset."
+  @spec save_workspace_preset(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def save_workspace_preset(params, opts \\ []) when is_map(params) and is_list(opts) do
+    Maintenance.admit(opts, fn -> WorkspacePresets.save_preset(params, opts) end)
+  end
+
+  @doc "Deletes a user-defined workspace layout preset by ID."
+  @spec delete_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def delete_workspace_preset(preset_id, opts \\ []) when is_list(opts) do
+    Maintenance.admit(opts, fn -> WorkspacePresets.delete_preset(preset_id, opts) end)
+  end
+
+  @doc "Sets the default workspace layout preset used for newly created sessions."
+  @spec set_default_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def set_default_workspace_preset(preset_id, opts \\ []) when is_list(opts) do
+    Maintenance.admit(opts, fn -> WorkspacePresets.set_default_preset(preset_id, opts) end)
+  end
 
   @doc "Lists models from the configured `H.Provider`."
   @spec list_models(keyword()) :: [map()]

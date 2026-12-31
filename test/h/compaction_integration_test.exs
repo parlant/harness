@@ -1954,7 +1954,7 @@ defmodule H.CompactionIntegrationTest do
                retryable: false
              }}
           ],
-          auto_compaction: %{:default => 3_000}
+          auto_compaction: %{:default => 3_500}
         )
 
       sid = "automatic-failure"

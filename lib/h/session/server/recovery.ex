@@ -7,7 +7,7 @@ defmodule H.Session.Server.Recovery do
 
   require Logger
 
-  alias H.{Document, Storage, Submission, Task}
+  alias H.{Document, Storage, Submission, Task, WorkspaceLayout}
   alias H.Session.{Bootstrap, CodeMode, Signals, UserShell}
 
   alias H.Session.Server.{
@@ -33,7 +33,8 @@ defmodule H.Session.Server.Recovery do
     H.Tools.Edit,
     H.Tools.Bash,
     H.Tools.SearchHistory,
-    H.Tools.WaitSignal
+    H.Tools.WaitSignal,
+    H.Tools.Workspace
   ]
 
   @default_max_subagent_depth 1
@@ -163,16 +164,22 @@ defmodule H.Session.Server.Recovery do
         bootstrap.conversations || %{1 => %{id: 1, parent: nil, owner: :ownerless, entry_ids: []}}
 
       tasks = Map.new(bootstrap.tasks || %{}, fn {id, t} -> {id, Task.from_storage(t)} end)
-      docs = build_docs_map(conversations, bootstrap.docs || %{}, default_model)
+      raw_docs = bootstrap.docs || %{}
+      docs = build_docs_map(conversations, raw_docs, default_model)
 
       {docs, init_doc_writes} =
         Bootstrap.ensure_initial_docs_writes(
           conversations,
-          bootstrap.docs || %{},
+          raw_docs,
           docs,
           initial_agent,
           default_model
         )
+
+      {workspace_doc, workspace_init_writes} =
+        resolve_initial_workspace(raw_docs, Keyword.get(opts, :initial_workspace))
+
+      init_doc_writes = init_doc_writes ++ workspace_init_writes
 
       recent_subs =
         Map.new(bootstrap.submissions || %{}, fn {rid, s} -> {rid, Submission.from_storage(s)} end)
@@ -217,6 +224,7 @@ defmodule H.Session.Server.Recovery do
         conversations: conversations,
         tasks: tasks,
         docs: docs,
+        workspace: workspace_doc,
         signals: signals_doc,
         code_signal_waiters: %{},
         signal_wait_order: 0,
@@ -856,4 +864,25 @@ defmodule H.Session.Server.Recovery do
   end
 
   defp task_resume_effect(_, _now), do: []
+
+  defp resolve_initial_workspace(raw_docs, initial_workspace) do
+    new_session? = not Map.has_key?(raw_docs, {:conversation, 1, "agent"})
+
+    cond do
+      Map.has_key?(raw_docs, {:session, "workspace"}) ->
+        {WorkspaceLayout.from_doc(Map.get(raw_docs, {:session, "workspace"})), []}
+
+      new_session? and is_map(initial_workspace) ->
+        ws = WorkspaceLayout.from_doc(initial_workspace)
+
+        if ws == WorkspaceLayout.default() do
+          {ws, []}
+        else
+          {ws, [{:put_doc, {:session, "workspace"}, Document.wrap("workspace", ws)}]}
+        end
+
+      true ->
+        {WorkspaceLayout.default(), []}
+    end
+  end
 end

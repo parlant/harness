@@ -100,7 +100,63 @@ defmodule H.CodeMode.Catalogue.Builtins do
                    if(mode == "await", do: "submission_observation", else: "child_submission"),
                  signature: "agents." <> mode <> "(arguments: AgentArguments)"
                }
-             end)
+             end) ++
+             [
+               %{
+                 id: "workspace.get",
+                 module: H.Tools.Workspace,
+                 name: "workspace",
+                 base: %{"op" => "get"},
+                 aliases: ["workspace layout", "get layout", "list panes"],
+                 tags: ~w(workspace layout panes split preset arrange ui),
+                 summary: "Inspect the session workspace pane layout and available presets.",
+                 effect: "workspace_read",
+                 signature: "workspace.get(arguments: WorkspaceGetArguments)"
+               },
+               %{
+                 id: "workspace.open_pane",
+                 module: H.Tools.Workspace,
+                 name: "workspace",
+                 base: %{"op" => "open_pane"},
+                 aliases: ["open pane", "show pane", "split pane"],
+                 tags: ~w(workspace layout pane split tab preview artifact sidebar float),
+                 summary:
+                   "Open, focus, or update a tiled or floating pane in the session workspace.",
+                 effect: "workspace_layout",
+                 signature: "workspace.open_pane(arguments: WorkspaceOpenPaneArguments)"
+               },
+               %{
+                 id: "workspace.close_pane",
+                 module: H.Tools.Workspace,
+                 name: "workspace",
+                 base: %{"op" => "close_pane"},
+                 aliases: ["close pane", "remove pane"],
+                 tags: ~w(workspace layout pane close collapse),
+                 summary: "Close an open workspace pane and collapse its parent split.",
+                 effect: "workspace_layout",
+                 signature: "workspace.close_pane(arguments: WorkspaceClosePaneArguments)"
+               },
+               %{
+                 id: "workspace.arrange",
+                 module: H.Tools.Workspace,
+                 name: "workspace",
+                 base: %{"op" => "arrange"},
+                 aliases: [
+                   "arrange workspace",
+                   "apply preset",
+                   "resize split",
+                   "move pane",
+                   "float pane",
+                   "dock pane"
+                 ],
+                 tags:
+                   ~w(workspace layout arrange move swap resize float dock focus preset reset),
+                 summary:
+                   "Arrange panes, resize splits, float/dock windows, focus a pane, or apply a preset.",
+                 effect: "workspace_layout",
+                 signature: "workspace.arrange(arguments: WorkspaceArrangeArguments)"
+               }
+             ]
 
   def entries, do: @entries
 
@@ -154,6 +210,33 @@ defmodule H.CodeMode.Catalogue.Builtins do
       ["properties", "timeout_ms", "description"],
       "Optional wait timeout (100..120000 ms), also bounded by the remaining invocation deadline."
     )
+  end
+
+  defp input_schema(%{id: "workspace." <> op}) do
+    properties = H.Tools.Workspace.parameters_schema()["properties"]
+
+    {fields, required} =
+      case op do
+        "get" ->
+          {[], []}
+
+        "open_pane" ->
+          {~w(kind pane_id new_pane title target position relative_to ratio focus path params x y w h),
+           ~w(kind)}
+
+        "close_pane" ->
+          {~w(pane_id), ~w(pane_id)}
+
+        "arrange" ->
+          {~w(action pane_id target_pane_id side split_id ratio preset_id x y w h), ~w(action)}
+      end
+
+    %{
+      "type" => "object",
+      "properties" => Map.take(properties, fields),
+      "required" => required,
+      "additionalProperties" => false
+    }
   end
 
   defp input_schema(entry), do: entry.module.parameters_schema()

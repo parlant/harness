@@ -138,6 +138,9 @@ defmodule H.Submission do
       "approve_tool" ->
         Map.put(base, :status, s.status)
 
+      "workspace" ->
+        Map.put(base, :status, s.status)
+
       "withdraw" ->
         base
         |> Map.put(:status, s.status)

@@ -798,6 +798,8 @@ defmodule H.Session.Server.Tools do
           session_id: sid,
           conversation_id: cid,
           task_id: tool_task_id,
+          workspace_server: server_pid,
+          workspace_incarnation: inc,
           scan_entries: fn q ->
             H.Session.Server.scan_entries(server_pid, cid, q)
           end,

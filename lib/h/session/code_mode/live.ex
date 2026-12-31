@@ -126,6 +126,8 @@ defmodule H.Session.CodeMode.Live do
           context =
             context
             |> Map.put(:env, env)
+            |> Map.put(:workspace_server, fence.server)
+            |> Map.put(:workspace_incarnation, fence.incarnation)
             |> Map.put(:code_mode_fence, fence)
             |> Map.put(:code_mode_capabilities, dispatch.scope.capabilities)
             |> Map.put(:code_mode_tools, dispatch.scope.tools)

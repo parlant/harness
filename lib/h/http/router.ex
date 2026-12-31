@@ -233,6 +233,75 @@ defmodule H.HTTP.Router do
     Review.open_workspace_review(conn)
   end
 
+  get "/api/v1/workspace-presets" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case apply(daemon, :list_workspace_presets, [daemon_opts]) do
+      {:ok, %{default_preset_id: default_id, presets: presets}} ->
+        Responses.send_json(conn, 200, %{
+          "default_preset_id" => default_id,
+          "presets" => presets
+        })
+
+      {:error, reason} ->
+        Responses.send_route_error(conn, reason)
+    end
+  end
+
+  post "/api/v1/workspace-presets" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case apply(daemon, :save_workspace_preset, [conn.body_params, daemon_opts]) do
+      {:ok, %{preset: preset, default_preset_id: default_id}} ->
+        Responses.send_json(conn, 200, %{
+          "preset" => preset,
+          "default_preset_id" => default_id
+        })
+
+      {:error, reason} ->
+        Responses.send_route_error(conn, reason)
+    end
+  end
+
+  post "/api/v1/workspace-presets/default" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case conn.body_params do
+      %{"preset_id" => preset_id} ->
+        case apply(daemon, :set_default_workspace_preset, [preset_id, daemon_opts]) do
+          {:ok, %{default_preset_id: default_id}} ->
+            Responses.send_json(conn, 200, %{"default_preset_id" => default_id})
+
+          {:error, reason} ->
+            Responses.send_route_error(conn, reason, "preset not found")
+        end
+
+      _ ->
+        Responses.send_route_error(conn, {:bad_request, "preset_id is required"})
+    end
+  end
+
+  post "/api/v1/workspace-presets/remove" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case conn.body_params do
+      %{"preset_id" => preset_id} ->
+        case apply(daemon, :delete_workspace_preset, [preset_id, daemon_opts]) do
+          {:ok, %{deleted_id: deleted_id, default_preset_id: default_id}} ->
+            Responses.send_json(conn, 200, %{
+              "deleted_id" => deleted_id,
+              "default_preset_id" => default_id
+            })
+
+          {:error, reason} ->
+            Responses.send_route_error(conn, reason, "preset not found")
+        end
+
+      _ ->
+        Responses.send_route_error(conn, {:bad_request, "preset_id is required"})
+    end
+  end
+
   get "/api/v1/sessions" do
     conn = fetch_query_params(conn)
     {daemon, daemon_opts} = Responses.daemon_config(conn)

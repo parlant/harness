@@ -3,7 +3,7 @@ defmodule H.CodeMode.Contracts do
 
   alias H.CodeMode.Contracts.Schema
 
-  @fixed ~w(fs.read fs.write fs.edit exec.bash history.search signals.wait agents.wait agents.start agents.await)
+  @fixed ~w(fs.read fs.write fs.edit exec.bash history.search signals.wait agents.wait agents.start agents.await workspace.get workspace.open_pane workspace.close_pane workspace.arrange)
   @envelope "type Result = { function: string | null; content: Array<{ type: \"text\"; text: string }>; value: Value | null; truncated: boolean; is_error: boolean; diagnostic: string | null };"
   @notes [
     "Calls perform live host I/O and return Promise<Result>; await the promise to inspect its result. Use tools.call(id, arguments) for an exact function ID, or the documented built-in tools namespace helper. Use ordinary JavaScript control flow to inspect results before making further calls.",
@@ -81,6 +81,12 @@ defmodule H.CodeMode.Contracts do
      "IDs identify ordinary durable child work, not inner tool tasks. wait owns cancellation of its new submission; start hands off background work; await requires an exact request ID and only observes. answer is bounded public status/result text. No automatic replay or rollback. The invocation deadline also bounds waiting."}
   end
 
+  defp result_contract("workspace." <> op)
+       when op in ["get", "open_pane", "close_pane", "arrange"] do
+    {"{ active_pane_id?: string | null; preset_id?: string | null; pane_ids: Array<string>; panes: Array<{ id?: string | null; kind?: string | null; title?: string | null; floating?: boolean | null }>; open_count?: number | null; floating_count?: number | null }",
+     "value summarizes the current session workspace layout (active pane, preset ID, open pane summaries, and counts). Full layout details remain in session state; workspace operations affect only session UI arrangement and never modify workspace files."}
+  end
+
   defp result_contract(_) do
     {"null",
      "Use tools.call with the exact authorized function ID; no extension namespace helper is implied. Extension functions have value null. Read only the bounded public text in content plus envelope metadata; no extension details or output schema are exposed."}
@@ -140,4 +146,18 @@ defmodule H.CodeMode.Contracts do
 
   defp example_data("history.search"),
     do: {%{"query" => "design decision", "limit" => 3}, "matches: r.value?.matches ?? null"}
+
+  defp example_data("workspace.get"),
+    do: {%{}, "workspace: r.value"}
+
+  defp example_data("workspace.open_pane"),
+    do:
+      {%{"kind" => "file_preview", "path" => "README.md", "position" => "right"},
+       "workspace: r.value"}
+
+  defp example_data("workspace.close_pane"),
+    do: {%{"pane_id" => "preview"}, "workspace: r.value"}
+
+  defp example_data("workspace.arrange"),
+    do: {%{"action" => "apply_preset", "preset_id" => "review-workbench"}, "workspace: r.value"}
 end

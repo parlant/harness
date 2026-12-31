@@ -70,7 +70,7 @@ defmodule H.DocumentTest do
 
       assert updated["model"] == "fake:coder"
       assert updated["thinking"] == "high"
-      assert updated["tools"] == ["read", "write", "edit", "bash", "search_history"]
+      assert updated["tools"] == ["read", "write", "edit", "bash", "search_history", "workspace"]
 
       assert ops == [
                ["set", ["model"], "fake:coder"],

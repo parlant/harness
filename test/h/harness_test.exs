@@ -117,6 +117,7 @@ defmodule H.HarnessTest do
                H.Tools.Bash,
                H.Tools.SearchHistory,
                H.Tools.WaitSignal,
+               H.Tools.Workspace,
                H.Tools.Subagent
              ]
 
@@ -126,7 +127,8 @@ defmodule H.HarnessTest do
                H.Tools.Edit,
                H.Tools.Bash,
                H.Tools.SearchHistory,
-               H.Tools.WaitSignal
+               H.Tools.WaitSignal,
+               H.Tools.Workspace
              ]
     end
   end
@@ -158,6 +160,7 @@ defmodule H.HarnessTest do
                "bash",
                "search_history",
                "wait_signal",
+               "workspace",
                "subagent"
              ]
 

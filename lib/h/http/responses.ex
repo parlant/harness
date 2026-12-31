@@ -75,7 +75,7 @@ defmodule H.HTTP.Responses do
     do: send_json(conn, 503, %{"error" => "session quarantined", "reason" => reason})
 
   def send_session_error(conn, reason)
-      when reason in [:workspace_unavailable, :harness_unavailable],
+      when reason in [:workspace_unavailable, :harness_unavailable, :storage_unavailable],
       do: send_json(conn, 503, %{"error" => Atom.to_string(reason)})
 
   def send_session_error(conn, _reason),

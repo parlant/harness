@@ -3,8 +3,8 @@ defmodule H.CodeMode.Catalogue.Snapshot do
 
   alias H.CodeMode.Catalogue.{Builtins, Ranker}
 
-  @reserved_names ~w(read write edit bash search_history subagent wait_signal code discover)
-  @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait agents.start agents.await signals.wait)
+  @reserved_names ~w(read write edit bash search_history subagent wait_signal workspace code discover)
+  @reserved_ids ~w(fs.read fs.write fs.edit exec.bash history.search agents.wait agents.start agents.await signals.wait workspace.get workspace.open_pane workspace.close_pane workspace.arrange)
   @max_metadata_bytes 8_388_608
   # Bump when rendering/search contracts change incompatibly with issued cursors.
   @presentation_version 4
@@ -93,7 +93,7 @@ defmodule H.CodeMode.Catalogue.Snapshot do
 
     if module.name() == name and valid_metadata?(metadata) do
       if metadata.id in @reserved_ids or
-           hd(String.split(metadata.id, ".")) in ["code", "discover"] do
+           hd(String.split(metadata.id, ".")) in ["code", "discover", "workspace"] do
         {:error, "catalogue metadata invalid"}
       else
         {:ok,

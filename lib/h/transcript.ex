@@ -317,7 +317,7 @@ defmodule H.Transcript do
         MapSet.member?(@unsafe_doc_keys, key) ->
           acc
 
-        key in ["live", "agent", "usage", "summary"] ->
+        key in ["live", "agent", "usage", "summary", "workspace", "artifacts"] ->
           Map.put(acc, key, if(is_map(v), do: v, else: %{}))
 
         key == "inbox" ->

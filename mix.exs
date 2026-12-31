@@ -81,7 +81,9 @@ defmodule H.MixProject do
           H.Transcript,
           H.Context,
           H.Archive,
-          H.Schema
+          H.Schema,
+          H.WorkspaceLayout,
+          H.WorkspacePresets
         ],
         "Session Runtime": [
           H.Session.Supervisor,
@@ -124,6 +126,7 @@ defmodule H.MixProject do
           H.Tools.SearchHistory,
           H.Tools.Subagent,
           H.Tools.WaitSignal,
+          H.Tools.Workspace,
           H.Tools.Code,
           H.Tools.Discover,
           H.MCP.Config,

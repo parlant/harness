@@ -96,13 +96,13 @@ defmodule H.Daemon.Coordinator do
   # Retry only a coordinator's explicit idle retirement. A call that timed out
   # or lost its server to a crash may have committed (or already run an effect).
   def call_session(entry, opts, fun, call_opts \\ [], retries \\ 2) do
-    initial_agent = call_opts[:initial_agent]
+    init_opts = Keyword.take(call_opts, [:initial_agent, :initial_workspace])
 
     started =
       if call_opts[:preserve_archive] do
-        ensure_session_started_preserving_archive(entry, opts, initial_agent)
+        ensure_session_started_preserving_archive(entry, opts, init_opts)
       else
-        ensure_session_started(entry, opts, initial_agent)
+        ensure_session_started(entry, opts, init_opts)
       end
 
     with {:ok, pid, marker} <- started do
@@ -143,7 +143,7 @@ defmodule H.Daemon.Coordinator do
     |> Catalog.list_sessions()
     |> Enum.each(fn entry ->
       if entry.active and entry.status == "ok" do
-        case ensure_session_started(entry, opts, nil) do
+        case ensure_session_started(entry, opts, []) do
           {:ok, _pid, _marker} ->
             :ok
 
@@ -207,21 +207,21 @@ defmodule H.Daemon.Coordinator do
   defp ensure_archive_unchanged(_before, _after),
     do: {:error, {:conflict, "session archive changed"}}
 
-  defp ensure_session_started(entry, opts, initial_agent) do
+  defp ensure_session_started(entry, opts, init_opts) do
     catalog = Keyword.get(opts, :catalog, @default_catalog)
 
     if Map.get(entry, :archived) == true do
       _ = Catalog.safe_set_archived(catalog, entry.session_id, false, needs_attention: true)
     end
 
-    ensure_session_started_preserving_archive(%{entry | archived: false}, opts, initial_agent)
+    ensure_session_started_preserving_archive(%{entry | archived: false}, opts, init_opts)
   end
 
-  defp ensure_session_started_preserving_archive(entry, opts, initial_agent) do
-    ensure_runtime(entry, opts, initial_agent, System.monotonic_time(:millisecond) + 5_000)
+  defp ensure_session_started_preserving_archive(entry, opts, init_opts) do
+    ensure_runtime(entry, opts, init_opts, System.monotonic_time(:millisecond) + 5_000)
   end
 
-  defp ensure_runtime(entry, opts, initial_agent, deadline) do
+  defp ensure_runtime(entry, opts, init_opts, deadline) do
     sid = entry.session_id
     registry = Keyword.get(opts, :registry, @default_registry)
 
@@ -234,20 +234,20 @@ defmodule H.Daemon.Coordinator do
         # coordinator that is starting under an already-registered wrapper.
         case Supervisor.lookup_wrapper(registry, sid) do
           wrapper when is_pid(wrapper) ->
-            await_runtime(entry, opts, initial_agent, deadline, wrapper)
+            await_runtime(entry, opts, init_opts, deadline, wrapper)
 
           nil ->
-            start_runtime(entry, opts, initial_agent, deadline)
+            start_runtime(entry, opts, init_opts, deadline)
         end
     end
   end
 
-  defp start_runtime(entry, opts, initial_agent, deadline) do
+  defp start_runtime(entry, opts, init_opts, deadline) do
     runtime_sup = Keyword.get(opts, :runtime_sup, @default_runtime_sup)
     registry = Keyword.get(opts, :registry, @default_registry)
 
     with :ok <- ensure_runtime_open(opts),
-         {:ok, sup_opts} <- build_session_sup_opts(entry, opts, initial_agent) do
+         {:ok, sup_opts} <- build_session_sup_opts(entry, opts, init_opts) do
       case DynamicSupervisor.start_child(runtime_sup, {Supervisor, sup_opts}) do
         {:ok, sup_pid} ->
           case lookup_live_server(registry, entry.session_id) do
@@ -260,11 +260,11 @@ defmodule H.Daemon.Coordinator do
               live
 
             :not_running ->
-              await_runtime(entry, opts, initial_agent, deadline, sup_pid)
+              await_runtime(entry, opts, init_opts, deadline, sup_pid)
           end
 
         {:error, {:already_started, sup_pid}} ->
-          await_runtime(entry, opts, initial_agent, deadline, sup_pid)
+          await_runtime(entry, opts, init_opts, deadline, sup_pid)
 
         {:error, reason} ->
           {:error, reason}
@@ -272,7 +272,7 @@ defmodule H.Daemon.Coordinator do
     end
   end
 
-  defp await_runtime(entry, opts, initial_agent, deadline, wrapper_pid) do
+  defp await_runtime(entry, opts, init_opts, deadline, wrapper_pid) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     if remaining > 0 do
@@ -283,7 +283,7 @@ defmodule H.Daemon.Coordinator do
       with {:ok, current} <- Catalog.get_session(entry.session_id, table),
            :ok <- Validation.ensure_not_quarantined(current),
            :ok <- ensure_archive_unchanged(entry, current) do
-        ensure_runtime(current, opts, initial_agent, deadline)
+        ensure_runtime(current, opts, init_opts, deadline)
       end
     else
       {:error, :session_start_failed}
@@ -316,9 +316,9 @@ defmodule H.Daemon.Coordinator do
     end
   end
 
-  defp build_session_sup_opts(entry, opts, initial_agent) do
+  defp build_session_sup_opts(entry, opts, init_opts) do
     with {:ok, entry} <- reconcile_harness_index(entry, opts) do
-      do_build_session_sup_opts(entry, opts, initial_agent)
+      do_build_session_sup_opts(entry, opts, init_opts)
     end
   end
 
@@ -358,7 +358,7 @@ defmodule H.Daemon.Coordinator do
     end
   end
 
-  defp do_build_session_sup_opts(entry, opts, initial_agent) do
+  defp do_build_session_sup_opts(entry, opts, init_opts) do
     registry = Keyword.get(opts, :registry, @default_registry)
     pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
     catalog = Keyword.get(opts, :catalog, @default_catalog)
@@ -415,7 +415,8 @@ defmodule H.Daemon.Coordinator do
           max_subagent_depth: max_subagent_depth
         ]
         |> maybe_put_kw(:explicit_tools, explicit_tools)
-        |> maybe_put_kw(:initial_agent, initial_agent)
+        |> maybe_put_kw(:initial_agent, Keyword.get(init_opts, :initial_agent))
+        |> maybe_put_kw(:initial_workspace, Keyword.get(init_opts, :initial_workspace))
         |> maybe_copy_kw(opts, :environments)
         |> maybe_copy_kw(opts, :harnesses)
         |> maybe_copy_kw(opts, :observers_server)

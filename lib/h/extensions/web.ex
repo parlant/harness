@@ -10,7 +10,7 @@ defmodule H.Extensions.Web do
 
   @slug_regex ~r/\A[a-z][a-z0-9._-]{0,63}\z/
   @rel_path_regex ~r/\A[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._-]+)*\z/
-  @allowed_keys [:pages, :nav_items, :session_sidebar, :stylesheets, :scripts]
+  @allowed_keys [:pages, :nav_items, :session_sidebar, :panes, :stylesheets, :scripts]
   @optional_page_callbacks [mount: 3, handle_params: 3, handle_event: 3, handle_info: 2]
 
   @doc """
@@ -32,6 +32,9 @@ defmodule H.Extensions.Web do
            validate_list(Map.get(spec, :nav_items, []), &validate_nav_item(&1, ext_id)),
          {:ok, sidebar} <-
            validate_list(Map.get(spec, :session_sidebar, []), &validate_sidebar_item(&1, ext_id)),
+         {:ok, panes} <-
+           validate_list(Map.get(spec, :panes, []), &validate_pane_item(&1, ext_id)),
+         :ok <- ensure_unique_pane_ids(panes),
          {:ok, stylesheets} <-
            validate_list(
              Map.get(spec, :stylesheets, []),
@@ -49,6 +52,7 @@ defmodule H.Extensions.Web do
          pages: pages,
          nav_items: nav_items,
          session_sidebar: sidebar,
+         panes: panes,
          stylesheets: stylesheets,
          scripts: scripts
        }}
@@ -193,6 +197,79 @@ defmodule H.Extensions.Web do
     do: valid_slug?(target_id)
 
   defp valid_sidebar_position?(_), do: false
+
+  defp validate_pane_item(%{id: id, title: title, module: mod} = item, ext_id)
+       when is_atom(mod) do
+    explicit_function? = Map.has_key?(item, :function)
+    fun = Map.get(item, :function, :render)
+    description = Map.get(item, :description)
+
+    with [] <- Map.keys(item) -- [:id, :title, :module, :function, :description],
+         true <- valid_slug?(id),
+         true <- valid_pane_title?(title),
+         true <- valid_pane_description?(description),
+         true <- is_atom(fun),
+         true <- Code.ensure_loaded?(mod),
+         {:ok, kind} <- resolve_pane_kind(mod, fun, explicit_function?) do
+      {:ok,
+       %{
+         ext_id: ext_id,
+         id: id,
+         title: title,
+         module: mod,
+         function: fun,
+         kind: kind,
+         description: description
+       }}
+    else
+      _ -> {:error, :invalid_web_contribution}
+    end
+  end
+
+  defp validate_pane_item(_item, _ext_id), do: {:error, :invalid_web_contribution}
+
+  defp valid_pane_title?(title) when is_binary(title) do
+    byte_size(title) in 1..64 and String.valid?(title) and String.trim(title) != ""
+  end
+
+  defp valid_pane_title?(_), do: false
+
+  defp valid_pane_description?(nil), do: true
+
+  defp valid_pane_description?(description) when is_binary(description) do
+    byte_size(description) <= 240 and String.valid?(description)
+  end
+
+  defp valid_pane_description?(_), do: false
+
+  defp resolve_pane_kind(mod, fun, explicit_function?) do
+    cond do
+      not explicit_function? and live_component_module?(mod) ->
+        {:ok, :live_component}
+
+      function_exported?(mod, fun, 1) ->
+        {:ok, :component}
+
+      live_component_module?(mod) and fun == :render ->
+        {:ok, :live_component}
+
+      true ->
+        :error
+    end
+  end
+
+  defp live_component_module?(mod) do
+    function_exported?(mod, :__live__, 0) or
+      (function_exported?(mod, :update, 2) and function_exported?(mod, :render, 1))
+  end
+
+  defp ensure_unique_pane_ids(panes) do
+    ids = Enum.map(panes, & &1.id)
+
+    if length(ids) == MapSet.size(MapSet.new(ids)),
+      do: :ok,
+      else: {:error, :invalid_web_contribution}
+  end
 
   defp validate_asset(rel_path, ext_id, static_dir, allowed_exts, url_key) do
     with true <- valid_rel_path?(rel_path),

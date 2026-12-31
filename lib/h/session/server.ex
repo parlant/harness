@@ -143,6 +143,13 @@ defmodule H.Session.Server do
     GenServer.call(server, {:command, cmd}, 30_000)
   end
 
+  @doc "Executes a fenced workspace layout tool operation on the session coordinator."
+  @spec workspace_tool(GenServer.server(), map()) ::
+          {:ok, map()} | {:error, String.t(), String.t()}
+  def workspace_tool(server, request) when is_map(request) do
+    GenServer.call(server, {:workspace_tool, request}, 30_000)
+  end
+
   @doc "Delivers an external idempotent wake signal to the session."
   @spec deliver_signal(GenServer.server(), map()) :: {:ok, map()} | {:error, term()}
   def deliver_signal(server, params) when is_map(params) do
@@ -528,6 +535,11 @@ defmodule H.Session.Server do
 
   defp dispatch_call({:change_harness, harness_id}, _from, state) do
     H.Session.Server.HarnessChange.change(state, harness_id)
+  end
+
+  defp dispatch_call({:workspace_tool, request}, _from, state) do
+    {reply, next_state} = H.Session.Server.Commands.Workspace.handle_tool(request, state)
+    {:reply, reply, next_state}
   end
 
   defp dispatch_call({:command, cmd}, from, state) do
