@@ -217,19 +217,10 @@ defmodule HWeb.SessionLive.Workbench do
 
     case Backend.execute_command(socket.assigns.session_id, envelope) do
       {:ok, _receipt} ->
-        preset =
-          Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id))
+        {:noreply, apply_local_preset(socket, preset_id)}
 
-        next_ws =
-          case preset && WorkspaceLayout.apply_preset(socket.assigns.workspace, preset) do
-            {:ok, ws} -> ws
-            _ -> socket.assigns.workspace
-          end
-
-        {:noreply,
-         socket
-         |> assign(workspace: next_ws, error_banner: nil)
-         |> State.sync_derived_assigns()}
+      {:error, {:bad_request, "command:" <> _}} ->
+        {:noreply, apply_local_preset(socket, preset_id)}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -334,20 +325,49 @@ defmodule HWeb.SessionLive.Workbench do
 
     case Backend.execute_command(socket.assigns.session_id, envelope) do
       {:ok, _receipt} ->
-        next_ws =
-          case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
-            {:ok, ws} -> ws
-            {:error, _} -> socket.assigns.workspace
-          end
+        {:noreply, apply_local_action(socket, args)}
 
-        {:noreply,
-         socket
-         |> assign(workspace: next_ws, error_banner: nil)
-         |> State.sync_derived_assigns()}
+      {:error, {:bad_request, "command:" <> _}} ->
+        case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
+          {:ok, ws} ->
+            {:noreply,
+             socket
+             |> assign(workspace: ws, error_banner: nil)
+             |> State.sync_derived_assigns()}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, reason)}
+        end
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
     end
+  end
+
+  defp apply_local_action(socket, args) do
+    next_ws =
+      case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
+        {:ok, ws} -> ws
+        {:error, _} -> socket.assigns.workspace
+      end
+
+    socket
+    |> assign(workspace: next_ws, error_banner: nil)
+    |> State.sync_derived_assigns()
+  end
+
+  defp apply_local_preset(socket, preset_id) do
+    preset = Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id))
+
+    next_ws =
+      case preset && WorkspaceLayout.apply_preset(socket.assigns.workspace, preset) do
+        {:ok, ws} -> ws
+        _ -> socket.assigns.workspace
+      end
+
+    socket
+    |> assign(workspace: next_ws, error_banner: nil)
+    |> State.sync_derived_assigns()
   end
 
   defp build_open_pane_args(params) do
