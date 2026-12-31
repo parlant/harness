@@ -4,7 +4,8 @@ defmodule H.WorkspaceLayout.Validation do
   alias H.Schema
 
   @version 1
-  @allowed_kinds ~w(chat sidebar conversations inbox workspaces file_browser file_preview artifact extension)
+  @allowed_kinds ~w(chat sidebar conversations inbox workspaces file_browser file_preview artifact extension settings agent_settings tool_inspection session_tree slash_help)
+  @stateless_template_kinds ~w(chat sidebar conversations agent_settings tool_inspection session_tree slash_help)
   @allowed_directions ~w(row col)
   @allowed_sides ~w(left right top bottom)
   @allowed_positions ~w(left right top bottom tab)
@@ -738,7 +739,8 @@ defmodule H.WorkspaceLayout.Validation do
 
   # Template & preset helpers
 
-  defp template_params(kind, _params) when kind in ["chat", "sidebar", "conversations"], do: %{}
+  defp template_params(kind, _params) when kind in @stateless_template_kinds, do: %{}
+  defp template_params("settings", params), do: Map.take(params, ["tab", "provider"])
   defp template_params("inbox", params), do: Map.take(params, ["scope", "mode", "subsessions"])
   defp template_params("workspaces", params), do: Map.take(params, ["env_id", "path"])
 

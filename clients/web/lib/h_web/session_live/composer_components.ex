@@ -255,10 +255,8 @@ defmodule HWeb.SessionLive.ComposerComponents do
             <button
               type="button"
               class="bar-button composer-profile"
-              aria-haspopup="dialog"
               aria-controls={@id_prefix <> "agent-options"}
               phx-click="open_agent_settings"
-              data-open-panel={@id_prefix <> "agent-options"}
               aria-label={"Agent settings: " <> @profile.label}
               title={@profile.label}
             >

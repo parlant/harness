@@ -23,6 +23,60 @@ defmodule HWeb.ProviderEditLive do
     }
   }
 
+  @doc "Loads custom provider editor state for `requested` provider ID (`nil` for new)."
+  @spec load_editor_state(String.t() | nil, :new | :edit) :: map()
+  def load_editor_state(requested, action) when action in [:new, :edit] do
+    {catalog, running} =
+      case Backend.provider_catalog() do
+        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
+        {:error, _} -> {nil, []}
+      end
+
+    keys =
+      case Backend.api_keys() do
+        {:ok, %{providers: providers}} -> providers
+        _ -> []
+      end
+
+    selected =
+      if not is_nil(catalog) and is_binary(requested) and is_map_key(catalog.providers, requested) do
+        requested
+      else
+        nil
+      end
+
+    missing? = action == :edit and not is_nil(catalog) and is_nil(selected)
+
+    editor =
+      if not is_nil(catalog) and not missing? do
+        build_editor(catalog, selected)
+      end
+
+    key_profile =
+      if not is_nil(selected) do
+        Enum.find(keys, &(&1.provider == selected))
+      end
+
+    page_title =
+      cond do
+        missing? -> "Provider not found"
+        not is_nil(selected) -> "Edit provider · #{selected}"
+        action == :edit -> "Edit provider"
+        true -> "New provider"
+      end
+
+    %{
+      page_title: page_title,
+      catalog: catalog,
+      running: running,
+      keys: keys,
+      selected: selected,
+      key_profile: key_profile,
+      missing?: missing?,
+      editor: editor
+    }
+  end
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -46,57 +100,8 @@ defmodule HWeb.ProviderEditLive do
         _ -> params["provider"]
       end
 
-    {catalog, running} =
-      case Backend.provider_catalog() do
-        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
-        {:error, _} -> {nil, []}
-      end
-
-    keys =
-      case Backend.api_keys() do
-        {:ok, %{providers: providers}} -> providers
-        _ -> []
-      end
-
-    selected =
-      if not is_nil(catalog) and is_binary(requested) and is_map_key(catalog.providers, requested) do
-        requested
-      else
-        nil
-      end
-
-    missing? =
-      socket.assigns.live_action == :edit and not is_nil(catalog) and is_nil(selected)
-
-    editor =
-      if not is_nil(catalog) and not missing? do
-        build_editor(catalog, selected)
-      end
-
-    key_profile =
-      if not is_nil(selected) do
-        Enum.find(keys, &(&1.provider == selected))
-      end
-
-    page_title =
-      cond do
-        missing? -> "Provider not found"
-        not is_nil(selected) -> "Edit provider · #{selected}"
-        socket.assigns.live_action == :edit -> "Edit provider"
-        true -> "New provider"
-      end
-
-    {:noreply,
-     assign(socket,
-       page_title: page_title,
-       catalog: catalog,
-       running: running,
-       keys: keys,
-       selected: selected,
-       key_profile: key_profile,
-       missing?: missing?,
-       editor: editor
-     )}
+    action = if socket.assigns.live_action == :edit, do: :edit, else: :new
+    {:noreply, assign(socket, load_editor_state(requested, action))}
   end
 
   defp build_editor(catalog, selected) do

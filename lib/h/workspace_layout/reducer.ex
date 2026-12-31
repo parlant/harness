@@ -340,6 +340,27 @@ defmodule H.WorkspaceLayout.Reducer do
     {:ok, id, "file_preview"}
   end
 
+  defp default_pane_id(_layout, "settings", _params, false),
+    do: {:ok, "settings", "settings"}
+
+  defp default_pane_id(layout, "settings", _params, true),
+    do: {:ok, next_indexed_pane_id(layout["panes"], "settings"), "settings"}
+
+  defp default_pane_id(_layout, "agent_settings", _params, false),
+    do: {:ok, "agent-options", "agent_settings"}
+
+  defp default_pane_id(layout, "agent_settings", _params, true),
+    do: {:ok, next_indexed_pane_id(layout["panes"], "agent-options"), "agent_settings"}
+
+  defp default_pane_id(_layout, "tool_inspection", _params, _new?),
+    do: {:ok, "tool-inspection", "tool_inspection"}
+
+  defp default_pane_id(_layout, "session_tree", _params, _new?),
+    do: {:ok, "session-tree", "session_tree"}
+
+  defp default_pane_id(_layout, "slash_help", _params, _new?),
+    do: {:ok, "slash-help", "slash_help"}
+
   defp default_pane_id(_layout, "artifact", params, _new?) do
     case Map.get(params, "artifact_id") do
       id when is_binary(id) and id != "" ->
@@ -564,6 +585,11 @@ defmodule H.WorkspaceLayout.Reducer do
   defp default_pane_title("file_preview", _params), do: "Preview"
   defp default_pane_title("artifact", _params), do: "Artifact"
   defp default_pane_title("extension", _params), do: "Extension"
+  defp default_pane_title("settings", _params), do: "Settings"
+  defp default_pane_title("agent_settings", _params), do: "Agent settings"
+  defp default_pane_title("tool_inspection", _params), do: "Tool call"
+  defp default_pane_title("session_tree", _params), do: "Session tree"
+  defp default_pane_title("slash_help", _params), do: "Slash commands"
 
   # Floating & region helpers
 

@@ -443,20 +443,9 @@ defmodule HWeb.PaneLive do
 
   @impl true
   def handle_event("open_agent_settings", _params, socket) do
-    %AgentModal{} = current_modal = socket.assigns.agent_modal
-
-    modal = %AgentModal{
-      current_modal
-      | tab: "agent",
-        agents_file: nil,
-        codex_credits: nil
-    }
-
     {:noreply,
      socket
-     |> assign(:agent_modal, modal)
-     |> State.assign_model_groups(Backend.list_models())
-     |> State.sync_derived_assigns()
+     |> State.hydrate_agent_modal(tab: "agent")
      |> push_event("open_panel", %{id: "agent-options"})}
   end
 
@@ -589,17 +578,7 @@ defmodule HWeb.PaneLive do
   end
 
   defp extract_pane_query(params) when is_map(params) do
-    Map.take(params, [
-      "path",
-      "source",
-      "tab",
-      "commit",
-      "readonly",
-      "scope",
-      "mode",
-      "subsessions",
-      "env_id"
-    ])
+    Map.take(params, ~w(path source tab commit readonly scope mode subsessions env_id provider))
   end
 
   defp maybe_merge_query(query, key, val, allowed) when is_binary(val) do
@@ -620,23 +599,21 @@ defmodule HWeb.PaneLive do
     end
   end
 
-  defp apply_query_overrides(%{"kind" => "file_browser"} = pane, query) do
-    overrides = build_browser_params(query)
+  defp apply_query_overrides(%{"kind" => "file_browser"} = pane, query),
+    do: merge_pane_overrides(pane, build_browser_params(query))
 
-    if map_size(overrides) == 0,
-      do: pane,
-      else: Map.put(pane, "params", Map.merge(pane["params"] || %{}, overrides))
-  end
+  defp apply_query_overrides(%{"kind" => "inbox"} = pane, query),
+    do: merge_pane_overrides(pane, build_inbox_params(query))
 
-  defp apply_query_overrides(%{"kind" => "inbox"} = pane, query) do
-    overrides = build_inbox_params(query)
-
-    if map_size(overrides) == 0,
-      do: pane,
-      else: Map.put(pane, "params", Map.merge(pane["params"] || %{}, overrides))
-  end
+  defp apply_query_overrides(%{"kind" => "settings"} = pane, query),
+    do: merge_pane_overrides(pane, build_settings_params(query))
 
   defp apply_query_overrides(pane, _query), do: pane
+
+  defp merge_pane_overrides(pane, overrides) when map_size(overrides) == 0, do: pane
+
+  defp merge_pane_overrides(pane, overrides),
+    do: Map.put(pane, "params", Map.merge(pane["params"] || %{}, overrides))
 
   defp virtual_pane("chat", _query),
     do: %{"id" => "chat", "kind" => "chat", "title" => "Chat", "params" => %{}}
@@ -715,7 +692,39 @@ defmodule HWeb.PaneLive do
     }
   end
 
+  defp virtual_pane(id, query)
+       when id == "settings" or binary_part(id, 0, min(byte_size(id), 9)) == "settings:" do
+    %{
+      "id" => id,
+      "kind" => "settings",
+      "title" => "Settings",
+      "params" => build_settings_params(query)
+    }
+  end
+
+  defp virtual_pane(id, _query)
+       when id in ["agent-options", "agent_settings"] or
+              binary_part(id, 0, min(byte_size(id), 14)) == "agent-options:",
+       do: %{"id" => id, "kind" => "agent_settings", "title" => "Agent settings", "params" => %{}}
+
+  defp virtual_pane(id, _query) when id in ["tool-inspection", "tool_inspection"],
+    do: %{"id" => id, "kind" => "tool_inspection", "title" => "Tool call", "params" => %{}}
+
+  defp virtual_pane(id, _query) when id in ["session-tree", "session_tree"],
+    do: %{"id" => id, "kind" => "session_tree", "title" => "Session tree", "params" => %{}}
+
+  defp virtual_pane(id, _query) when id in ["slash-help", "slash_help"],
+    do: %{"id" => id, "kind" => "slash_help", "title" => "Slash commands", "params" => %{}}
+
   defp virtual_pane(_other, _query), do: nil
+
+  defp build_settings_params(query) do
+    tab = if query["tab"] in ["catalogue", "keys", "codex"], do: query["tab"]
+
+    %{}
+    |> State.maybe_put("tab", tab)
+    |> State.maybe_put("provider", State.non_empty(query["provider"]))
+  end
 
   defp build_virtual_preview(id, query) do
     params = build_preview_params(query)

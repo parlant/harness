@@ -1098,6 +1098,111 @@ defmodule H.WorkspaceLayoutTest do
 
       assert template["panes"]["chat:sess-other"]["params"] == %{}
     end
+
+    test "supports settings, agent_settings, tool_inspection, session_tree, and slash_help pane kinds, preset templates, and floating reactivation" do
+      ws0 = WorkspaceLayout.focused_chat()
+
+      ws1 =
+        apply_action!(ws0, %{
+          "action" => "open_pane",
+          "kind" => "settings",
+          "position" => "tab",
+          "params" => %{"tab" => "keys", "provider" => "openai", "ephemeral" => "drop"}
+        })
+
+      assert ws1["active_pane_id"] == "settings"
+      assert ws1["panes"]["settings"]["kind"] == "settings"
+      assert ws1["panes"]["settings"]["title"] == "Settings"
+
+      ws2 =
+        apply_action!(ws1, %{
+          "action" => "open_pane",
+          "kind" => "settings",
+          "new_pane" => true,
+          "position" => "tab"
+        })
+
+      assert Map.has_key?(ws2["panes"], "settings:2")
+
+      ws3 =
+        ws2
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "agent_settings",
+          "position" => "tab",
+          "params" => %{"transient" => true}
+        })
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "agent_settings",
+          "new_pane" => true,
+          "position" => "tab"
+        })
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "tool_inspection",
+          "position" => "right",
+          "params" => %{"call_id" => "c1"}
+        })
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "session_tree",
+          "position" => "tab",
+          "params" => %{"filter" => "all"}
+        })
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "slash_help",
+          "position" => "tab",
+          "params" => %{"extra" => 1}
+        })
+
+      assert ws3["panes"]["agent-options"]["title"] == "Agent settings"
+      assert Map.has_key?(ws3["panes"], "agent-options:2")
+      assert ws3["panes"]["tool-inspection"]["title"] == "Tool call"
+      assert ws3["panes"]["session-tree"]["title"] == "Session tree"
+      assert ws3["panes"]["slash-help"]["title"] == "Slash commands"
+
+      assert {:ok, template} = WorkspaceLayout.to_preset_template(ws3)
+
+      assert template["panes"]["settings"]["params"] == %{
+               "tab" => "keys",
+               "provider" => "openai"
+             }
+
+      assert template["panes"]["agent-options"]["params"] == %{}
+      assert template["panes"]["tool-inspection"]["params"] == %{}
+      assert template["panes"]["session-tree"]["params"] == %{}
+      assert template["panes"]["slash-help"]["params"] == %{}
+
+      # Floating settings and switching away then calling open_pane without target
+      # preserves floating placement and bumps z-index to top.
+      ws_floated =
+        ws1
+        |> apply_action!(%{
+          "action" => "open_pane",
+          "kind" => "agent_settings",
+          "position" => "tab"
+        })
+        |> apply_action!(%{"action" => "float_pane", "pane_id" => "settings"})
+        |> apply_action!(%{"action" => "float_pane", "pane_id" => "agent-options"})
+        |> apply_action!(%{"action" => "focus_pane", "pane_id" => "chat"})
+
+      [settings_before] = Enum.filter(ws_floated["floating"], &(&1["pane_id"] == "settings"))
+      [agent_before] = Enum.filter(ws_floated["floating"], &(&1["pane_id"] == "agent-options"))
+      assert agent_before["z"] > settings_before["z"]
+
+      ws_reactivated =
+        apply_action!(ws_floated, %{
+          "action" => "open_pane",
+          "kind" => "settings",
+          "position" => "tab"
+        })
+
+      assert ws_reactivated["active_pane_id"] == "settings"
+      [settings_after] = Enum.filter(ws_reactivated["floating"], &(&1["pane_id"] == "settings"))
+      assert settings_after["z"] > agent_before["z"]
+    end
   end
 
   defp apply_action!(layout, action) do

@@ -58,6 +58,11 @@ defmodule HWeb.DynamicWorkbench do
   def pane_title(%{"kind" => "file_preview"}), do: "Preview"
   def pane_title(%{"kind" => "artifact"}), do: "Artifact"
   def pane_title(%{"kind" => "extension"}), do: "Extension"
+  def pane_title(%{"kind" => "settings"}), do: "Settings"
+  def pane_title(%{"kind" => "agent_settings"}), do: "Agent settings"
+  def pane_title(%{"kind" => "tool_inspection"}), do: "Tool call"
+  def pane_title(%{"kind" => "session_tree"}), do: "Session tree"
+  def pane_title(%{"kind" => "slash_help"}), do: "Slash commands"
   def pane_title(%{"id" => id}) when is_binary(id), do: id
   def pane_title(_), do: "Pane"
 
@@ -72,6 +77,11 @@ defmodule HWeb.DynamicWorkbench do
   def pane_icon("file_preview"), do: :file_text
   def pane_icon("artifact"), do: :app_window
   def pane_icon("extension"), do: :puzzle
+  def pane_icon("settings"), do: :settings
+  def pane_icon("agent_settings"), do: :sliders_horizontal
+  def pane_icon("tool_inspection"), do: :terminal
+  def pane_icon("session_tree"), do: :network
+  def pane_icon("slash_help"), do: :circle_help
   def pane_icon(_), do: :layout_grid
 
   attr :id, :string, default: "session-workbench"
@@ -702,6 +712,12 @@ defmodule HWeb.DynamicWorkbench do
     %{}
     |> maybe_put_query("env_id", params["env_id"])
     |> maybe_put_query("path", params["path"])
+  end
+
+  defp pane_tab_query(%{"kind" => "settings", "params" => params}) when is_map(params) do
+    %{}
+    |> maybe_put_query("tab", params["tab"])
+    |> maybe_put_query("provider", params["provider"])
   end
 
   defp pane_tab_query(_), do: %{}

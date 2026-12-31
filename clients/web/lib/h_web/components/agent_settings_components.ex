@@ -20,91 +20,117 @@ defmodule HWeb.AgentSettingsComponents do
   def dialog(assigns) do
     ~H"""
     <Layouts.panel id={@id} title={@title} wide>
-      <div class="agent-settings-dialog">
-        <div
-          class="agent-settings-tabs"
-          role="tablist"
-          aria-label="Settings section"
-          aria-orientation="vertical"
+      <.content
+        active_tab={@active_tab}
+        tab_event={@tab_event}
+        agents_available={@agents_available}
+      >
+        <:agent>{render_slot(@agent)}</:agent>
+        <:policy :if={@policy != []}>{render_slot(@policy)}</:policy>
+        <:budget :if={@budget != []}>{render_slot(@budget)}</:budget>
+        <:agents :if={@agents != []}>{render_slot(@agents)}</:agents>
+        <:actions :if={@actions != []}>{render_slot(@actions)}</:actions>
+      </.content>
+    </Layouts.panel>
+    """
+  end
+
+  attr :id, :string, default: nil
+  attr :active_tab, :string, default: "agent"
+  attr :tab_event, :string, default: nil
+  attr :agents_available, :boolean, default: false
+  slot :agent, required: true
+  slot :policy
+  slot :budget
+  slot :agents
+  slot :actions
+
+  def content(assigns) do
+    ~H"""
+    <div id={@id} class="agent-settings-dialog">
+      <div
+        class="agent-settings-tabs"
+        role="tablist"
+        aria-label="Settings section"
+        aria-orientation="vertical"
+      >
+        <button
+          type="button"
+          role="tab"
+          class={["agent-settings-tab", @active_tab == "agent" && "is-active"]}
+          aria-selected={to_string(@active_tab == "agent")}
+          phx-click={@tab_event}
+          phx-value-tab="agent"
         >
-          <button
-            type="button"
-            role="tab"
-            class={["agent-settings-tab", @active_tab == "agent" && "is-active"]}
-            aria-selected={to_string(@active_tab == "agent")}
-            phx-click={@tab_event}
-            phx-value-tab="agent"
-          >
-            Agent
-          </button>
-          <button
-            :if={@policy != []}
-            type="button"
-            role="tab"
-            class={["agent-settings-tab", @active_tab == "policy" && "is-active"]}
-            aria-selected={to_string(@active_tab == "policy")}
-            phx-click={@tab_event}
-            phx-value-tab="policy"
-          >
-            Approvals
-          </button>
-          <button
-            :if={@budget != []}
-            type="button"
-            role="tab"
-            class={["agent-settings-tab", @active_tab == "budget" && "is-active"]}
-            aria-selected={to_string(@active_tab == "budget")}
-            phx-click={@tab_event}
-            phx-value-tab="budget"
-          >
-            Run budget
-          </button>
-          <button
-            :if={@agents_available}
-            type="button"
-            role="tab"
-            class={["agent-settings-tab", @active_tab == "agents" && "is-active"]}
-            aria-selected={to_string(@active_tab == "agents")}
-            phx-click={@tab_event}
-            phx-value-tab="agents"
-          >
-            AGENTS.md
-          </button>
+          Agent
+        </button>
+        <button
+          :if={@policy != []}
+          type="button"
+          role="tab"
+          class={["agent-settings-tab", @active_tab == "policy" && "is-active"]}
+          aria-selected={to_string(@active_tab == "policy")}
+          phx-click={@tab_event}
+          phx-value-tab="policy"
+        >
+          Approvals
+        </button>
+        <button
+          :if={@budget != []}
+          type="button"
+          role="tab"
+          class={["agent-settings-tab", @active_tab == "budget" && "is-active"]}
+          aria-selected={to_string(@active_tab == "budget")}
+          phx-click={@tab_event}
+          phx-value-tab="budget"
+        >
+          Run budget
+        </button>
+        <button
+          :if={@agents_available}
+          type="button"
+          role="tab"
+          class={["agent-settings-tab", @active_tab == "agents" && "is-active"]}
+          aria-selected={to_string(@active_tab == "agents")}
+          phx-click={@tab_event}
+          phx-value-tab="agents"
+        >
+          AGENTS.md
+        </button>
+      </div>
+      <div class="agent-settings-body">
+        <div role="tabpanel" class="agent-settings-pane" hidden={@active_tab != "agent"}>
+          {render_slot(@agent)}
         </div>
-        <div class="agent-settings-body">
-          <div role="tabpanel" class="agent-settings-pane" hidden={@active_tab != "agent"}>
-            {render_slot(@agent)}
-          </div>
-          <div
-            :if={@policy != []}
-            role="tabpanel"
-            class="agent-settings-pane"
-            hidden={@active_tab != "policy"}
-          >
-            {render_slot(@policy)}
-          </div>
-          <div
-            :if={@budget != []}
-            role="tabpanel"
-            class="agent-settings-pane"
-            hidden={@active_tab != "budget"}
-          >
-            {render_slot(@budget)}
-          </div>
-          <div
-            :if={@agents_available}
-            role="tabpanel"
-            class="agent-settings-pane"
-            hidden={@active_tab != "agents"}
-          >
-            {render_slot(@agents)}
-          </div>
+        <div
+          :if={@policy != []}
+          role="tabpanel"
+          class="agent-settings-pane"
+          hidden={@active_tab != "policy"}
+        >
+          {render_slot(@policy)}
         </div>
-        <div :if={@actions != []} class="agent-panel-actions agent-settings-actions">
-          {render_slot(@actions)}
+        <div
+          :if={@budget != []}
+          role="tabpanel"
+          class="agent-settings-pane"
+          hidden={@active_tab != "budget"}
+        >
+          {render_slot(@budget)}
+        </div>
+        <div
+          :if={@agents_available}
+          role="tabpanel"
+          class="agent-settings-pane"
+          hidden={@active_tab != "agents"}
+        >
+          {render_slot(@agents)}
         </div>
       </div>
-    </Layouts.panel>
+      <div :if={@actions != []} class="agent-panel-actions agent-settings-actions">
+        {render_slot(@actions)}
+      </div>
+    </div>
     """
   end
 

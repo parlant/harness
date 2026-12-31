@@ -186,10 +186,8 @@ defmodule HWeb.SessionLive.SidebarComponents do
         class="bar-button"
         aria-label="Change agent settings"
         title="Change agent settings"
-        aria-haspopup="dialog"
         aria-controls="agent-options"
         phx-click="open_agent_settings"
-        data-open-panel="agent-options"
       >
         <.icon name={:settings} />
       </button>
@@ -308,6 +306,8 @@ defmodule HWeb.SessionLive.SidebarComponents do
         menu_id={"session-branch-actions-#{@conv.id}"}
         inbox_filter={@inbox_filter}
         from_inbox={@from_inbox?}
+        open_pane_event={@open_pane_event}
+        active?={@active?}
       />
     </li>
     """

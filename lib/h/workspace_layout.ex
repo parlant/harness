@@ -80,7 +80,10 @@ defmodule H.WorkspaceLayout do
     * `"extension"` retains `"ext_id"`, `"pane_slug"`, and generic params.
     * `"inbox"` retains filter/scope params (`"scope"`, `"mode"`, `"subsessions"`).
     * `"workspaces"` retains `"env_id"` and `"path"`.
-    * `"chat"`, `"sidebar"`, and `"conversations"` normalize `params` to `%{}`.
+    * `"settings"` retains `"tab"` and `"provider"`.
+    * `"chat"`, `"sidebar"`, `"conversations"`, `"agent_settings"`,
+      `"tool_inspection"`, `"session_tree"`, and `"slash_help"` normalize
+      `params` to `%{}`.
   """
   @spec to_preset_template(t()) :: {:ok, t()} | {:error, String.t()}
   defdelegate to_preset_template(layout), to: Validation

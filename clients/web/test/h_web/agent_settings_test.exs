@@ -134,7 +134,8 @@ defmodule HWeb.AgentSettingsTest do
       {:ok, view, _} = live(conn, "/sessions/#{session.session_id}")
 
       view |> element("#session-agent-settings") |> render_click()
-      assert_push_event(view, "open_panel", %{id: "agent-options"})
+      assert has_element?(view, "#wb-pane-agent-options[data-pane-kind=agent_settings]")
+      assert has_element?(view, "#wb-pane-agent-options #agent-options")
 
       assert has_element?(view, ~s(#agent-options [role="tab"][phx-value-tab="agent"]))
       assert has_element?(view, ~s(#agent-options [role="tab"][phx-value-tab="policy"]))

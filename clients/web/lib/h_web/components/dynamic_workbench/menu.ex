@@ -14,7 +14,8 @@ defmodule HWeb.DynamicWorkbench.Menu do
     {"wb-add-files-pane", "file_browser", "left", "0.24", :folder, "File browser"},
     {"wb-add-preview-pane", "file_preview", "right", nil, :file_text, "File preview"},
     {"wb-add-sidebar-pane", "sidebar", "right", "0.72", :panel_right, "Session details"},
-    {"wb-add-conversations-pane", "conversations", "right", "0.72", :git_branch, "Conversations"}
+    {"wb-add-conversations-pane", "conversations", "right", "0.72", :git_branch, "Conversations"},
+    {"wb-add-settings-pane", "settings", "tab", nil, :settings, "Settings"}
   ]
 
   attr :session_id, :string, required: true

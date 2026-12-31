@@ -9,20 +9,20 @@ defmodule HWeb.AccountKeyController do
 
   def create(conn, params) do
     result = Backend.put_api_key(Map.take(params, ~w(provider source api_key)))
-    respond(conn, result, "Provider profile saved.")
+    respond(conn, result, "Provider profile saved.", params["return_to"])
   end
 
   def use(conn, params) do
     result = Backend.use_api_key(Map.take(params, ~w(provider source)))
-    respond(conn, result, "Provider profile saved.")
+    respond(conn, result, "Provider profile saved.", params["return_to"])
   end
 
   def remove(conn, params) do
     result = Backend.remove_api_key(Map.take(params, ~w(provider source)))
-    respond(conn, result, "Provider key removed.")
+    respond(conn, result, "Provider key removed.", params["return_to"])
   end
 
-  defp respond(conn, result, ok_message) do
+  defp respond(conn, result, ok_message, return_to) do
     conn =
       case result do
         {:ok, _} ->
@@ -41,6 +41,19 @@ defmodule HWeb.AccountKeyController do
           put_flash(conn, :error, "The daemon could not update that provider profile.")
       end
 
-    conn |> put_resp_header("cache-control", "no-store") |> redirect(to: ~p"/settings/accounts")
+    target = safe_return_to(return_to, ~p"/settings/accounts")
+    conn |> put_resp_header("cache-control", "no-store") |> redirect(to: target)
   end
+
+  defp safe_return_to(rt, fallback) when is_binary(rt) do
+    if String.starts_with?(rt, "/sessions/") and
+         not String.starts_with?(rt, "//") and
+         not String.contains?(rt, ["\\", "\r", "\n", "\t"]) do
+      rt
+    else
+      fallback
+    end
+  end
+
+  defp safe_return_to(_rt, fallback), do: fallback
 end

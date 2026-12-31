@@ -154,9 +154,10 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(view, "#app-menu #wb-add-sidebar-pane", "Session details")
     assert has_element?(view, "#app-menu #wb-add-conversations-pane", "Conversations")
     assert has_element?(view, "#app-menu #wb-add-inbox-pane", "Sessions")
+    assert has_element?(view, "#app-menu #wb-add-settings-pane", "Settings")
     assert has_element?(view, "#app-menu #wb-add-ext-acme-board-board", "Task Board")
     assert has_element?(view, ~s(#app-menu a[href="/inbox"]), "Inbox")
-    assert has_element?(view, ~s(#app-menu a[href="/settings"]), "Settings")
+    refute has_element?(view, ~s(#app-menu a[href="/settings"]))
     assert has_element?(view, "#app-menu #app-logout-submit", "Sign out")
 
     # Switch to Focused Chat preset for clean single-pane mode without pane headers.
@@ -699,10 +700,17 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary transcript message")
     assert has_element?(sec_child, "##{sec_prefix}composer-form")
 
-    # Open primary's forked branch side-by-side via conversations pane quick-action button.
+    # Open primary's forked branch side-by-side via conversations pane quick-action button
+    # (and verify the action is also exposed inside the branch overflow popover menu).
+    assert has_element?(
+             view,
+             ~s(#branches-list .row-actions-popover button[role="menuitem"][phx-click="wb_open_session_pane"][phx-value-conversation_id="#{branch_cid}"][phx-value-position="right"]),
+             "Open side by side"
+           )
+
     view
     |> element(
-      ~s(#branches-list button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{branch_cid}"][phx-value-position="right"])
+      ~s(#branches-list .wb-row-quick-actions button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{branch_cid}"][phx-value-position="right"])
     )
     |> render_click()
 
@@ -810,6 +818,157 @@ defmodule HWeb.DynamicWorkbenchTest do
              ext_child,
              ~s(#demo-analytics-body[data-tab="models"][data-filter="recent"])
            )
+  end
+
+  test "opens Settings, Agent settings, and Slash help as workbench panes, supports in-place provider editing, preserves floating placement, and enforces safe return_to",
+       ctx do
+    accounts = start_supervised!({H.Accounts, data_dir: ctx.data_dir, sources: ["work"]})
+    daemon_opts = Keyword.put(ctx.daemon_opts, :accounts, accounts)
+    Application.put_env(:harness_web, :daemon_opts, daemon_opts)
+
+    {:ok, %{session: session}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "Settings Desk"}, daemon_opts)
+
+    sid = session.session_id
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+
+    # Open global Settings pane from #app-menu
+    view |> element("#wb-add-settings-pane") |> render_click()
+    assert has_element?(view, "#wb-pane-settings[data-pane-kind=settings]")
+
+    settings_child = find_live_child(view, "wb-settings-live-settings")
+    assert settings_child != nil
+    assert has_element?(settings_child, "#account-settings")
+    refute has_element?(settings_child, "header.app-bar")
+
+    # Switch tabs inside embedded SettingsPaneLive
+    settings_child |> element("#accounts-tab-keys") |> render_click()
+
+    assert has_element?(
+             settings_child,
+             ~s(#accounts-tab-keys[aria-selected="true"])
+           )
+
+    assert has_element?(
+             settings_child,
+             ~s(#save-api-key input[name="return_to"][value="/sessions/#{sid}/conversations/1"])
+           )
+
+    settings_child |> element("#accounts-tab-codex") |> render_click()
+
+    assert has_element?(
+             settings_child,
+             ~s(#accounts-tab-codex[aria-selected="true"])
+           )
+
+    settings_child |> element("#accounts-tab-catalogue") |> render_click()
+
+    assert has_element?(
+             settings_child,
+             ~s(#accounts-tab-catalogue[aria-selected="true"])
+           )
+
+    # Open Add custom provider in-place without leaving the session
+    assert has_element?(settings_child, "button#add-custom-provider-link")
+    settings_child |> element("#add-custom-provider-link") |> render_click()
+    assert has_element?(settings_child, "#provider-edit-page #provider-config-form")
+
+    assert has_element?(
+             settings_child,
+             ~s(#provider-config-form input[name="return_to"][value="/sessions/#{sid}/conversations/1"])
+           )
+
+    settings_child |> element("#provider-edit-back-btn") |> render_click()
+    assert has_element?(settings_child, "#account-settings")
+
+    # Float Settings, switch back to Chat, then click Settings in #app-menu again:
+    # must reactivate existing floating window in-place rather than docking/resetting.
+    view
+    |> element(~s(#wb-pane-settings button[phx-click="wb_float_pane"]))
+    |> render_click()
+
+    assert has_element?(view, ".wb-floating-layer #wb-pane-settings")
+
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+
+    view |> element("#wb-add-settings-pane") |> render_click()
+    assert has_element?(view, ".wb-floating-layer #wb-pane-settings")
+    assert has_element?(view, "#session-workbench[data-active-pane=settings]")
+
+    # Float Agent settings, focus chat, then click #session-agent-settings again -> stays floating
+    view |> element("#session-agent-settings") |> render_click()
+    assert has_element?(view, "#wb-pane-agent-options #agent-options")
+
+    view
+    |> element(~s(#wb-pane-agent-options button[phx-click="wb_float_pane"]))
+    |> render_click()
+
+    assert has_element?(view, ".wb-floating-layer #wb-pane-agent-options")
+
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
+
+    view |> element("#session-agent-settings") |> render_click()
+    assert has_element?(view, ".wb-floating-layer #wb-pane-agent-options")
+    assert has_element?(view, "#session-workbench[data-active-pane=agent-options]")
+
+    # /help opens the slash_help workbench pane instead of a legacy <dialog>
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    view |> form("#composer-form", %{content: "/help"}) |> render_submit()
+    assert has_element?(view, "#wb-pane-slash-help[data-pane-kind=slash_help]")
+    assert has_element?(view, "#slash-commands-help #slash-commands-help-list")
+    refute has_element?(view, "dialog#slash-commands-help")
+
+    # Exclusive PaneLive supports the new virtual pane kinds
+    {:ok, settings_pane_view, _} = live(conn, ~p"/sessions/#{sid}/panes/settings")
+    assert has_element?(settings_pane_view, "#pane-exclusive[data-pane-id=settings]")
+    assert find_live_child(settings_pane_view, "wb-settings-live-settings") != nil
+
+    {:ok, help_pane_view, _} = live(conn, ~p"/sessions/#{sid}/panes/slash-help")
+    assert has_element?(help_pane_view, "#slash-commands-help-list")
+
+    # Safe return_to redirects on AccountKeyController and ProviderConfigController
+    session_return = "/sessions/#{sid}/conversations/1"
+
+    conn_ok =
+      post(conn, ~p"/settings/accounts/keys", %{
+        "provider" => "invalid",
+        "source" => "default",
+        "api_key" => "sk-test",
+        "return_to" => session_return
+      })
+
+    assert redirected_to(conn_ok) == session_return
+
+    conn_evil =
+      post(conn, ~p"/settings/accounts/keys", %{
+        "provider" => "invalid",
+        "source" => "default",
+        "api_key" => "sk-test",
+        "return_to" => "//evil.example/phish"
+      })
+
+    assert redirected_to(conn_evil) == ~p"/settings/accounts"
+
+    conn_other =
+      post(conn, ~p"/settings/providers/remove", %{
+        "provider_id" => "missing",
+        "revision" => "0",
+        "return_to" => "/inbox"
+      })
+
+    assert redirected_to(conn_other) == ~p"/settings"
+
+    conn_prov_ok =
+      post(conn, ~p"/settings/providers/remove", %{
+        "provider_id" => "missing",
+        "revision" => "0",
+        "return_to" => session_return
+      })
+
+    assert redirected_to(conn_prov_ok) == session_return
   end
 
   defp wait_until(fun, timeout_ms \\ 2_000) do

@@ -310,6 +310,35 @@ defmodule HWeb.SessionLive.PaneComponents do
   end
 
   attr :pane, :map, required: true
+  attr :socket, :any, required: true
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+
+  def settings_pane(assigns) do
+    pane = assigns.pane
+    params = pane["params"] || %{}
+    pane_id = pane["id"] || "settings"
+    return_to = "/sessions/#{assigns.session_id}/conversations/#{assigns.conversation_id}"
+
+    assigns =
+      assign(assigns,
+        dom_id: "wb-settings-live-" <> dom_safe_id(pane_id),
+        live_session: %{
+          "pane_id" => pane_id,
+          "tab" => non_empty(params["tab"]),
+          "provider" => non_empty(params["provider"]),
+          "return_to" => return_to
+        }
+      )
+
+    ~H"""
+    <div id={@dom_id <> "-wrap"} class="wb-settings-pane-wrap" data-settings-pane={@pane["id"]}>
+      {live_render(@socket, HWeb.SettingsPaneLive, id: @dom_id, session: @live_session)}
+    </div>
+    """
+  end
+
+  attr :pane, :map, required: true
   attr :artifacts, :map, default: %{}
 
   def artifact_pane(assigns) do

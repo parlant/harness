@@ -6,41 +6,121 @@ defmodule HWeb.AccountsLive do
   use HWeb, :live_view
 
   alias HWeb.AccountsLive.Components
-  alias HWeb.{AgentSettingsComponents, Backend, Layouts, ModelCatalog}
+  alias HWeb.{Backend, Layouts, ModelCatalog}
 
   @tabs ~w(catalogue keys codex)
   @in_progress_login_states ~w(starting pending)
 
+  @doc "Initializes Accounts/Settings assigns on `socket` and loads backend state."
+  @spec init_socket(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def init_socket(socket, params \\ %{}) when is_map(params) do
+    socket
+    |> assign(
+      page_title: "Settings",
+      active_tab: normalize_tab(params),
+      flow: nil,
+      poll_timer_ref: nil,
+      selected_key_provider: params["provider"],
+      add_account_form: to_form(%{"source" => "default"}),
+      sources: [],
+      source_count: 0,
+      signed_in_codex_count: 0,
+      allow_credits: false,
+      codex_credits_error: nil,
+      provider_status_note: nil,
+      login_note: nil,
+      keys: [],
+      key_rows: [],
+      key_count: 0,
+      configured_key_count: 0,
+      providers: [],
+      provider_count: 0,
+      catalogue_note: nil,
+      keys_note: nil,
+      provider_catalog: nil,
+      provider_running: []
+    )
+    |> refresh()
+  end
+
+  @doc "Refreshes provider catalogue, API-key profiles, and Codex device accounts."
+  @spec refresh(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh(socket) do
+    {sources, allow_credits, provider_status_note, login_note} = load_codex_discovery()
+
+    {keys, keys_note} =
+      case Backend.api_keys() do
+        {:ok, %{providers: providers}} -> {providers, nil}
+        _ -> {[], "API-key profiles are unavailable. Check the daemon before managing keys."}
+      end
+
+    current_models = Backend.list_models()
+
+    {stock_models, catalogue_note} =
+      case Backend.list_all_stock_models() do
+        {:ok, []} ->
+          {[], "The daemon returned no stock models. Showing the current model list instead."}
+
+        {:ok, models} when is_list(models) ->
+          {models, nil}
+
+        _ ->
+          {[], "The full stock catalogue is unavailable. Showing the current model list instead."}
+      end
+
+    {provider_catalog, provider_running} =
+      case Backend.provider_catalog() do
+        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
+        {:error, _} -> {nil, []}
+      end
+
+    merged_providers =
+      ModelCatalog.merge_providers(
+        current_models: current_models,
+        stock_models: stock_models,
+        provider_catalog: provider_catalog,
+        provider_running: provider_running,
+        keys: keys,
+        codex_available?: is_nil(login_note)
+      )
+
+    providers = Enum.map(merged_providers, &enrich_provider/1)
+    key_rows = Enum.map(keys, &enrich_key_profile(&1, providers))
+
+    assign(socket,
+      sources: sources,
+      source_count: length(sources),
+      signed_in_codex_count: Enum.count(sources, &(&1.state == "available")),
+      allow_credits: allow_credits,
+      provider_status_note: provider_status_note,
+      login_note: login_note,
+      keys: keys,
+      key_rows: key_rows,
+      key_count: length(keys),
+      configured_key_count: Enum.count(keys, &(&1.sources != [])),
+      providers: providers,
+      provider_count: length(providers),
+      catalogue_note: catalogue_note,
+      keys_note: keys_note,
+      provider_catalog: provider_catalog,
+      provider_running: provider_running
+    )
+  end
+
+  @doc "Cancels any active device-login poll timer stored on `socket`."
+  @spec cancel_poll_timer(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def cancel_poll_timer(socket) do
+    if timer = socket.assigns[:poll_timer_ref] do
+      Process.cancel_timer(timer)
+      assign(socket, :poll_timer_ref, nil)
+    else
+      socket
+    end
+  end
+
   @impl true
   def mount(params, _session, socket) do
-    {:ok,
-     socket
-     |> assign(
-       page_title: "Settings",
-       active_tab: normalize_tab(params),
-       flow: nil,
-       poll_timer_ref: nil,
-       selected_key_provider: params["provider"],
-       add_account_form: to_form(%{"source" => "default"}),
-       sources: [],
-       source_count: 0,
-       signed_in_codex_count: 0,
-       allow_credits: false,
-       codex_credits_error: nil,
-       provider_status_note: nil,
-       login_note: nil,
-       keys: [],
-       key_rows: [],
-       key_count: 0,
-       configured_key_count: 0,
-       providers: [],
-       provider_count: 0,
-       catalogue_note: nil,
-       keys_note: nil,
-       provider_catalog: nil,
-       provider_running: []
-     )
-     |> refresh()}
+    {:ok, init_socket(socket, params)}
   end
 
   @impl true
@@ -210,15 +290,6 @@ defmodule HWeb.AccountsLive do
 
   defp maybe_refresh_started_source(socket, _trigger), do: socket
 
-  defp cancel_poll_timer(socket) do
-    if timer = socket.assigns[:poll_timer_ref] do
-      Process.cancel_timer(timer)
-      assign(socket, :poll_timer_ref, nil)
-    else
-      socket
-    end
-  end
-
   defp refresh_codex_sources(socket) do
     {sources, allow_credits, provider_status_note, login_note} = load_codex_discovery()
 
@@ -229,68 +300,6 @@ defmodule HWeb.AccountsLive do
       allow_credits: allow_credits,
       provider_status_note: provider_status_note,
       login_note: login_note
-    )
-  end
-
-  defp refresh(socket) do
-    {sources, allow_credits, provider_status_note, login_note} = load_codex_discovery()
-
-    {keys, keys_note} =
-      case Backend.api_keys() do
-        {:ok, %{providers: providers}} -> {providers, nil}
-        _ -> {[], "API-key profiles are unavailable. Check the daemon before managing keys."}
-      end
-
-    current_models = Backend.list_models()
-
-    {stock_models, catalogue_note} =
-      case Backend.list_all_stock_models() do
-        {:ok, []} ->
-          {[], "The daemon returned no stock models. Showing the current model list instead."}
-
-        {:ok, models} when is_list(models) ->
-          {models, nil}
-
-        _ ->
-          {[], "The full stock catalogue is unavailable. Showing the current model list instead."}
-      end
-
-    {provider_catalog, provider_running} =
-      case Backend.provider_catalog() do
-        {:ok, catalog} -> {catalog, Map.get(catalog, :running, [])}
-        {:error, _} -> {nil, []}
-      end
-
-    merged_providers =
-      ModelCatalog.merge_providers(
-        current_models: current_models,
-        stock_models: stock_models,
-        provider_catalog: provider_catalog,
-        provider_running: provider_running,
-        keys: keys,
-        codex_available?: is_nil(login_note)
-      )
-
-    providers = Enum.map(merged_providers, &enrich_provider/1)
-    key_rows = Enum.map(keys, &enrich_key_profile(&1, providers))
-
-    assign(socket,
-      sources: sources,
-      source_count: length(sources),
-      signed_in_codex_count: Enum.count(sources, &(&1.state == "available")),
-      allow_credits: allow_credits,
-      provider_status_note: provider_status_note,
-      login_note: login_note,
-      keys: keys,
-      key_rows: key_rows,
-      key_count: length(keys),
-      configured_key_count: Enum.count(keys, &(&1.sources != [])),
-      providers: providers,
-      provider_count: length(providers),
-      catalogue_note: catalogue_note,
-      keys_note: keys_note,
-      provider_catalog: provider_catalog,
-      provider_running: provider_running
     )
   end
 

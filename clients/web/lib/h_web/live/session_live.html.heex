@@ -53,29 +53,70 @@
       />
     </main>
 
-    <.tool_inspection_panel tool_inspection={@tool_inspection} id_prefix={@dom_prefix} />
-    <.agent_settings_dialog
-      :if={@session}
-      profile={@profile}
-      harnesses={@harnesses}
-      harness_id={@session.harness_id}
-      harness_configurable?={@empty_root_session?}
-      agent_modal={@agent_modal}
-      models={@models}
-      agent={@agent}
-      thinking_levels={@thinking_levels}
-      error_banner={@error_banner}
-      id_prefix={@dom_prefix}
-    />
-    <.session_tree_panel
-      tree={@tree}
-      session_id={@session_id}
-      session={@session}
-      inbox_filter={@inbox_filter}
-      from_inbox?={@from_inbox?}
-      id_prefix={@dom_prefix}
-    />
-    <.slash_commands_help_panel id_prefix={@dom_prefix} />
+    <div
+      :if={@embedded_panel}
+      class="wb-embedded-drawer"
+      role="region"
+      aria-label="Session utility panel"
+    >
+      <div class="wb-embedded-drawer-header">
+        <span class="wb-embedded-drawer-title">
+          <%= case @embedded_panel do %>
+            <% "agent_settings" -> %>
+              Agent settings
+            <% "tool_inspection" -> %>
+              {if @tool_inspection, do: @tool_inspection.name, else: "Tool call"}
+            <% "session_tree" -> %>
+              Session tree
+            <% "slash_help" -> %>
+              Slash commands
+            <% _ -> %>
+              Panel
+          <% end %>
+        </span>
+        <button
+          type="button"
+          class="bar-button"
+          phx-click="close_embedded_panel"
+          aria-label="Close panel"
+          title="Close panel"
+        >
+          <.icon name={:x} class="icon-xs" />
+        </button>
+      </div>
+      <%= case @embedded_panel do %>
+        <% "tool_inspection" -> %>
+          <.tool_inspection_pane tool_inspection={@tool_inspection} id_prefix={@dom_prefix} />
+        <% "agent_settings" -> %>
+          <.agent_settings_pane
+            :if={@session}
+            profile={@profile}
+            harnesses={@harnesses}
+            harness_id={@session.harness_id}
+            harness_configurable?={@empty_root_session?}
+            agent_modal={@agent_modal}
+            models={@models}
+            agent={@agent}
+            thinking_levels={@thinking_levels}
+            error_banner={@error_banner}
+            id_prefix={@dom_prefix}
+            workbench_settings?={false}
+            close_event="close_embedded_panel"
+          />
+        <% "session_tree" -> %>
+          <.session_tree_pane
+            tree={@tree}
+            session_id={@session_id}
+            session={@session}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            id_prefix={@dom_prefix}
+          />
+        <% "slash_help" -> %>
+          <.slash_commands_help_pane id_prefix={@dom_prefix} />
+        <% _ -> %>
+      <% end %>
+    </div>
   </div>
 <% else %>
   <div id="session" class={["screen session-shell", @review_file && "has-file-review"]}>
@@ -230,6 +271,38 @@
             />
           <% "artifact" -> %>
             <.artifact_pane pane={pane} artifacts={@artifacts} />
+          <% "settings" -> %>
+            <.settings_pane
+              pane={pane}
+              socket={@socket}
+              session_id={@session_id}
+              conversation_id={@conversation_id}
+            />
+          <% "agent_settings" -> %>
+            <.agent_settings_pane
+              :if={@session}
+              profile={@profile}
+              harnesses={@harnesses}
+              harness_id={@session.harness_id}
+              harness_configurable?={@empty_root_session?}
+              agent_modal={@agent_modal}
+              models={@models}
+              agent={@agent}
+              thinking_levels={@thinking_levels}
+              error_banner={@error_banner}
+            />
+          <% "tool_inspection" -> %>
+            <.tool_inspection_pane tool_inspection={@tool_inspection} />
+          <% "session_tree" -> %>
+            <.session_tree_pane
+              tree={@tree}
+              session_id={@session_id}
+              session={@session}
+              inbox_filter={@inbox_filter}
+              from_inbox?={@from_inbox?}
+            />
+          <% "slash_help" -> %>
+            <.slash_commands_help_pane />
           <% _ -> %>
             <div class="wb-pane-empty">
               <p class="muted">Unsupported pane kind.</p>
@@ -237,27 +310,5 @@
         <% end %>
       </:pane>
     </DynamicWorkbench.workspace>
-
-    <.tool_inspection_panel tool_inspection={@tool_inspection} />
-    <.agent_settings_dialog
-      :if={@session}
-      profile={@profile}
-      harnesses={@harnesses}
-      harness_id={@session.harness_id}
-      harness_configurable?={@empty_root_session?}
-      agent_modal={@agent_modal}
-      models={@models}
-      agent={@agent}
-      thinking_levels={@thinking_levels}
-      error_banner={@error_banner}
-    />
-    <.session_tree_panel
-      tree={@tree}
-      session_id={@session_id}
-      session={@session}
-      inbox_filter={@inbox_filter}
-      from_inbox?={@from_inbox?}
-    />
-    <.slash_commands_help_panel />
   </div>
 <% end %>

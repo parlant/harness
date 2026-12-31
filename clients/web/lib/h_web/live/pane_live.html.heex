@@ -138,6 +138,39 @@
         />
       <% %{"kind" => "artifact"} = pane -> %>
         <.artifact_pane pane={pane} artifacts={@artifacts} />
+      <% %{"kind" => "settings"} = pane -> %>
+        <.settings_pane
+          pane={pane}
+          socket={@socket}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+        />
+      <% %{"kind" => "agent_settings"} -> %>
+        <.agent_settings_pane
+          :if={@session}
+          profile={@profile}
+          harnesses={@harnesses}
+          harness_id={@session.harness_id}
+          harness_configurable?={@empty_root_session?}
+          agent_modal={@agent_modal}
+          models={@models}
+          agent={@agent}
+          thinking_levels={@thinking_levels}
+          error_banner={@error_banner}
+          workbench_settings?={false}
+        />
+      <% %{"kind" => "tool_inspection"} -> %>
+        <.tool_inspection_pane tool_inspection={@tool_inspection} />
+      <% %{"kind" => "session_tree"} -> %>
+        <.session_tree_pane
+          tree={@tree}
+          session_id={@session_id}
+          session={@session}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+        />
+      <% %{"kind" => "slash_help"} -> %>
+        <.slash_commands_help_pane />
       <% _ -> %>
         <div class="wb-pane-empty">
           <p class="muted">

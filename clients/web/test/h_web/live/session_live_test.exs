@@ -24,23 +24,28 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"][selected]))
     assert has_element?(view, "#composer-harness-select.composer-harness-select")
     refute has_element?(view, "#composer-harness-select.select")
-    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
-    refute has_element?(view, "#settings-harness-select[disabled]")
     assert has_element?(view, "#composer-actions .composer-attach + .composer-harness")
     assert has_element?(view, "#prompt-input", "Unsent draft")
+
+    view |> element("#session-agent-settings") |> render_click()
+    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
+    refute has_element?(view, "#settings-harness-select[disabled]")
 
     view
     |> element("#settings-harness-select")
     |> render_change(%{"harness_id" => "coding"})
 
-    assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
     assert has_element?(view, ~s(#settings-harness-select option[value="coding"][selected]))
+
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
     assert has_element?(view, "#prompt-input", "Unsent draft")
 
     view
     |> element("#composer-harness-select")
     |> render_change(%{"harness_id" => "code_mode"})
 
+    view |> element("#session-agent-settings") |> render_click()
     assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
 
     assert {:ok, %{session: %{session_id: ^sid, harness_id: "code_mode"}}} =
@@ -59,6 +64,14 @@ defmodule HWeb.SessionLiveTest do
                ctx.daemon_opts
              )
 
+    assert has_element?(view, "#settings-harness-select[disabled]")
+
+    render_hook(view, "select_empty_harness", %{"harness_id" => "coding"})
+
+    assert has_element?(view, "#settings-harness-select[disabled]")
+    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
+
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
     refute has_element?(view, "#composer-harness-select")
 
     assert has_element?(
@@ -66,13 +79,6 @@ defmodule HWeb.SessionLiveTest do
              "#composer-actions .composer-attach + .composer-harness-name",
              "Code Mode"
            )
-
-    assert has_element?(view, "#settings-harness-select[disabled]")
-
-    render_hook(view, "select_empty_harness", %{"harness_id" => "coding"})
-
-    assert has_element?(view, "#settings-harness-select[disabled]")
-    assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
 
     assert {:ok, %{session: %{harness_id: "code_mode"}}} =
              Daemon.get_session_detail(sid, ctx.daemon_opts)
@@ -587,7 +593,7 @@ defmodule HWeb.SessionLiveTest do
 
     assert has_element?(
              view,
-             ~s(#session-agent button[data-open-panel="agent-options"][aria-controls="agent-options"][aria-label="Change agent settings"] svg)
+             ~s(#session-agent button[phx-click="open_agent_settings"][aria-controls="agent-options"][aria-label="Change agent settings"] svg)
            )
 
     assert has_element?(view, "#session-agent .session-agent-summary .session-agent-provider")
@@ -595,7 +601,8 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, "#session-agent .session-agent-summary .session-agent-effort")
     refute has_element?(view, "#sidebar-settings-link")
 
-    assert has_element?(view, ~s(#app-menu a[href="/settings"]), "Settings")
+    assert has_element?(view, "#app-menu #wb-add-settings-pane", "Settings")
+    refute has_element?(view, ~s(#app-menu a[href="/settings"]))
     refute has_element?(view, ~s(#app-menu a[href="/settings/providers"]))
     refute has_element?(view, ".app-bar .inbox-caret")
     refute has_element?(view, ".app-bar > a")
@@ -603,10 +610,13 @@ defmodule HWeb.SessionLiveTest do
     refute has_element?(view, "#transcript-scroll #composer-form")
     assert has_element?(view, "details#reply[open]")
     assert has_element?(view, "details#reply #composer-form textarea[name=content]")
-    assert has_element?(view, ~s(#composer-form [data-open-panel="agent-options"]))
-    assert has_element?(view, "dialog#agent-options #agent-config-form")
+    assert has_element?(view, ~s(#composer-form [phx-click="open_agent_settings"]))
+    refute has_element?(view, "dialog#agent-options")
     assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
     assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"]))
+
+    view |> element(~s(#composer-form [phx-click="open_agent_settings"])) |> render_click()
+    assert has_element?(view, "#wb-pane-agent-options #agent-options #agent-config-form")
   end
 
   test "New creates an empty session in the same folder without starting work", ctx do
@@ -681,6 +691,7 @@ defmodule HWeb.SessionLiveTest do
     assert {:ok, %{session: session}} = Daemon.create_session(%{"cwd" => ctx.projects_dir}, opts)
     sid = session.session_id
     {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{sid}")
+    view |> element("#session-agent-settings") |> render_click()
     assert has_element?(view, ~s(#provider-select option[value="fake"][selected]))
     assert has_element?(view, ~s(#model-select option[value="fake:coder"][selected]))
 
@@ -793,6 +804,8 @@ defmodule HWeb.SessionLiveTest do
     {:ok, view, _html} = live(conn, "/sessions/#{sid}")
 
     # Configure model and thinking
+    view |> element("#session-agent-settings") |> render_click()
+
     view
     |> form("#agent-config-form", %{model: "fake:chat", thinking: "high"})
     |> render_change()
@@ -800,6 +813,8 @@ defmodule HWeb.SessionLiveTest do
     wait_until(fn ->
       render(view) =~ ~s(value="fake:chat" selected)
     end)
+
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
 
     # Start turn 1
     view
@@ -1422,7 +1437,7 @@ defmodule HWeb.SessionLiveTest do
     refute render(view) =~ "hidden arguments"
 
     view |> element("#live-activity button", "read") |> render_click()
-    assert_push_event(view, "open_panel", %{id: "tool-inspection"})
+    assert has_element?(view, "#wb-pane-tool-inspection[data-pane-kind=tool_inspection]")
     assert has_element?(view, "#tool-inspection pre", "hidden arguments")
     send(gate_pid, {:release, gate_ref})
 

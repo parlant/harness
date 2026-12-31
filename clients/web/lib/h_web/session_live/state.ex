@@ -12,7 +12,6 @@ defmodule HWeb.SessionLive.State do
   import Phoenix.LiveView,
     only: [
       connected?: 1,
-      push_event: 3,
       push_navigate: 2,
       put_flash: 3,
       stream: 4,
@@ -410,12 +409,7 @@ defmodule HWeb.SessionLive.State do
   @spec load_conversation(Phoenix.LiveView.Socket.t(), String.t(), String.t()) ::
           Phoenix.LiveView.Socket.t()
   def load_conversation(socket, session_id, cid) do
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
-
-    socket =
-      socket
-      |> assign(:tool_inspection, nil)
-      |> push_event("close_panel", %{id: prefix <> "tool-inspection"})
+    socket = assign(socket, :tool_inspection, nil)
 
     if connected?(socket) do
       subscribe_and_apply(socket, session_id, cid)
@@ -717,6 +711,39 @@ defmodule HWeb.SessionLive.State do
     )
   end
 
+  @doc "Refreshes `AGENTS.md` and Codex credits metadata for the Agent settings pane."
+  @spec hydrate_agent_modal(Phoenix.LiveView.Socket.t(), keyword()) :: Phoenix.LiveView.Socket.t()
+  def hydrate_agent_modal(socket, opts \\ []) do
+    %AgentModal{} = current_modal = socket.assigns.agent_modal
+
+    agents =
+      case socket.assigns.session do
+        %{status: "archived"} -> nil
+        %{env_id: env_id, cwd: cwd} -> AgentSettings.load_agents(env_id || "host", cwd)
+        _ -> nil
+      end
+
+    codex_credits =
+      case socket.assigns.session do
+        %{status: "archived"} -> nil
+        _ -> AgentSettings.load_codex_credits()
+      end
+
+    tab = Keyword.get(opts, :tab, current_modal.tab)
+
+    modal = %AgentModal{
+      current_modal
+      | tab: tab,
+        agents_file: agents,
+        codex_credits: codex_credits
+    }
+
+    socket
+    |> assign(:agent_modal, modal)
+    |> assign_model_groups(Backend.list_models())
+    |> sync_derived_assigns()
+  end
+
   defp build_sidebar_context(a) do
     %{
       session_id: a.session_id,
@@ -942,6 +969,7 @@ defmodule HWeb.SessionLive.State do
             socket
             |> assign(subscribed_cid: cid, error_banner: nil)
             |> apply_transcript(next_t)
+            |> maybe_hydrate_open_utility_panes()
             |> stream(:entries, entries, reset: true)
 
           {:error, reason} ->
@@ -953,6 +981,26 @@ defmodule HWeb.SessionLive.State do
 
       {:error, reason} ->
         assign(socket, :error_banner, format_error(reason))
+    end
+  end
+
+  defp maybe_hydrate_open_utility_panes(%{assigns: %{embedded_pane?: true}} = socket), do: socket
+
+  defp maybe_hydrate_open_utility_panes(socket) do
+    panes = get_in(socket.assigns, [:workspace, "panes"]) || %{}
+    kinds = panes |> Map.values() |> Enum.map(& &1["kind"])
+
+    socket =
+      if "session_tree" in kinds and is_nil(socket.assigns.tree.raw) do
+        load_session_tree(socket)
+      else
+        socket
+      end
+
+    if "agent_settings" in kinds do
+      hydrate_agent_modal(socket)
+    else
+      socket
     end
   end
 

@@ -56,7 +56,7 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> form("#composer-form", %{content: "/thinking high"})
     |> render_submit()
 
-    wait_until(fn -> has_element?(view, ~s(#thinking-select option[value="high"][selected])) end)
+    wait_until(fn -> has_element?(view, "#session-agent .session-agent-effort", "high") end)
     assert has_element?(view, "#session-info-banner", "Reasoning effort set to high.")
 
     # /harness
@@ -72,7 +72,6 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> form("#composer-form", %{content: "/approval mutating"})
     |> render_submit()
 
-    wait_until(fn -> has_element?(view, "#current-approval-policy", "mutating") end)
     assert has_element?(view, "#session-info-banner", "Approval policy set to mutating.")
 
     view
@@ -86,14 +85,12 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> form("#composer-form", %{content: "/budget turns=3 cost=0.5"})
     |> render_submit()
 
-    wait_until(fn -> has_element?(view, "#current-run-budget", "turns=3") end)
     assert has_element?(view, "#session-info-banner", "Budget set: turns=3, cost=$0.5.")
 
     view
     |> form("#composer-form", %{content: "/budget clear"})
     |> render_submit()
 
-    wait_until(fn -> has_element?(view, "#current-run-budget", "none") end)
     assert has_element?(view, "#session-info-banner", "Budget cleared.")
 
     # /approve, /deny, and /abort <task_id> usage/error handling without calling LLM
@@ -116,7 +113,13 @@ defmodule HWeb.SessionCommandAndTreeTest do
     assert has_element?(view, "#session-error-banner", "Not found")
     assert Fake.requests(fake) == []
 
-    # Agent panel forms configure approval_policy and budget
+    # Open Agent settings pane and configure approval_policy and budget via forms
+    view |> element("#session-agent-settings") |> render_click()
+    assert has_element?(view, "#wb-pane-agent-options #agent-options")
+    assert has_element?(view, ~s(#thinking-select option[value="high"][selected]))
+    assert has_element?(view, "#current-approval-policy", "mutating")
+    assert has_element?(view, "#current-run-budget", "none")
+
     view
     |> form("#approval-policy-form", %{approval_policy: "tools=bash,write_file"})
     |> render_submit()
@@ -137,13 +140,16 @@ defmodule HWeb.SessionCommandAndTreeTest do
     wait_until(fn -> has_element?(view, "#current-run-budget", "none") end)
     refute has_element?(view, "#monetary-budget-warning")
 
+    # Switch back to Chat tab for subsequent slash commands
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+
     # /model fake:chat
     view
     |> form("#composer-form", %{content: "/model fake:chat"})
     |> render_submit()
 
     wait_until(fn ->
-      has_element?(view, ~s(#model-select option[value="fake:chat"][selected]))
+      has_element?(view, "#session-agent .session-agent-model", "Fake Chat")
     end)
 
     # /name New Title
@@ -286,7 +292,8 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     # Open /tree via slash command
     view |> form("#composer-form", %{content: "/tree"}) |> render_submit()
-    assert_push_event(view, "open_panel", %{id: "session-tree-panel"})
+    assert has_element?(view, "#wb-pane-session-tree[data-pane-kind=session_tree]")
+    assert has_element?(view, "#session-tree-panel")
 
     assert has_element?(view, "#session-tree-list", "Prompt one")
     assert has_element?(view, "#session-tree-list", "First reply")
@@ -314,7 +321,7 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> element(~s(#tree-node-#{user2.id} button[phx-click="tree_edit_user_step"]))
     |> render_click()
 
-    assert_push_event(view, "close_panel", %{id: "session-tree-panel"})
+    assert has_element?(view, "#session-workbench[data-active-pane=chat]")
     assert_push_event(view, "set_draft", %{text: "Prompt two", open_reply: true})
     assert has_element?(view, "#fork-edit-banner", "Editing prompt ##{user2.id}")
     assert has_element?(view, "#fork-edit-banner", "will branch at ##{asst1.id}")
@@ -335,7 +342,8 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     # Open /tree again from header button and verify both branches + sibling branching
     view |> element("#session-tree-button") |> render_click()
-    assert_push_event(view, "open_panel", %{id: "session-tree-panel"})
+    assert has_element?(view, "#wb-pane-session-tree[data-pane-kind=session_tree]")
+    assert has_element?(view, "#session-tree-panel")
     assert has_element?(view, "#session-tree-list", "conv ##{forked_cid} (current)")
     assert has_element?(view, "#session-tree-list", "conv #1")
     assert has_element?(view, "#session-tree-list", "Prompt two revised")

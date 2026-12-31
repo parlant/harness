@@ -305,6 +305,29 @@ defmodule HWeb.SessionLive.Workbench do
 
   def open_file_from_browser(socket, _payload), do: {:noreply, socket}
 
+  @doc """
+  Opens a workbench pane or activates it in-place if already open (preserving
+  tiled/tabbed/floating placement when `target` is omitted).
+  """
+  @spec open_or_activate_pane(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def open_or_activate_pane(socket, args) when is_map(args) do
+    action = Map.put(args, "action", "open_pane")
+
+    case apply_workspace_action(socket, action) do
+      {:ok, next_socket} -> next_socket
+      {:error, next_socket} -> next_socket
+    end
+  end
+
+  @doc "Focuses the primary `\"chat\"` pane (activating its tab if hidden)."
+  @spec focus_primary_chat(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def focus_primary_chat(socket) do
+    case apply_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => "chat"}) do
+      {:ok, next_socket} -> next_socket
+      {:error, next_socket} -> next_socket
+    end
+  end
+
   @doc "Dispatches a `\"wb_*\"` UI event from `SessionLive`."
   @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}

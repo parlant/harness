@@ -7,7 +7,7 @@ defmodule HWeb.SessionLive.Commands do
   use HWeb, :verified_routes
 
   import Phoenix.Component, only: [assign: 2, assign: 3]
-  import Phoenix.LiveView, only: [push_event: 3, push_navigate: 2, push_patch: 2]
+  import Phoenix.LiveView, only: [push_navigate: 2, push_patch: 2]
 
   alias HWeb.{
     AgentSettings,
@@ -254,18 +254,15 @@ defmodule HWeb.SessionLive.Commands do
           String.t() | nil
         ) :: {:noreply, Phoenix.LiveView.Socket.t()}
   def execute_slash_command(socket, "/help", _arg, _request_id) do
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
-
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: prefix <> "slash-commands-help"})}
+     |> open_utility_pane("slash_help", "tab")}
   end
 
   def execute_slash_command(socket, cmd, _arg, _request_id) when cmd in ["/tree", "/branches"] do
     %TreeState{} = tree = socket.assigns.tree
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
 
     {:noreply,
      socket
@@ -276,7 +273,7 @@ defmodule HWeb.SessionLive.Commands do
      )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
-     |> push_event("open_panel", %{id: prefix <> "session-tree-panel"})}
+     |> open_utility_pane("session_tree", "tab")}
   end
 
   def execute_slash_command(socket, "/conv", arg, _request_id) do
@@ -342,7 +339,6 @@ defmodule HWeb.SessionLive.Commands do
 
   def execute_slash_command(socket, "/fork", "", _request_id) do
     %TreeState{} = tree = socket.assigns.tree
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
 
     {:noreply,
      socket
@@ -353,7 +349,7 @@ defmodule HWeb.SessionLive.Commands do
      )
      |> Composer.clear_composer_and_draft()
      |> State.load_session_tree()
-     |> push_event("open_panel", %{id: prefix <> "session-tree-panel"})}
+     |> open_utility_pane("session_tree", "tab")}
   end
 
   def execute_slash_command(socket, "/fork", arg, _request_id) do
@@ -518,14 +514,12 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/model", "", _request_id) do
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
-
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
-     |> State.assign_model_groups(Backend.list_models())
+     |> State.hydrate_agent_modal(tab: "agent")
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: prefix <> "agent-options"})}
+     |> open_utility_pane("agent_settings", "tab")}
   end
 
   def execute_slash_command(socket, "/model", model_id, request_id) do
@@ -544,13 +538,12 @@ defmodule HWeb.SessionLive.Commands do
   end
 
   def execute_slash_command(socket, "/thinking", "", _request_id) do
-    prefix = Map.get(socket.assigns, :dom_prefix, "")
-
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
+     |> State.hydrate_agent_modal(tab: "agent")
      |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: prefix <> "agent-options"})}
+     |> open_utility_pane("agent_settings", "tab")}
   end
 
   def execute_slash_command(socket, "/thinking", arg, request_id) do
@@ -995,6 +988,14 @@ defmodule HWeb.SessionLive.Commands do
          %{session_id: session_id, conversation_id: conversation_id, position: "tab"}}
       )
     end
+  end
+
+  defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, _position) do
+    assign(socket, :embedded_panel, kind)
+  end
+
+  defp open_utility_pane(socket, kind, position) do
+    Workbench.open_or_activate_pane(socket, %{"kind" => kind, "position" => position})
   end
 
   defp latest_visible_entry_id(socket) do

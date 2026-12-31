@@ -15,7 +15,7 @@ defmodule H.Tools.Workspace do
 
   @pane_id_pattern "^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$"
   @preset_id_pattern "^[a-z0-9][a-z0-9._-]{0,63}$"
-  @pane_kinds ~w(chat sidebar conversations inbox workspaces file_browser file_preview artifact extension)
+  @pane_kinds ~w(chat sidebar conversations inbox workspaces file_browser file_preview artifact extension settings agent_settings tool_inspection session_tree slash_help)
   @arrange_actions ~w(move_pane swap_panes tab_pane activate_tab resize_split float_pane dock_pane focus_pane apply_preset reset)
 
   @impl true

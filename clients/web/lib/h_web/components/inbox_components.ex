@@ -508,6 +508,8 @@ defmodule HWeb.InboxComponents do
         menu_id={@actions_menu_id}
         inbox_filter={@inbox_filter}
         from_inbox={@from_inbox}
+        open_pane_event={@open_pane_event}
+        active?={@current?}
       />
     </div>
     """
@@ -518,6 +520,8 @@ defmodule HWeb.InboxComponents do
   attr :menu_id, :string, required: true
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox, :boolean, required: true
+  attr :open_pane_event, :string, default: nil
+  attr :active?, :boolean, default: false
 
   def row_actions(assigns) do
     session = assigns.session
@@ -575,6 +579,32 @@ defmodule HWeb.InboxComponents do
         role="menu"
         aria-label={"Actions for #{@label}"}
       >
+        <button
+          :if={@open_pane_event && not @active?}
+          type="button"
+          role="menuitem"
+          class="inbox-action-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session.session_id}
+          phx-value-conversation_id={if @branch?, do: @branch.id}
+          phx-value-position="tab"
+          data-dismiss-menu
+        >
+          Open as tab
+        </button>
+        <button
+          :if={@open_pane_event && not @active?}
+          type="button"
+          role="menuitem"
+          class="inbox-action-btn"
+          phx-click={@open_pane_event}
+          phx-value-session_id={@session.session_id}
+          phx-value-conversation_id={if @branch?, do: @branch.id}
+          phx-value-position="right"
+          data-dismiss-menu
+        >
+          Open side by side
+        </button>
         <.link
           :if={not @missing_cwd? and @session.status != "quarantined"}
           navigate={

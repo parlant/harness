@@ -174,10 +174,6 @@ defmodule HWeb.Layouts do
               <.icon name={:inbox} class="icon-xs app-menu-icon" />
               <span>Inbox</span>
             </.link>
-            <.link navigate={~p"/settings"}>
-              <.icon name={:settings} class="icon-xs app-menu-icon" />
-              <span>Settings</span>
-            </.link>
             <button :if={@inspector_enabled?} type="button" data-open-inspector>
               <.icon name={:scan} class="icon-xs app-menu-icon" />
               <span>Inspect UI</span>

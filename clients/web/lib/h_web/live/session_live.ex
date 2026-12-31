@@ -267,6 +267,10 @@ defmodule HWeb.SessionLive do
     do: {:noreply, Composer.cancel_fork_edit(socket)}
 
   @impl true
+  def handle_event("close_embedded_panel", _params, socket),
+    do: {:noreply, assign(socket, :embedded_panel, nil)}
+
+  @impl true
   def handle_event("open_session_tree", params, socket) do
     %TreeState{} = tree = socket.assigns.tree
 
@@ -276,11 +280,13 @@ defmodule HWeb.SessionLive do
         _ -> tree.filter
       end
 
-    {:noreply,
-     socket
-     |> assign(:tree, %TreeState{tree | filter: filter, error: nil})
-     |> State.load_session_tree()
-     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "session-tree-panel"})}
+    socket =
+      socket
+      |> assign(:tree, %TreeState{tree | filter: filter, error: nil})
+      |> State.load_session_tree()
+      |> open_utility_pane("session_tree", "tab")
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -342,10 +348,7 @@ defmodule HWeb.SessionLive do
 
     socket =
       if socket.assigns.fork_edit,
-        do:
-          push_event(socket, "close_panel", %{
-            id: socket.assigns.dom_prefix <> "session-tree-panel"
-          }),
+        do: return_to_chat_from_tree(socket),
         else: socket
 
     {:noreply, socket}
@@ -693,34 +696,12 @@ defmodule HWeb.SessionLive do
 
   @impl true
   def handle_event("open_agent_settings", _params, socket) do
-    %AgentModal{} = current_modal = socket.assigns.agent_modal
+    socket =
+      socket
+      |> State.hydrate_agent_modal(tab: "agent")
+      |> open_utility_pane("agent_settings", "tab")
 
-    agents =
-      case socket.assigns.session do
-        %{status: "archived"} -> nil
-        %{env_id: env_id, cwd: cwd} -> AgentSettings.load_agents(env_id || "host", cwd)
-        _ -> nil
-      end
-
-    codex_credits =
-      case socket.assigns.session do
-        %{status: "archived"} -> nil
-        _ -> AgentSettings.load_codex_credits()
-      end
-
-    modal = %AgentModal{
-      current_modal
-      | tab: "agent",
-        agents_file: agents,
-        codex_credits: codex_credits
-    }
-
-    {:noreply,
-     socket
-     |> assign(:agent_modal, modal)
-     |> State.assign_model_groups(Backend.list_models())
-     |> State.sync_derived_assigns()
-     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "agent-options"})}
+    {:noreply, socket}
   end
 
   @impl true
@@ -853,11 +834,14 @@ defmodule HWeb.SessionLive do
   def handle_event("inspect_tool", params, socket) do
     %{session_id: sid, conversation_id: cid, ephemeral_live: live} = socket.assigns
     inspection = Activity.inspect_tool(params, live, &State.fetch_transcript_entry(sid, cid, &1))
+    title = if inspection, do: inspection.name, else: "Tool call"
 
-    {:noreply,
-     socket
-     |> assign(:tool_inspection, inspection)
-     |> push_event("open_panel", %{id: socket.assigns.dom_prefix <> "tool-inspection"})}
+    socket =
+      socket
+      |> assign(:tool_inspection, inspection)
+      |> open_utility_pane("tool_inspection", "right", title)
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -926,10 +910,7 @@ defmodule HWeb.SessionLive do
 
             socket =
               if close_tree?,
-                do:
-                  push_event(socket, "close_panel", %{
-                    id: socket.assigns.dom_prefix <> "session-tree-panel"
-                  }),
+                do: return_to_chat_from_tree(socket),
                 else: socket
 
             if new_cid != "" do
@@ -1003,6 +984,7 @@ defmodule HWeb.SessionLive do
     |> assign(
       embedded_pane?: embedded_pane?,
       embedded_pane_id: embedded_pane_id,
+      embedded_panel: nil,
       dom_prefix: dom_prefix,
       session_id: session_id,
       conversation_id: cid,
@@ -1069,6 +1051,28 @@ defmodule HWeb.SessionLive do
     |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
     |> State.load_catalog()
     |> State.load_initial(session_id, url_cid)
+  end
+
+  defp open_utility_pane(socket, kind, position, title \\ nil)
+
+  defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, _position, _title) do
+    assign(socket, :embedded_panel, kind)
+  end
+
+  defp open_utility_pane(socket, kind, position, title) do
+    args =
+      %{"kind" => kind, "position" => position}
+      |> State.maybe_put("title", State.non_empty(title))
+
+    SessionWorkbench.open_or_activate_pane(socket, args)
+  end
+
+  defp return_to_chat_from_tree(%{assigns: %{embedded_pane?: true}} = socket) do
+    assign(socket, :embedded_panel, nil)
+  end
+
+  defp return_to_chat_from_tree(socket) do
+    SessionWorkbench.focus_primary_chat(socket)
   end
 
   defp dom_safe_id(id) when is_binary(id) do

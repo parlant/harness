@@ -126,7 +126,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
       <button
         id="session-tree-button"
         type="button"
-        aria-haspopup="dialog"
         aria-controls="session-tree-panel"
         phx-click="open_session_tree"
         data-dismiss-menu
