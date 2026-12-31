@@ -106,6 +106,43 @@ defmodule HWeb.ExtensionsTest do
     end
   end
 
+  describe "panes/1 and find_pane/3" do
+    test "lists registered panes sorted by title and resolves by ext_id and pane_slug" do
+      web_extensions = [
+        %{
+          ext_id: "ext.z",
+          panes: [
+            %{
+              id: "logs",
+              title: "Zeta Logs",
+              module: __MODULE__,
+              function: :render,
+              kind: :component
+            }
+          ]
+        },
+        %{
+          ext_id: "ext.a",
+          panes: [
+            %{
+              id: "board",
+              title: "Alpha Board",
+              module: __MODULE__,
+              function: :render,
+              kind: :component
+            }
+          ]
+        }
+      ]
+
+      opts = [web_extensions: web_extensions]
+      assert Enum.map(Extensions.panes(opts), & &1.id) == ["board", "logs"]
+      assert {:ok, %{ext_id: "ext.a", id: "board"}} = Extensions.find_pane("ext.a", "board", opts)
+      assert :error = Extensions.find_pane("ext.a", "missing", opts)
+      assert :error = Extensions.find_pane(nil, "board", opts)
+    end
+  end
+
   describe "static_file/3" do
     setup do
       base = if File.dir?("/private/tmp"), do: "/private/tmp", else: System.tmp_dir!()

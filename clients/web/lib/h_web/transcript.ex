@@ -221,6 +221,8 @@ defmodule HWeb.Transcript do
       agent: Map.get(committed, "agent") || %{},
       usage: Map.get(committed, "usage") || %{},
       running_context: Map.get(committed, "summary") || %{},
+      workspace: H.WorkspaceLayout.from_doc(Map.get(committed, "workspace")),
+      artifacts: Map.get(committed, "artifacts") || %{},
       has_visible_message?: has_visible_message?,
       turn_metrics: turn_metrics,
       before_entry_id: r.before_entry_id,

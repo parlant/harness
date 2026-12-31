@@ -292,6 +292,56 @@ defmodule HWeb.Backend.HTTP.Wire do
 
   def normalize_workspace_agents(_), do: {:error, :invalid_response}
 
+  @doc "Normalizes a `GET /api/v1/workspace-presets` response."
+  @spec normalize_workspace_presets(term()) ::
+          {:ok, %{default_preset_id: String.t(), presets: [map()]}} | {:error, :invalid_response}
+  def normalize_workspace_presets(%{"default_preset_id" => default_id, "presets" => presets})
+      when is_binary(default_id) and is_list(presets) do
+    if Enum.all?(presets, &valid_wire_preset?/1) do
+      {:ok, %{default_preset_id: default_id, presets: presets}}
+    else
+      {:error, :invalid_response}
+    end
+  end
+
+  def normalize_workspace_presets(_), do: {:error, :invalid_response}
+
+  @doc "Normalizes a `POST /api/v1/workspace-presets` save response."
+  @spec normalize_save_workspace_preset(term()) ::
+          {:ok, %{preset: map(), default_preset_id: String.t()}} | {:error, :invalid_response}
+  def normalize_save_workspace_preset(%{"preset" => preset, "default_preset_id" => default_id})
+      when is_binary(default_id) and is_map(preset) do
+    if valid_wire_preset?(preset) do
+      {:ok, %{preset: preset, default_preset_id: default_id}}
+    else
+      {:error, :invalid_response}
+    end
+  end
+
+  def normalize_save_workspace_preset(_), do: {:error, :invalid_response}
+
+  @doc "Normalizes a `POST /api/v1/workspace-presets/default` response."
+  @spec normalize_default_workspace_preset(term()) ::
+          {:ok, %{default_preset_id: String.t()}} | {:error, :invalid_response}
+  def normalize_default_workspace_preset(%{"default_preset_id" => default_id})
+      when is_binary(default_id),
+      do: {:ok, %{default_preset_id: default_id}}
+
+  def normalize_default_workspace_preset(_), do: {:error, :invalid_response}
+
+  @doc "Normalizes a `POST /api/v1/workspace-presets/remove` response."
+  @spec normalize_delete_workspace_preset(term()) ::
+          {:ok, %{deleted_id: String.t(), default_preset_id: String.t()}}
+          | {:error, :invalid_response}
+  def normalize_delete_workspace_preset(%{
+        "deleted_id" => deleted_id,
+        "default_preset_id" => default_id
+      })
+      when is_binary(deleted_id) and is_binary(default_id),
+      do: {:ok, %{deleted_id: deleted_id, default_preset_id: default_id}}
+
+  def normalize_delete_workspace_preset(_), do: {:error, :invalid_response}
+
   @doc "Normalizes a `/api/v1/sessions/:id` session detail response."
   @spec normalize_session_detail(map()) :: map()
   def normalize_session_detail(body) when is_map(body) do
@@ -510,6 +560,12 @@ defmodule HWeb.Backend.HTTP.Wire do
 
   defp maybe_put_query(map, _key, nil), do: map
   defp maybe_put_query(map, key, val), do: Map.put(map, key, to_string(val))
+
+  defp valid_wire_preset?(%{"id" => id, "name" => name, "layout" => layout})
+       when is_binary(id) and is_binary(name) and is_map(layout),
+       do: true
+
+  defp valid_wire_preset?(_), do: false
 
   defp normalize_directory(dir) do
     %{

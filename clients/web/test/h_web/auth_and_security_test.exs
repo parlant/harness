@@ -9,7 +9,9 @@ defmodule HWeb.AuthAndSecurityTest do
             "/inbox",
             "/sessions/demo",
             "/sessions/demo/review",
-            "/sessions/demo/conversations/1"
+            "/sessions/demo/panes/files",
+            "/sessions/demo/conversations/1",
+            "/sessions/demo/conversations/1/panes/preview"
           ] do
         resp_conn = get(conn, path)
         destination = HWeb.Auth.login_path(path)

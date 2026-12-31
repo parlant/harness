@@ -98,6 +98,42 @@ defmodule HWeb.Extensions do
   end
 
   @doc """
+  Returns registered workbench pane contributions across active `:web` extensions,
+  sorted stably by `{title, ext_id, id}`.
+  """
+  @spec panes(keyword()) :: [map()]
+  def panes(opts \\ []) do
+    opts
+    |> list()
+    |> Enum.flat_map(fn ext ->
+      ext_id = Map.get(ext, :ext_id)
+
+      ext
+      |> Map.get(:panes, [])
+      |> Enum.map(&Map.put_new(&1, :ext_id, ext_id))
+    end)
+    |> Enum.sort_by(&{String.downcase(&1.title), &1.ext_id, &1.id})
+  end
+
+  @doc """
+  Looks up a registered workbench pane contribution by `ext_id` and `pane_slug`.
+  """
+  @spec find_pane(String.t(), String.t(), keyword()) :: {:ok, map()} | :error
+  def find_pane(ext_id, pane_slug, opts \\ [])
+
+  def find_pane(ext_id, pane_slug, opts) when is_binary(ext_id) and is_binary(pane_slug) do
+    opts
+    |> panes()
+    |> Enum.find(&(&1.ext_id == ext_id and &1.id == pane_slug))
+    |> case do
+      nil -> :error
+      pane -> {:ok, pane}
+    end
+  end
+
+  def find_pane(_ext_id, _pane_slug, _opts), do: :error
+
+  @doc """
   Resolves a static file path for `ext_id` and `path_segments` strictly inside
   the registered extension's `static_dir`, rejecting traversal and symlinks.
   """

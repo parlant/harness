@@ -33,6 +33,8 @@ defmodule HWeb.TranscriptTest do
       assert assigns.has_more == true
       assert assigns.agent["model"] == "fake:coder"
       assert assigns.usage["total_tokens"] == 8
+      assert assigns.workspace["active_pane_id"] == "chat"
+      assert assigns.artifacts == %{}
       assert assigns.run_active? == false
     end
   end

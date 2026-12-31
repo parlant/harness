@@ -16,6 +16,7 @@ defmodule HWeb.SessionLive.ChromeComponents do
   attr :running_context_md, :string, default: nil
   attr :show_running_context_pane?, :boolean, default: false
   attr :review_file, :string, default: nil
+  attr :sidebar_docked?, :boolean, default: false
 
   def session_app_bar(assigns) do
     title = PageTitle.session(assigns.session, assigns.session_id)
@@ -64,6 +65,16 @@ defmodule HWeb.SessionLive.ChromeComponents do
       </:after_title>
       <:actions>
         <button
+          id="session-layout-button"
+          type="button"
+          class="bar-button"
+          popovertarget="session-layout-menu"
+          aria-label="Workspace layout"
+          title="Workspace layout & presets"
+        >
+          <.icon name={:layout_grid} />
+        </button>
+        <button
           id="session-actions-button"
           type="button"
           class="bar-button"
@@ -78,11 +89,11 @@ defmodule HWeb.SessionLive.ChromeComponents do
           type="button"
           class="bar-button"
           aria-controls="session-details"
-          aria-expanded="false"
+          aria-expanded={to_string(@sidebar_docked?)}
           data-session-sidebar-toggle
           aria-label="Session sidebar"
           title="Session sidebar"
-          hidden={not is_nil(@review_file)}
+          hidden={not is_nil(@review_file) or @sidebar_docked?}
         >
           <.icon name={:panel_right} />
         </button>

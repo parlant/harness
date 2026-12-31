@@ -234,6 +234,44 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def list_workspace_presets(opts \\ []) do
+    with {:ok, body} <- Transport.request(:get, "/api/v1/workspace-presets", opts) do
+      Wire.normalize_workspace_presets(body)
+    end
+  end
+
+  @impl HWeb.Backend
+  def save_workspace_preset(params, opts \\ []) do
+    with {:ok, body} <- Transport.post_json("/api/v1/workspace-presets", params, opts) do
+      Wire.normalize_save_workspace_preset(body)
+    end
+  end
+
+  @impl HWeb.Backend
+  def set_default_workspace_preset(preset_id, opts \\ []) do
+    with {:ok, body} <-
+           Transport.post_json(
+             "/api/v1/workspace-presets/default",
+             %{"preset_id" => preset_id},
+             opts
+           ) do
+      Wire.normalize_default_workspace_preset(body)
+    end
+  end
+
+  @impl HWeb.Backend
+  def delete_workspace_preset(preset_id, opts \\ []) do
+    with {:ok, body} <-
+           Transport.post_json(
+             "/api/v1/workspace-presets/remove",
+             %{"preset_id" => preset_id},
+             opts
+           ) do
+      Wire.normalize_delete_workspace_preset(body)
+    end
+  end
+
+  @impl HWeb.Backend
   def review_workspace(session_id, params, opts \\ []) do
     query = Wire.build_review_query(params)
     path = "/api/v1/sessions/#{URI.encode(session_id)}/review"

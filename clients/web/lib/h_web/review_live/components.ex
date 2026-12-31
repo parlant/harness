@@ -11,6 +11,8 @@ defmodule HWeb.ReviewLive.Components do
   attr :dir, :string, required: true
   attr :dirs, :map, required: true
   attr :file, :any, default: nil
+  attr :target, :any, default: nil
+  attr :id_prefix, :string, default: "review"
 
   def file_tree(assigns) do
     node = Map.get(assigns.dirs, assigns.dir)
@@ -26,7 +28,7 @@ defmodule HWeb.ReviewLive.Components do
     assigns =
       assign(assigns,
         node: node,
-        dom_id: tree_id(assigns.dir),
+        dom_id: tree_id(assigns.id_prefix, assigns.dir),
         entries_empty?: entries_empty?,
         has_listing?: has_listing?
       )
@@ -43,12 +45,20 @@ defmodule HWeb.ReviewLive.Components do
             entry={entry}
             dirs={@dirs}
             file={@file}
+            target={@target}
+            id_prefix={@id_prefix}
             expanded?={entry.type == "dir" and Map.has_key?(@dirs, entry.path)}
             current?={entry.type != "dir" and not is_nil(@file) and @file.path == entry.path}
           />
         </li>
       </ul>
-      <.pager page={@node.page} listing={@node.listing} event="review_page" dir={@dir} />
+      <.pager
+        page={@node.page}
+        listing={@node.listing}
+        event="review_page"
+        dir={@dir}
+        target={@target}
+      />
     </div>
     """
   end
@@ -56,11 +66,13 @@ defmodule HWeb.ReviewLive.Components do
   attr :entry, :map, required: true
   attr :dirs, :map, required: true
   attr :file, :any, default: nil
+  attr :target, :any, default: nil
+  attr :id_prefix, :string, default: "review"
   attr :expanded?, :boolean, default: false
   attr :current?, :boolean, default: false
 
   def tree_entry(%{entry: %{type: "dir"} = entry} = assigns) do
-    controls_id = if assigns.expanded?, do: tree_id(entry.path)
+    controls_id = if assigns.expanded?, do: tree_id(assigns.id_prefix, entry.path)
     assigns = assign(assigns, :controls_id, controls_id)
 
     ~H"""
@@ -68,12 +80,20 @@ defmodule HWeb.ReviewLive.Components do
       type="button"
       class="review-file review-folder mono"
       phx-click="review_dir"
+      phx-target={@target}
       phx-value-dir={@entry.path}
       aria-expanded={to_string(@expanded?)}
       aria-controls={@controls_id}
       title={@entry.path}
     ><span aria-hidden="true">{if @expanded?, do: "▾", else: "▸"}</span>{@entry.name}/</button>
-    <.file_tree :if={@expanded?} dir={@entry.path} dirs={@dirs} file={@file} />
+    <.file_tree
+      :if={@expanded?}
+      dir={@entry.path}
+      dirs={@dirs}
+      file={@file}
+      target={@target}
+      id_prefix={@id_prefix}
+    />
     """
   end
 
@@ -83,6 +103,7 @@ defmodule HWeb.ReviewLive.Components do
       type="button"
       class="review-file review-tree-file mono"
       phx-click="review_open"
+      phx-target={@target}
       phx-value-path={@entry.path}
       aria-current={if @current?, do: "true"}
       title={@entry.path}
@@ -93,6 +114,7 @@ defmodule HWeb.ReviewLive.Components do
   attr :entry, :map, required: true
   attr :commit, :any, default: nil
   attr :current?, :boolean, default: false
+  attr :target, :any, default: nil
 
   def change_entry(assigns) do
     assigns = assign(assigns, :deleted?, State.deleted?(assigns.entry))
@@ -102,6 +124,7 @@ defmodule HWeb.ReviewLive.Components do
       type="button"
       class="review-file mono"
       phx-click="review_open"
+      phx-target={@target}
       phx-value-path={@entry.path}
       phx-value-deleted={to_string(@deleted?)}
       phx-value-changed="true"
@@ -119,6 +142,7 @@ defmodule HWeb.ReviewLive.Components do
   attr :listing, :any, default: nil
   attr :event, :string, required: true
   attr :dir, :string, default: nil
+  attr :target, :any, default: nil
 
   def pager(assigns) do
     has_next? = not is_nil(assigns.listing) and assigns.listing.next? == true
@@ -131,6 +155,7 @@ defmodule HWeb.ReviewLive.Components do
         type="button"
         class="btn btn-sm"
         phx-click={@event}
+        phx-target={@target}
         phx-value-dir={@dir}
         phx-value-direction="prev"
         disabled={@page == 0}
@@ -142,6 +167,7 @@ defmodule HWeb.ReviewLive.Components do
         type="button"
         class="btn btn-sm"
         phx-click={@event}
+        phx-target={@target}
         phx-value-dir={@dir}
         phx-value-direction="next"
         disabled={not @has_next?}
@@ -152,5 +178,5 @@ defmodule HWeb.ReviewLive.Components do
     """
   end
 
-  defp tree_id(dir), do: "review-dir-" <> Base.url_encode64(dir, padding: false)
+  defp tree_id(prefix, dir), do: "#{prefix}-dir-" <> Base.url_encode64(dir, padding: false)
 end

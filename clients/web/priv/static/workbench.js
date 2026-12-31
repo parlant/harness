@@ -242,3 +242,330 @@ export const InboxBrowser = {
     }
   }
 };
+
+export const WORKBENCH_MIN_RATIO = 0.15;
+export const WORKBENCH_MAX_RATIO = 0.85;
+export const WORKBENCH_MIN_FLOAT_W = 240;
+export const WORKBENCH_MIN_FLOAT_H = 180;
+export const WORKBENCH_MAX_FLOAT_W = 4000;
+export const WORKBENCH_MAX_FLOAT_H = 4000;
+
+export function clampSplitRatio(ratio) {
+  const num = Number(ratio);
+  if (!Number.isFinite(num)) return 0.5;
+  const clamped = Math.max(WORKBENCH_MIN_RATIO, Math.min(WORKBENCH_MAX_RATIO, num));
+  return Math.round(clamped * 10000) / 10000;
+}
+
+export function detectDropZone(clientX, clientY, rect) {
+  if (!rect || rect.width <= 0 || rect.height <= 0) return "center";
+  const relX = (clientX - rect.left) / rect.width;
+  const relY = (clientY - rect.top) / rect.height;
+  if (relX < 0.25) return "left";
+  if (relX > 0.75) return "right";
+  if (relY < 0.25) return "top";
+  if (relY > 0.75) return "bottom";
+  return "center";
+}
+
+export function clampFloatingGeometry(geom, viewport) {
+  const vw = Math.max(WORKBENCH_MIN_FLOAT_W, Number(viewport?.width) || 1280);
+  const vh = Math.max(WORKBENCH_MIN_FLOAT_H, Number(viewport?.height) || 800);
+  const w = Math.max(
+    WORKBENCH_MIN_FLOAT_W,
+    Math.min(Math.min(WORKBENCH_MAX_FLOAT_W, vw), Math.round(Number(geom?.w) || 640))
+  );
+  const h = Math.max(
+    WORKBENCH_MIN_FLOAT_H,
+    Math.min(Math.min(WORKBENCH_MAX_FLOAT_H, vh), Math.round(Number(geom?.h) || 480))
+  );
+  const maxX = Math.max(0, vw - Math.min(w, 120));
+  const maxY = Math.max(0, vh - Math.min(h, 64));
+  const x = Math.max(0, Math.min(maxX, Math.round(Number(geom?.x) || 0)));
+  const y = Math.max(0, Math.min(maxY, Math.round(Number(geom?.y) || 0)));
+  return { x, y, w, h };
+}
+
+// 2D dynamic split-tree splitter: pointer-capture drag + keyboard resize.
+export const WorkbenchSplitter = {
+  mounted() {
+    const el = this.el;
+    const splitId = () => el.dataset.splitId;
+    const direction = () => (el.dataset.direction === "col" ? "col" : "row");
+    const container = () => el.parentElement;
+
+    this.ratio = clampSplitRatio(el.dataset.ratio ?? 0.5);
+    let dragging = false;
+
+    const applyRatio = (nextRatio) => {
+      this.ratio = clampSplitRatio(nextRatio);
+      const box = container();
+      if (box?.style?.setProperty) {
+        box.style.setProperty("--split-ratio", String(this.ratio));
+      }
+      el.setAttribute("aria-valuenow", String(Math.round(this.ratio * 100)));
+      el.dataset.ratio = String(this.ratio);
+    };
+
+    const commitRatio = () => {
+      if (typeof this.pushEvent === "function" && splitId()) {
+        this.pushEvent("wb_resize_split", { split_id: splitId(), ratio: this.ratio });
+      }
+    };
+
+    this.onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      el.classList?.add("is-dragging");
+      el.setPointerCapture?.(e.pointerId);
+    };
+
+    this.onPointerMove = (e) => {
+      if (!dragging) return;
+      if (typeof el.hasPointerCapture === "function" && !el.hasPointerCapture(e.pointerId)) return;
+      const box = container();
+      const rect = box?.getBoundingClientRect?.();
+      if (!rect) return;
+      const nextRatio =
+        direction() === "row"
+          ? rect.width > 0 ? (e.clientX - rect.left) / rect.width : this.ratio
+          : rect.height > 0 ? (e.clientY - rect.top) / rect.height : this.ratio;
+      applyRatio(nextRatio);
+    };
+
+    this.onLostPointerCapture = () => {
+      if (!dragging) return;
+      dragging = false;
+      el.classList?.remove("is-dragging");
+      commitRatio();
+    };
+
+    this.onKeydown = (e) => {
+      const dir = direction();
+      const step = 0.05;
+      let next = null;
+      if ((dir === "row" && e.key === "ArrowLeft") || (dir === "col" && e.key === "ArrowUp")) {
+        next = this.ratio - step;
+      } else if ((dir === "row" && e.key === "ArrowRight") || (dir === "col" && e.key === "ArrowDown")) {
+        next = this.ratio + step;
+      } else if (e.key === "Home") {
+        next = 0.2;
+      } else if (e.key === "End") {
+        next = 0.8;
+      }
+      if (next !== null) {
+        e.preventDefault?.();
+        applyRatio(next);
+        commitRatio();
+      }
+    };
+
+    el.addEventListener("pointerdown", this.onPointerDown);
+    el.addEventListener("pointermove", this.onPointerMove);
+    el.addEventListener("lostpointercapture", this.onLostPointerCapture);
+    el.addEventListener("keydown", this.onKeydown);
+  },
+
+  updated() {
+    this.ratio = clampSplitRatio(this.el.dataset.ratio ?? this.ratio);
+  },
+
+  destroyed() {
+    const el = this.el;
+    el.removeEventListener("pointerdown", this.onPointerDown);
+    el.removeEventListener("pointermove", this.onPointerMove);
+    el.removeEventListener("lostpointercapture", this.onLostPointerCapture);
+    el.removeEventListener("keydown", this.onKeydown);
+  }
+};
+
+// HTML5 drag-to-dock & swap for tiled panes.
+export const WorkbenchPaneDock = {
+  mounted() {
+    const el = this.el;
+    const MIME = "application/x-hweb-pane";
+
+    const clearDropZone = () => {
+      delete el.dataset.dropZone;
+    };
+
+    this.onDragStart = (e) => {
+      const handle = e.target?.closest?.(".wb-pane-drag-handle");
+      if (!handle || !el.contains(handle)) return;
+      const paneId = handle.dataset?.dragPaneId || el.dataset.paneId;
+      if (!paneId) return;
+      e.dataTransfer?.setData?.(MIME, paneId);
+      e.dataTransfer?.setData?.("text/plain", paneId);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      el.dataset.dragging = "true";
+    };
+
+    this.onDragEnd = () => {
+      delete el.dataset.dragging;
+      clearDropZone();
+    };
+
+    this.onDragOver = (e) => {
+      const types = Array.from(e.dataTransfer?.types || []);
+      if (types.length > 0 && !types.includes(MIME) && !types.includes("text/plain")) return;
+      e.preventDefault?.();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const zone = detectDropZone(e.clientX, e.clientY, el.getBoundingClientRect?.());
+      el.dataset.dropZone = zone;
+    };
+
+    this.onDragLeave = (e) => {
+      if (e.relatedTarget && el.contains?.(e.relatedTarget)) return;
+      clearDropZone();
+    };
+
+    this.onDrop = (e) => {
+      const zone = el.dataset.dropZone || detectDropZone(e.clientX, e.clientY, el.getBoundingClientRect?.());
+      clearDropZone();
+      const draggedId = e.dataTransfer?.getData?.(MIME) || e.dataTransfer?.getData?.("text/plain");
+      const targetId = el.dataset.paneId;
+      if (!draggedId || !targetId || draggedId === targetId) return;
+      e.preventDefault?.();
+      if (typeof this.pushEvent !== "function") return;
+      if (zone === "center") {
+        this.pushEvent("wb_swap_panes", { pane_id: draggedId, target_pane_id: targetId });
+      } else {
+        this.pushEvent("wb_move_pane", {
+          pane_id: draggedId,
+          target_pane_id: targetId,
+          side: zone
+        });
+      }
+    };
+
+    el.addEventListener("dragstart", this.onDragStart);
+    el.addEventListener("dragend", this.onDragEnd);
+    el.addEventListener("dragover", this.onDragOver);
+    el.addEventListener("dragleave", this.onDragLeave);
+    el.addEventListener("drop", this.onDrop);
+  },
+
+  destroyed() {
+    const el = this.el;
+    el.removeEventListener("dragstart", this.onDragStart);
+    el.removeEventListener("dragend", this.onDragEnd);
+    el.removeEventListener("dragover", this.onDragOver);
+    el.removeEventListener("dragleave", this.onDragLeave);
+    el.removeEventListener("drop", this.onDrop);
+  }
+};
+
+// Pointer drag & resize for floating workbench windows.
+export const WorkbenchFloating = {
+  mounted() {
+    const el = this.el;
+    const readGeom = () => ({
+      x: Number(el.dataset.x) || 80,
+      y: Number(el.dataset.y) || 80,
+      w: Number(el.dataset.w) || 640,
+      h: Number(el.dataset.h) || 480
+    });
+
+    this.geom = readGeom();
+    let mode = null;
+    let startX = 0;
+    let startY = 0;
+    let startGeom = null;
+    let activeTarget = null;
+
+    const viewportSize = () => ({
+      width: globalThis.window?.innerWidth || 1280,
+      height: globalThis.window?.innerHeight || 800
+    });
+
+    const applyGeom = (next) => {
+      this.geom = clampFloatingGeometry(next, viewportSize());
+      el.style.left = `${this.geom.x}px`;
+      el.style.top = `${this.geom.y}px`;
+      el.style.width = `${this.geom.w}px`;
+      el.style.height = `${this.geom.h}px`;
+      el.dataset.x = String(this.geom.x);
+      el.dataset.y = String(this.geom.y);
+      el.dataset.w = String(this.geom.w);
+      el.dataset.h = String(this.geom.h);
+    };
+
+    const commitGeom = () => {
+      const paneId = el.dataset.paneId;
+      if (typeof this.pushEvent === "function" && paneId) {
+        this.pushEvent("wb_float_geometry", {
+          pane_id: paneId,
+          x: this.geom.x,
+          y: this.geom.y,
+          w: this.geom.w,
+          h: this.geom.h
+        });
+      }
+    };
+
+    this.onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      const resizeHandle = e.target?.closest?.("[data-resize]");
+      const dragHandle = e.target?.closest?.(".wb-float-drag-handle");
+      if (resizeHandle && el.contains(resizeHandle)) {
+        mode = `resize:${resizeHandle.dataset.resize}`;
+        activeTarget = resizeHandle;
+      } else if (dragHandle && el.contains(dragHandle) && !e.target?.closest?.("button, a")) {
+        mode = "drag";
+        activeTarget = dragHandle;
+      } else {
+        if (el.dataset.active !== "true" && typeof this.pushEvent === "function" && el.dataset.paneId) {
+          this.pushEvent("wb_focus_pane", { pane_id: el.dataset.paneId });
+        }
+        return;
+      }
+      startX = e.clientX;
+      startY = e.clientY;
+      startGeom = { ...this.geom };
+      activeTarget.setPointerCapture?.(e.pointerId);
+    };
+
+    this.onPointerMove = (e) => {
+      if (!mode || !startGeom) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (mode === "drag") {
+        applyGeom({ ...startGeom, x: startGeom.x + dx, y: startGeom.y + dy });
+      } else if (mode === "resize:e") {
+        applyGeom({ ...startGeom, w: startGeom.w + dx });
+      } else if (mode === "resize:s") {
+        applyGeom({ ...startGeom, h: startGeom.h + dy });
+      } else if (mode === "resize:se") {
+        applyGeom({ ...startGeom, w: startGeom.w + dx, h: startGeom.h + dy });
+      }
+    };
+
+    this.onLostPointerCapture = () => {
+      if (!mode) return;
+      mode = null;
+      startGeom = null;
+      activeTarget = null;
+      commitGeom();
+    };
+
+    el.addEventListener("pointerdown", this.onPointerDown);
+    el.addEventListener("pointermove", this.onPointerMove);
+    el.addEventListener("lostpointercapture", this.onLostPointerCapture);
+  },
+
+  updated() {
+    this.geom = {
+      x: Number(this.el.dataset.x) || this.geom.x,
+      y: Number(this.el.dataset.y) || this.geom.y,
+      w: Number(this.el.dataset.w) || this.geom.w,
+      h: Number(this.el.dataset.h) || this.geom.h
+    };
+  },
+
+  destroyed() {
+    const el = this.el;
+    el.removeEventListener("pointerdown", this.onPointerDown);
+    el.removeEventListener("pointermove", this.onPointerMove);
+    el.removeEventListener("lostpointercapture", this.onLostPointerCapture);
+  }
+};

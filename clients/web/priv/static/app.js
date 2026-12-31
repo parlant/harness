@@ -1,4 +1,11 @@
-import {PaneSplitter, FollowTranscript, InboxBrowser} from "./workbench.js";
+import {
+  PaneSplitter,
+  FollowTranscript,
+  InboxBrowser,
+  WorkbenchSplitter,
+  WorkbenchPaneDock,
+  WorkbenchFloating
+} from "./workbench.js";
 import {ReviewEditor, FilePanePresentation} from "./review.js";
 import {Inspector} from "./inspector.js";
 import {Completer, DirectoryComplete} from "./completion.js";
@@ -78,7 +85,16 @@ import {installCopyButtons} from "./clipboard.js";
   }
 
   const Hooks = {
-    PaneSplitter, FollowTranscript, InboxBrowser, Inspector, ReviewEditor, FilePanePresentation, DirectoryComplete,
+    PaneSplitter,
+    FollowTranscript,
+    InboxBrowser,
+    WorkbenchSplitter,
+    WorkbenchPaneDock,
+    WorkbenchFloating,
+    Inspector,
+    ReviewEditor,
+    FilePanePresentation,
+    DirectoryComplete,
     SessionSidebar: {
       mounted() {
         const key = "hweb:session-sidebar";
@@ -91,15 +107,17 @@ import {installCopyButtons} from "./clipboard.js";
         const trigger = () => this.el.querySelector("#session-details-button");
         let currentFile, reviewOpener;
         this.renderSidebar = () => {
-          const pane = this.el.querySelector("#session-file-review");
-          const detailsOpen = open && !pane;
+          const pane = this.el.querySelector("#session-file-review.is-url-review");
+          const details = this.el.querySelector("#session-details");
+          const docked = details?.dataset?.paneDocked === "true";
+          const detailsOpen = !docked && open && !pane;
           this.el.toggleAttribute("data-sidebar-open", detailsOpen);
-          this.el.querySelector("#session-details").hidden = !detailsOpen;
-          trigger().setAttribute("aria-expanded", String(detailsOpen));
+          if (details && !docked) details.hidden = !detailsOpen;
+          trigger()?.setAttribute("aria-expanded", String(docked || detailsOpen));
 
           const file = pane?.dataset.reviewFile;
           if (file && file !== currentFile) {
-            pane.querySelector("h2").focus({preventScroll: true});
+            pane.querySelector("h2")?.focus({preventScroll: true});
           } else if (!file && currentFile && !this.el.contains(document.activeElement)) {
             const restore = reviewOpener?.isConnected ? reviewOpener : this.el.querySelector("#transcript-scroll");
             restore?.focus({preventScroll: true});

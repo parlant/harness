@@ -1,0 +1,149 @@
+<div id="pane-exclusive" class="screen pane-exclusive-shell" data-pane-id={@pane_id}>
+  <Layouts.app_bar title={@pane_title} section={:session}>
+    <:leading>
+      <.link
+        id="pane-session-link"
+        navigate={@session_back_path}
+        class="bar-button"
+        title={"Return to " <> @session_label}
+      >
+        ← Session
+      </.link>
+    </:leading>
+    <:actions>
+      <span class="pane-session-badge mono muted" title={@session_id}>
+        {@session_label}
+      </span>
+      <span
+        id="pane-live-status"
+        class={["badge badge-sm", @run_active? && "badge-primary"]}
+        aria-live="polite"
+      >
+        {if @run_active?, do: "active", else: "live"}
+      </span>
+    </:actions>
+  </Layouts.app_bar>
+
+  <div class="pane-exclusive-body">
+    <%= case @resolved_pane do %>
+      <% %{"kind" => "chat"} -> %>
+        <main id="session-main" aria-label="Conversation" class="session-main">
+          <.running_context_pane
+            session_id={@session_id}
+            markdown={@running_context_md}
+            open?={@show_running_context_pane?}
+          />
+          <.transcript_viewport
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            has_more={@has_more}
+            entries={@streams.entries}
+            review_link_fn={@review_link_fn}
+            catalog_by_id={@catalog.by_id}
+            model_groups={@model_groups}
+            can_fork_entries?={@can_fork_entries?}
+            ephemeral_live={@ephemeral_live}
+            inbox={@inbox}
+            tail_activity={@tail_activity}
+            tasks={@tasks}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            session={@session}
+            cwd_missing?={@cwd_missing?}
+            picker={@picker}
+          />
+          <.session_footer
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            harnesses={@harnesses}
+            empty_root_session?={@empty_root_session?}
+            profile={@profile}
+            run_active?={@run_active?}
+            open_reply_by_default?={@open_reply_by_default?}
+            composer_text={@composer_text}
+            composer_destination={@composer_destination}
+            completion_metadata_json={@completion_metadata_json}
+            attachment_upload={@uploads.attachment}
+            attachment_error={@attachment_error}
+            error_banner={@error_banner}
+            info_banner={@info_banner}
+            fork_edit={@fork_edit}
+          />
+        </main>
+      <% %{"kind" => "sidebar"} -> %>
+        <.session_sidebar
+          sidebar_items={@sidebar_items}
+          sidebar_context={@sidebar_context}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          session={@session}
+          session_parent={@session_parent}
+          session_tags={@session_tags}
+          tag_error={@tag_error}
+          profile={@profile}
+          cursor_seq={@cursor_seq}
+          usage_summary={@usage_summary}
+          usage_details={@usage_details}
+          extension_status_summary={@extension_status_summary}
+          conversations={@conversations}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+          folder_nav={@folder_nav}
+          error_banner={@error_banner}
+          docked?={true}
+          show_dock_action?={false}
+        />
+      <% %{"kind" => "file_browser"} = pane -> %>
+        <.file_browser_pane
+          pane={pane}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          session={@session}
+          selected_path={@selected_preview_path}
+        />
+      <% %{"kind" => "file_preview"} = pane -> %>
+        <.file_preview_pane
+          pane={pane}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          session={@session}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+          show_open_browser_button?={false}
+        />
+      <% %{"kind" => "extension"} = pane -> %>
+        <.extension_pane
+          pane={pane}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          sidebar_context={@sidebar_context}
+          workspace={@workspace}
+          artifacts={@artifacts}
+        />
+      <% %{"kind" => "artifact"} = pane -> %>
+        <.artifact_pane pane={pane} artifacts={@artifacts} />
+      <% _ -> %>
+        <div class="wb-pane-empty">
+          <p class="muted">
+            Pane <code class="mono">{@pane_id}</code> is not open in this session.
+          </p>
+          <.link navigate={@session_back_path} class="btn btn-sm">Return to session</.link>
+        </div>
+    <% end %>
+  </div>
+
+  <.tool_inspection_panel tool_inspection={@tool_inspection} />
+  <.agent_settings_dialog
+    :if={@session}
+    profile={@profile}
+    harnesses={@harnesses}
+    harness_id={@session.harness_id}
+    harness_configurable?={@empty_root_session?}
+    agent_modal={@agent_modal}
+    models={@models}
+    agent={@agent}
+    thinking_levels={@thinking_levels}
+    error_banner={@error_banner}
+  />
+</div>

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { InboxBrowser } from "../../priv/static/workbench.js";
+import {
+  InboxBrowser,
+  WorkbenchSplitter,
+  WorkbenchPaneDock,
+  WorkbenchFloating,
+  clampSplitRatio,
+  detectDropZone,
+  clampFloatingGeometry
+} from "../../priv/static/workbench.js";
 
 test("Inbox keyboard navigation selects distinct branch rows and survives catalog reordering", t => {
   const originalWindow = globalThis.window;
@@ -147,4 +155,168 @@ test("an open live disclosure moves to history when its DOM node is reused", asy
   assert.equal(button.hidden, false);
   mutated();
   assert.equal(historical.open, true);
+});
+
+test("WorkbenchSplitter clamps ratio on pointer drag and keyboard navigation and pushes wb_resize_split", () => {
+  assert.equal(clampSplitRatio(0.02), 0.15);
+  assert.equal(clampSplitRatio(0.99), 0.85);
+  assert.equal(clampSplitRatio(0.41234), 0.4123);
+
+  const listeners = new Map();
+  const pushed = [];
+  const styleProps = new Map();
+  let capturedId = null;
+
+  const box = {
+    style: { setProperty: (k, v) => styleProps.set(k, v) },
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 1000, height: 600 })
+  };
+
+  const el = {
+    parentElement: box,
+    dataset: { splitId: "split-1", direction: "row", ratio: "0.5" },
+    classList: { add() {}, remove() {} },
+    setAttribute(k, v) { this[k] = v; },
+    setPointerCapture(id) { capturedId = id; },
+    hasPointerCapture(id) { return capturedId === id; },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); }
+  };
+
+  const hook = {
+    ...WorkbenchSplitter,
+    el,
+    pushEvent: (event, payload) => pushed.push({ event, payload })
+  };
+  hook.mounted();
+
+  listeners.get("pointerdown")({ button: 0, pointerId: 1 });
+  listeners.get("pointermove")({ pointerId: 1, clientX: 110, clientY: 100 });
+  assert.equal(styleProps.get("--split-ratio"), "0.15");
+  listeners.get("pointermove")({ pointerId: 1, clientX: 700, clientY: 100 });
+  assert.equal(styleProps.get("--split-ratio"), "0.6");
+  listeners.get("lostpointercapture")({});
+  assert.deepEqual(pushed, [{ event: "wb_resize_split", payload: { split_id: "split-1", ratio: 0.6 } }]);
+
+  listeners.get("keydown")({ key: "ArrowRight", preventDefault() {} });
+  assert.equal(pushed.at(-1).payload.ratio, 0.65);
+
+  listeners.get("keydown")({ key: "Home", preventDefault() {} });
+  assert.equal(pushed.at(-1).payload.ratio, 0.2);
+
+  listeners.get("keydown")({ key: "End", preventDefault() {} });
+  assert.equal(pushed.at(-1).payload.ratio, 0.8);
+
+  hook.destroyed();
+});
+
+test("WorkbenchPaneDock detects left/right/top/bottom/center drop zones and emits move or swap events", () => {
+  const rect = { left: 0, top: 0, width: 400, height: 400 };
+  assert.equal(detectDropZone(50, 200, rect), "left");
+  assert.equal(detectDropZone(350, 200, rect), "right");
+  assert.equal(detectDropZone(200, 40, rect), "top");
+  assert.equal(detectDropZone(200, 360, rect), "bottom");
+  assert.equal(detectDropZone(200, 200, rect), "center");
+
+  const listeners = new Map();
+  const pushed = [];
+  const el = {
+    dataset: { paneId: "chat" },
+    contains: () => true,
+    getBoundingClientRect: () => rect,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); }
+  };
+
+  const hook = {
+    ...WorkbenchPaneDock,
+    el,
+    pushEvent: (event, payload) => pushed.push({ event, payload })
+  };
+  hook.mounted();
+
+  const dataTransfer = {
+    types: ["application/x-hweb-pane"],
+    getData: (mime) => (mime === "application/x-hweb-pane" ? "files" : "")
+  };
+
+  listeners.get("dragover")({ clientX: 20, clientY: 200, dataTransfer, preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "left");
+  listeners.get("drop")({ clientX: 20, clientY: 200, dataTransfer, preventDefault() {} });
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_move_pane",
+    payload: { pane_id: "files", target_pane_id: "chat", side: "left" }
+  });
+
+  listeners.get("dragover")({ clientX: 200, clientY: 200, dataTransfer, preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "center");
+  listeners.get("drop")({ clientX: 200, clientY: 200, dataTransfer, preventDefault() {} });
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_swap_panes",
+    payload: { pane_id: "files", target_pane_id: "chat" }
+  });
+
+  hook.destroyed();
+});
+
+test("WorkbenchFloating clamps drag and resize geometry within viewport bounds", t => {
+  const originalWindow = globalThis.window;
+  globalThis.window = { innerWidth: 1000, innerHeight: 700 };
+  t.after(() => { globalThis.window = originalWindow; });
+
+  assert.deepEqual(
+    clampFloatingGeometry({ x: -50, y: -20, w: 100, h: 90 }, { width: 1000, height: 700 }),
+    { x: 0, y: 0, w: 240, h: 180 }
+  );
+
+  const listeners = new Map();
+  const pushed = [];
+  const dragHandle = { setPointerCapture() {} };
+  const resizeHandle = { dataset: { resize: "se" }, setPointerCapture() {} };
+  const el = {
+    dataset: { paneId: "preview", active: "true", x: "100", y: "80", w: "500", h: "400" },
+    style: {},
+    contains: (node) => node === dragHandle || node === resizeHandle,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); }
+  };
+
+  const hook = {
+    ...WorkbenchFloating,
+    el,
+    pushEvent: (event, payload) => pushed.push({ event, payload })
+  };
+  hook.mounted();
+
+  // Drag handle moves window and clamps negative coordinates to 0.
+  listeners.get("pointerdown")({
+    button: 0,
+    pointerId: 1,
+    clientX: 150,
+    clientY: 100,
+    target: { closest: (sel) => (sel === ".wb-float-drag-handle" ? dragHandle : null) }
+  });
+  listeners.get("pointermove")({ pointerId: 1, clientX: 250, clientY: 10 });
+  listeners.get("lostpointercapture")({});
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_float_geometry",
+    payload: { pane_id: "preview", x: 200, y: 0, w: 500, h: 400 }
+  });
+
+  // Corner resize handle enforces minimum width/height.
+  listeners.get("pointerdown")({
+    button: 0,
+    pointerId: 2,
+    clientX: 700,
+    clientY: 400,
+    target: { closest: (sel) => (sel === "[data-resize]" ? resizeHandle : null) }
+  });
+  listeners.get("pointermove")({ pointerId: 2, clientX: 100, clientY: 50 });
+  listeners.get("lostpointercapture")({});
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_float_geometry",
+    payload: { pane_id: "preview", x: 200, y: 0, w: 240, h: 180 }
+  });
+
+  hook.destroyed();
 });

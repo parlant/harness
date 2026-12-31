@@ -22,6 +22,11 @@ defmodule HWeb.Backend do
               {:ok, String.t()} | {:error, term()}
   @callback open_workspace_review(map(), keyword()) ::
               {:ok, %{session: map(), seq: non_neg_integer()}} | {:error, term()}
+  @callback list_workspace_presets(keyword()) ::
+              {:ok, %{default_preset_id: String.t(), presets: [map()]}} | {:error, term()}
+  @callback save_workspace_preset(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback set_default_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback delete_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback review_workspace(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback read_review_file(String.t(), String.t(), :working | :head | String.t(), keyword()) ::
               {:ok, map()} | {:error, term()}
@@ -130,6 +135,16 @@ defmodule HWeb.Backend do
     do: impl().save_workspace_agents(env_id, cwd, revision, text, opts)
 
   def open_workspace_review(params, opts \\ []), do: impl().open_workspace_review(params, opts)
+
+  def list_workspace_presets(opts \\ []), do: impl().list_workspace_presets(opts)
+
+  def save_workspace_preset(params, opts \\ []), do: impl().save_workspace_preset(params, opts)
+
+  def set_default_workspace_preset(preset_id, opts \\ []),
+    do: impl().set_default_workspace_preset(preset_id, opts)
+
+  def delete_workspace_preset(preset_id, opts \\ []),
+    do: impl().delete_workspace_preset(preset_id, opts)
 
   def review_workspace(sid, params, opts \\ []), do: impl().review_workspace(sid, params, opts)
 

@@ -114,6 +114,26 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def list_workspace_presets(opts \\ []) do
+    H.Daemon.list_workspace_presets(daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def save_workspace_preset(params, opts \\ []) do
+    H.Daemon.save_workspace_preset(params, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def set_default_workspace_preset(preset_id, opts \\ []) do
+    H.Daemon.set_default_workspace_preset(preset_id, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def delete_workspace_preset(preset_id, opts \\ []) do
+    H.Daemon.delete_workspace_preset(preset_id, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
   def review_workspace(sid, params, opts \\ []),
     do: H.Daemon.review_workspace(sid, params, daemon_opts(opts))
 

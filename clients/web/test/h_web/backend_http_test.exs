@@ -407,6 +407,50 @@ defmodule HWeb.BackendHTTPTest do
     refute HTTP.verify_browser_session("bad-cookie", ctx.http_opts)
   end
 
+  test "workspace presets CRUD matches InVM shapes over HTTP and Unix socket", ctx do
+    assert {:ok, invm_list} = InVM.list_workspace_presets()
+    assert {:ok, ^invm_list} = HTTP.list_workspace_presets(ctx.http_opts)
+    assert {:ok, ^invm_list} = HTTP.list_workspace_presets(ctx.uds_opts)
+    assert invm_list.default_preset_id == "default-chat"
+
+    {:ok, custom_layout} =
+      H.WorkspaceLayout.apply_action(H.WorkspaceLayout.default(), %{
+        "action" => "open_pane",
+        "kind" => "file_browser",
+        "position" => "left"
+      })
+
+    assert {:ok, saved} =
+             HTTP.save_workspace_preset(
+               %{
+                 "name" => "HTTP Desk",
+                 "layout" => custom_layout,
+                 "set_default" => false
+               },
+               ctx.http_opts
+             )
+
+    assert saved.preset["id"] == "http-desk"
+    assert saved.preset["name"] == "HTTP Desk"
+    assert saved.preset["builtin"] == false
+    assert saved.default_preset_id == "default-chat"
+
+    assert {:ok, %{default_preset_id: "http-desk"}} =
+             HTTP.set_default_workspace_preset("http-desk", ctx.http_opts)
+
+    assert {:ok, invm_after_default} = InVM.list_workspace_presets()
+    assert {:ok, ^invm_after_default} = HTTP.list_workspace_presets(ctx.uds_opts)
+    assert invm_after_default.default_preset_id == "http-desk"
+
+    assert {:ok, %{deleted_id: "http-desk", default_preset_id: "default-chat"}} =
+             HTTP.delete_workspace_preset("http-desk", ctx.http_opts)
+
+    assert {:ok, invm_after_delete} = InVM.list_workspace_presets()
+    assert {:ok, ^invm_after_delete} = HTTP.list_workspace_presets(ctx.http_opts)
+    assert invm_after_delete.default_preset_id == "default-chat"
+    refute Enum.any?(invm_after_delete.presets, &(&1["id"] == "http-desk"))
+  end
+
   test "supports review routes, media base64 roundtrip, and save conflict codes over HTTP", ctx do
     File.write!(Path.join(ctx.projects_dir, "notes.txt"), "before\n")
     png = <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13>>

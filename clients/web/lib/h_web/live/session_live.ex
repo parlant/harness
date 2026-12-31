@@ -17,6 +17,7 @@ defmodule HWeb.SessionLive do
     ChromeComponents,
     ComposerComponents,
     DialogComponents,
+    PaneComponents,
     SidebarComponents,
     TranscriptComponents
   }
@@ -28,6 +29,8 @@ defmodule HWeb.SessionLive do
     BranchTriage,
     CatalogState,
     ComposerAttachment,
+    DynamicWorkbench,
+    Extensions,
     InboxFilter,
     PageTitle,
     PathCompletion,
@@ -47,6 +50,8 @@ defmodule HWeb.SessionLive do
     State,
     TreeState
   }
+
+  alias HWeb.SessionLive.Workbench, as: SessionWorkbench
 
   @impl true
   def mount(%{"session_id" => session_id} = params, _session, socket) do
@@ -93,6 +98,10 @@ defmodule HWeb.SessionLive do
         usage_summary: nil,
         usage_details: HWeb.SessionLive.UsageDisplay.details(nil),
         running_context: %{},
+        workspace: H.WorkspaceLayout.default(),
+        artifacts: %{},
+        workspace_presets: SessionWorkbench.load_presets(),
+        extension_panes: Extensions.panes(),
         running_context_md: nil,
         show_running_context_pane?: false,
         has_visible_message?: false,
@@ -196,6 +205,11 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_info({:ephemeral_frame, json}, socket) do
     {:noreply, State.apply_ephemeral_frame(socket, json)}
+  end
+
+  @impl true
+  def handle_info({:workbench_open_file, payload}, socket) do
+    SessionWorkbench.open_file_from_browser(socket, payload)
   end
 
   @impl true
@@ -850,6 +864,11 @@ defmodule HWeb.SessionLive do
 
   @impl true
   def handle_event("load_earlier", _params, socket), do: {:noreply, State.load_earlier(socket)}
+
+  @impl true
+  def handle_event("wb_" <> _ = event, params, socket) do
+    SessionWorkbench.handle_event(event, params, socket)
+  end
 
   defp dispatch_composer_submit(socket, raw_text, text, submit_mode, request_id) do
     case SlashCommands.parse_input(raw_text) do

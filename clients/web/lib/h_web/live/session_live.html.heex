@@ -11,6 +11,7 @@
     running_context_md={@running_context_md}
     show_running_context_pane?={@show_running_context_pane?}
     review_file={@review_file}
+    sidebar_docked?={@sidebar_docked?}
   />
   <.session_actions_menu
     session_id={@session_id}
@@ -21,61 +22,130 @@
     inbox_filter={@inbox_filter}
     from_inbox?={@from_inbox?}
   />
-
-  <main id="session-main" aria-label="Conversation" class="session-main">
-    <.running_context_pane
-      session_id={@session_id}
-      markdown={@running_context_md}
-      open?={@show_running_context_pane?}
-    />
-    <.transcript_viewport
-      session_id={@session_id}
-      conversation_id={@conversation_id}
-      has_more={@has_more}
-      entries={@streams.entries}
-      review_link_fn={@review_link_fn}
-      catalog_by_id={@catalog.by_id}
-      model_groups={@model_groups}
-      can_fork_entries?={@can_fork_entries?}
-      ephemeral_live={@ephemeral_live}
-      inbox={@inbox}
-      tail_activity={@tail_activity}
-      tasks={@tasks}
-      inbox_filter={@inbox_filter}
-      from_inbox?={@from_inbox?}
-      session={@session}
-      cwd_missing?={@cwd_missing?}
-      picker={@picker}
-    />
-    <.session_footer
-      session_id={@session_id}
-      conversation_id={@conversation_id}
-      session={@session}
-      harnesses={@harnesses}
-      empty_root_session?={@empty_root_session?}
-      profile={@profile}
-      run_active?={@run_active?}
-      open_reply_by_default?={@open_reply_by_default?}
-      composer_text={@composer_text}
-      composer_destination={@composer_destination}
-      completion_metadata_json={@completion_metadata_json}
-      attachment_upload={@uploads.attachment}
-      attachment_error={@attachment_error}
-      error_banner={@error_banner}
-      info_banner={@info_banner}
-      fork_edit={@fork_edit}
-    />
-  </main>
-
-  <.file_review_aside
+  <DynamicWorkbench.layout_menu
     session_id={@session_id}
     conversation_id={@conversation_id}
-    review_file={@review_file}
-    inbox_filter={@inbox_filter}
-    from_inbox?={@from_inbox?}
-    close_review_path={@close_review_path}
+    workspace={@workspace}
+    workspace_presets={@workspace_presets}
+    extension_panes={@extension_panes}
   />
+
+  <DynamicWorkbench.workspace
+    id="session-workbench"
+    workspace={@effective_workspace}
+    session_id={@session_id}
+    conversation_id={@conversation_id}
+    close_review_path={@close_review_path}
+  >
+    <:pane :let={pane}>
+      <%= case pane["kind"] do %>
+        <% "chat" -> %>
+          <main id="session-main" aria-label="Conversation" class="session-main">
+            <.running_context_pane
+              session_id={@session_id}
+              markdown={@running_context_md}
+              open?={@show_running_context_pane?}
+            />
+            <.transcript_viewport
+              session_id={@session_id}
+              conversation_id={@conversation_id}
+              has_more={@has_more}
+              entries={@streams.entries}
+              review_link_fn={@review_link_fn}
+              catalog_by_id={@catalog.by_id}
+              model_groups={@model_groups}
+              can_fork_entries?={@can_fork_entries?}
+              ephemeral_live={@ephemeral_live}
+              inbox={@inbox}
+              tail_activity={@tail_activity}
+              tasks={@tasks}
+              inbox_filter={@inbox_filter}
+              from_inbox?={@from_inbox?}
+              session={@session}
+              cwd_missing?={@cwd_missing?}
+              picker={@picker}
+            />
+            <.session_footer
+              session_id={@session_id}
+              conversation_id={@conversation_id}
+              session={@session}
+              harnesses={@harnesses}
+              empty_root_session?={@empty_root_session?}
+              profile={@profile}
+              run_active?={@run_active?}
+              open_reply_by_default?={@open_reply_by_default?}
+              composer_text={@composer_text}
+              composer_destination={@composer_destination}
+              completion_metadata_json={@completion_metadata_json}
+              attachment_upload={@uploads.attachment}
+              attachment_error={@attachment_error}
+              error_banner={@error_banner}
+              info_banner={@info_banner}
+              fork_edit={@fork_edit}
+            />
+          </main>
+        <% "sidebar" -> %>
+          <.session_sidebar
+            sidebar_items={@sidebar_items}
+            sidebar_context={@sidebar_context}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            session_parent={@session_parent}
+            session_tags={@session_tags}
+            tag_error={@tag_error}
+            profile={@profile}
+            cursor_seq={@cursor_seq}
+            usage_summary={@usage_summary}
+            usage_details={@usage_details}
+            extension_status_summary={@extension_status_summary}
+            conversations={@conversations}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            folder_nav={@folder_nav}
+            error_banner={@error_banner}
+            docked?={true}
+          />
+        <% "file_browser" -> %>
+          <.file_browser_pane
+            pane={pane}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            selected_path={@selected_preview_path}
+          />
+        <% "file_preview" -> %>
+          <.file_preview_pane
+            pane={pane}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            review_file={@review_file}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            close_review_path={@close_review_path}
+          />
+        <% "extension" -> %>
+          <.extension_pane
+            pane={pane}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            sidebar_context={@sidebar_context}
+            workspace={@workspace}
+            artifacts={@artifacts}
+          />
+        <% "artifact" -> %>
+          <.artifact_pane pane={pane} artifacts={@artifacts} />
+        <% _ -> %>
+          <div class="wb-pane-empty">
+            <p class="muted">Unsupported pane kind.</p>
+          </div>
+      <% end %>
+    </:pane>
+  </DynamicWorkbench.workspace>
+
   <.session_sidebar
+    :if={not @sidebar_docked?}
     sidebar_items={@sidebar_items}
     sidebar_context={@sidebar_context}
     session_id={@session_id}
@@ -94,6 +164,7 @@
     from_inbox?={@from_inbox?}
     folder_nav={@folder_nav}
     error_banner={@error_banner}
+    docked?={false}
   />
   <.tool_inspection_panel tool_inspection={@tool_inspection} />
   <.agent_settings_dialog

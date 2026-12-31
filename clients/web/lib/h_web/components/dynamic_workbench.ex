@@ -1,0 +1,739 @@
+defmodule HWeb.DynamicWorkbench do
+  @moduledoc """
+  Declarative 2D dynamic tiling, floating-window, drag-to-dock, mobile pane
+  switcher, and layout preset components driven by `H.WorkspaceLayout`.
+
+  Layout markup never owns subscriptions, routes, or session state; pane
+  content is rendered through the caller's `:pane` slot so LiveView change
+  tracking remains intact.
+  """
+
+  use HWeb, :html
+
+  alias HWeb.Extensions
+
+  @doc "Builds the exclusive browser-tab URL for a workbench pane."
+  @spec pane_tab_url(String.t(), String.t(), String.t(), map()) :: String.t()
+  def pane_tab_url(session_id, conversation_id, pane_id, pane \\ %{})
+      when is_binary(session_id) and is_binary(conversation_id) and is_binary(pane_id) do
+    base = ~p"/sessions/#{session_id}/conversations/#{conversation_id}/panes/#{pane_id}"
+    query = pane_tab_query(pane)
+
+    if map_size(query) == 0 do
+      base
+    else
+      base <> "?" <> URI.encode_query(query)
+    end
+  end
+
+  @doc "Returns the ordered list of open pane IDs (tiled leaves left-to-right, then floating)."
+  @spec ordered_pane_ids(map()) :: [String.t()]
+  def ordered_pane_ids(workspace) when is_map(workspace) do
+    tiled = collect_tiled_ids(workspace["root"])
+
+    floating =
+      workspace
+      |> Map.get("floating", [])
+      |> Enum.map(& &1["pane_id"])
+
+    Enum.uniq(tiled ++ floating)
+  end
+
+  @doc "Returns a human-friendly title for a pane map."
+  @spec pane_title(map()) :: String.t()
+  def pane_title(%{"title" => title}) when is_binary(title) and title != "", do: title
+  def pane_title(%{"kind" => "chat"}), do: "Chat"
+  def pane_title(%{"kind" => "sidebar"}), do: "Details"
+  def pane_title(%{"kind" => "file_browser"}), do: "Files"
+
+  def pane_title(%{"kind" => "file_preview", "params" => %{"path" => path}})
+      when is_binary(path) and path != "",
+      do: Path.basename(path)
+
+  def pane_title(%{"kind" => "file_preview"}), do: "Preview"
+  def pane_title(%{"kind" => "artifact"}), do: "Artifact"
+  def pane_title(%{"kind" => "extension"}), do: "Extension"
+  def pane_title(%{"id" => id}) when is_binary(id), do: id
+  def pane_title(_), do: "Pane"
+
+  @doc "Returns the Lucide icon atom representing a pane kind."
+  @spec pane_icon(String.t() | nil) :: atom()
+  def pane_icon("chat"), do: :message_square
+  def pane_icon("sidebar"), do: :panel_right
+  def pane_icon("file_browser"), do: :folder
+  def pane_icon("file_preview"), do: :file_text
+  def pane_icon("artifact"), do: :app_window
+  def pane_icon("extension"), do: :puzzle
+  def pane_icon(_), do: :layout_grid
+
+  attr :id, :string, default: "session-workbench"
+  attr :workspace, :map, required: true
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :close_review_path, :string, default: nil
+  slot :pane, required: true
+
+  def workspace(assigns) do
+    ws = assigns.workspace
+    panes = ws["panes"] || %{}
+    floating = ws["floating"] || []
+    tiled_ids = collect_tiled_ids(ws["root"])
+    ordered_ids = Enum.uniq(tiled_ids ++ Enum.map(floating, & &1["pane_id"]))
+    multi_pane? = map_size(panes) > 1 or floating != []
+    single_pane? = not multi_pane?
+
+    assigns =
+      assign(assigns,
+        panes: panes,
+        root: ws["root"],
+        floating: floating,
+        active_pane_id: ws["active_pane_id"],
+        tiled_ids: tiled_ids,
+        ordered_ids: ordered_ids,
+        multi_pane?: multi_pane?,
+        single_pane?: single_pane?
+      )
+
+    ~H"""
+    <div
+      id={@id}
+      class={["wb-root", @multi_pane? && "wb-multi-pane", @single_pane? && "wb-single-pane"]}
+      data-multi-pane={to_string(@multi_pane?)}
+      data-active-pane={@active_pane_id}
+    >
+      <.mobile_pane_switcher
+        :if={@multi_pane?}
+        panes={@panes}
+        ordered_ids={@ordered_ids}
+        active_pane_id={@active_pane_id}
+      />
+
+      <div class="wb-tiled-stage">
+        <.split_node
+          :if={@root}
+          node={@root}
+          panes={@panes}
+          tiled_ids={@tiled_ids}
+          active_pane_id={@active_pane_id}
+          single_pane?={@single_pane?}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          close_review_path={@close_review_path}
+          pane_slot={@pane}
+        />
+      </div>
+
+      <div :if={@floating != []} class="wb-floating-layer" aria-label="Floating panes">
+        <.floating_window
+          :for={float_entry <- @floating}
+          float_entry={float_entry}
+          pane={@panes[float_entry["pane_id"]]}
+          active_pane_id={@active_pane_id}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          pane_slot={@pane}
+        />
+      </div>
+    </div>
+    """
+  end
+
+  attr :node, :map, required: true
+  attr :panes, :map, required: true
+  attr :tiled_ids, :list, required: true
+  attr :active_pane_id, :string, default: nil
+  attr :single_pane?, :boolean, default: false
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :close_review_path, :string, default: nil
+  attr :pane_slot, :any, required: true
+
+  def split_node(%{node: %{"type" => "split"} = node} = assigns) do
+    direction = if node["direction"] == "col", do: "col", else: "row"
+    ratio = node["ratio"] || 0.5
+    orientation = if direction == "row", do: "vertical", else: "horizontal"
+
+    assigns =
+      assign(assigns,
+        split_id: node["id"],
+        direction: direction,
+        ratio: ratio,
+        orientation: orientation,
+        first_node: node["first"],
+        second_node: node["second"]
+      )
+
+    ~H"""
+    <div
+      id={"wb-split-box-" <> @split_id}
+      class={["wb-split", "wb-split-" <> @direction]}
+      style={"--split-ratio: #{@ratio};"}
+      data-split-box={@split_id}
+      data-direction={@direction}
+    >
+      <div class="wb-split-first">
+        <.split_node
+          node={@first_node}
+          panes={@panes}
+          tiled_ids={@tiled_ids}
+          active_pane_id={@active_pane_id}
+          single_pane?={@single_pane?}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          close_review_path={@close_review_path}
+          pane_slot={@pane_slot}
+        />
+      </div>
+      <div
+        id={"wb-splitter-" <> @split_id}
+        class={["wb-splitter", "wb-splitter-" <> @direction]}
+        role="separator"
+        aria-orientation={@orientation}
+        aria-label="Resize split"
+        aria-valuemin="15"
+        aria-valuemax="85"
+        aria-valuenow={round(@ratio * 100)}
+        tabindex="0"
+        phx-hook="WorkbenchSplitter"
+        data-split-id={@split_id}
+        data-direction={@direction}
+        data-ratio={@ratio}
+      >
+      </div>
+      <div class="wb-split-second">
+        <.split_node
+          node={@second_node}
+          panes={@panes}
+          tiled_ids={@tiled_ids}
+          active_pane_id={@active_pane_id}
+          single_pane?={@single_pane?}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          close_review_path={@close_review_path}
+          pane_slot={@pane_slot}
+        />
+      </div>
+    </div>
+    """
+  end
+
+  def split_node(%{node: %{"type" => "pane", "pane_id" => pane_id}} = assigns) do
+    pane = Map.get(assigns.panes, pane_id)
+    assigns = assign(assigns, pane_id: pane_id, pane: pane)
+
+    ~H"""
+    <.pane_chrome
+      :if={@pane}
+      pane={@pane}
+      panes={@panes}
+      tiled_ids={@tiled_ids}
+      active?={@active_pane_id == @pane_id}
+      single_pane?={@single_pane?}
+      floating?={false}
+      session_id={@session_id}
+      conversation_id={@conversation_id}
+      close_review_path={@close_review_path}
+      pane_slot={@pane_slot}
+    />
+    """
+  end
+
+  attr :pane, :map, required: true
+  attr :panes, :map, default: %{}
+  attr :tiled_ids, :list, default: []
+  attr :active?, :boolean, default: false
+  attr :single_pane?, :boolean, default: false
+  attr :floating?, :boolean, default: false
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :close_review_path, :string, default: nil
+  attr :pane_slot, :any, required: true
+
+  def pane_chrome(assigns) do
+    pane = assigns.pane
+    pane_id = pane["id"]
+    title = pane_title(pane)
+    url_review? = get_in(pane, ["params", "url_review"]) == true
+    can_float? = not assigns.floating? and length(assigns.tiled_ids) > 1 and not url_review?
+    can_close? = pane["closable"] != false
+    other_tiled_ids = Enum.reject(assigns.tiled_ids, &(&1 == pane_id))
+    can_move? = not assigns.floating? and other_tiled_ids != [] and not url_review?
+    show_header? = not assigns.single_pane?
+    move_menu_id = "wb-move-menu-" <> dom_safe_id(pane_id)
+
+    assigns =
+      assign(assigns,
+        pane_id: pane_id,
+        title: title,
+        icon_name: pane_icon(pane["kind"]),
+        url_review?: url_review?,
+        can_float?: can_float?,
+        can_close?: can_close?,
+        can_move?: can_move?,
+        other_tiled_ids: other_tiled_ids,
+        show_header?: show_header?,
+        move_menu_id: move_menu_id,
+        tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, pane_id, pane)
+      )
+
+    ~H"""
+    <section
+      id={"wb-pane-" <> dom_safe_id(@pane_id)}
+      class={[
+        "wb-pane",
+        @active? && "is-active",
+        @single_pane? && "is-single-pane",
+        @floating? && "is-floating-body"
+      ]}
+      data-pane-id={@pane_id}
+      data-pane-kind={@pane["kind"]}
+      data-active={to_string(@active?)}
+      data-single-pane={to_string(@single_pane?)}
+      phx-hook={if(not @floating?, do: "WorkbenchPaneDock")}
+      aria-label={@title}
+    >
+      <header :if={@show_header?} class="wb-pane-header">
+        <div
+          class={[
+            "wb-pane-title-group",
+            if(@floating?, do: "wb-float-drag-handle", else: "wb-pane-drag-handle")
+          ]}
+          draggable={if(not @floating? and not @url_review?, do: "true")}
+          data-drag-pane-id={@pane_id}
+          phx-click="wb_focus_pane"
+          phx-value-pane_id={@pane_id}
+        >
+          <.icon :if={not @url_review?} name={:grip_vertical} class="wb-drag-grip icon-xs muted" />
+          <.icon name={@icon_name} class="wb-pane-icon icon-xs muted" />
+          <span class="wb-pane-title" title={@title}>{@title}</span>
+        </div>
+
+        <div class="wb-pane-actions">
+          <button
+            :if={@can_move?}
+            type="button"
+            class="bar-button wb-pane-action"
+            popovertarget={@move_menu_id}
+            aria-label={"Move or dock " <> @title}
+            title="Move or dock pane"
+          >
+            <.icon name={:move} class="icon-xs" />
+          </button>
+
+          <button
+            :if={@can_float?}
+            type="button"
+            class="bar-button wb-pane-action"
+            phx-click="wb_float_pane"
+            phx-value-pane_id={@pane_id}
+            aria-label={"Float " <> @title}
+            title="Pop out as floating window"
+          >
+            <.icon name={:picture_in_picture_2} class="icon-xs" />
+          </button>
+
+          <button
+            :if={@floating?}
+            type="button"
+            class="bar-button wb-pane-action"
+            phx-click="wb_dock_pane"
+            phx-value-pane_id={@pane_id}
+            aria-label={"Dock " <> @title}
+            title="Dock into workspace"
+          >
+            <.icon name={:columns_2} class="icon-xs" />
+          </button>
+
+          <.link
+            href={@tab_url}
+            target="_blank"
+            rel="noopener"
+            class="bar-button wb-pane-action"
+            title="Open pane in new browser tab"
+            aria-label={"Open " <> @title <> " in new tab"}
+          >
+            <.icon name={:external_link} class="icon-xs" />
+          </.link>
+
+          <.link
+            :if={@can_close? and @url_review? and is_binary(@close_review_path)}
+            patch={@close_review_path}
+            replace
+            class="bar-button wb-pane-action"
+            aria-label={"Close " <> @title}
+            title="Close pane"
+          >
+            <.icon name={:x} class="icon-xs" />
+          </.link>
+
+          <button
+            :if={@can_close? and not @url_review?}
+            type="button"
+            class="bar-button wb-pane-action"
+            phx-click="wb_close_pane"
+            phx-value-pane_id={@pane_id}
+            aria-label={"Close " <> @title}
+            title="Close pane"
+          >
+            <.icon name={:x} class="icon-xs" />
+          </button>
+        </div>
+
+        <div
+          :if={@can_move?}
+          id={@move_menu_id}
+          class="app-menu wb-move-menu"
+          popover
+          aria-label={"Move " <> @title}
+        >
+          <div :for={target_id <- @other_tiled_ids} class="wb-move-target-group">
+            <div class="wb-menu-section-label">
+              Relative to {pane_title(@panes[target_id])}
+            </div>
+            <div class="wb-move-grid">
+              <button
+                type="button"
+                phx-click="wb_move_pane"
+                phx-value-pane_id={@pane_id}
+                phx-value-target_pane_id={target_id}
+                phx-value-side="left"
+                data-dismiss-menu
+              >
+                Left
+              </button>
+              <button
+                type="button"
+                phx-click="wb_move_pane"
+                phx-value-pane_id={@pane_id}
+                phx-value-target_pane_id={target_id}
+                phx-value-side="right"
+                data-dismiss-menu
+              >
+                Right
+              </button>
+              <button
+                type="button"
+                phx-click="wb_move_pane"
+                phx-value-pane_id={@pane_id}
+                phx-value-target_pane_id={target_id}
+                phx-value-side="top"
+                data-dismiss-menu
+              >
+                Top
+              </button>
+              <button
+                type="button"
+                phx-click="wb_move_pane"
+                phx-value-pane_id={@pane_id}
+                phx-value-target_pane_id={target_id}
+                phx-value-side="bottom"
+                data-dismiss-menu
+              >
+                Bottom
+              </button>
+              <button
+                type="button"
+                phx-click="wb_swap_panes"
+                phx-value-pane_id={@pane_id}
+                phx-value-target_pane_id={target_id}
+                data-dismiss-menu
+              >
+                Swap
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="wb-pane-body">
+        {render_slot(@pane_slot, @pane)}
+      </div>
+
+      <div :if={not @floating?} class="wb-drop-zones" aria-hidden="true">
+        <div class="wb-drop-indicator wb-drop-left">Dock left</div>
+        <div class="wb-drop-indicator wb-drop-right">Dock right</div>
+        <div class="wb-drop-indicator wb-drop-top">Dock top</div>
+        <div class="wb-drop-indicator wb-drop-bottom">Dock bottom</div>
+        <div class="wb-drop-indicator wb-drop-center">Swap</div>
+      </div>
+    </section>
+    """
+  end
+
+  attr :float_entry, :map, required: true
+  attr :pane, :map, default: nil
+  attr :active_pane_id, :string, default: nil
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :pane_slot, :any, required: true
+
+  def floating_window(assigns) do
+    f = assigns.float_entry
+    pane = assigns.pane
+    pane_id = f["pane_id"]
+    title = pane_title(pane)
+
+    assigns =
+      assign(assigns,
+        pane_id: pane_id,
+        title: title,
+        active?: assigns.active_pane_id == pane_id,
+        x: f["x"] || 80,
+        y: f["y"] || 80,
+        w: f["w"] || 640,
+        h: f["h"] || 480,
+        z: 100 + (f["z"] || 1)
+      )
+
+    ~H"""
+    <section
+      :if={@pane}
+      id={"wb-float-" <> dom_safe_id(@pane_id)}
+      class={["wb-floating-window", @active? && "is-active"]}
+      role="dialog"
+      aria-label={@title}
+      style={"left:#{@x}px;top:#{@y}px;width:#{@w}px;height:#{@h}px;z-index:#{@z};"}
+      phx-hook="WorkbenchFloating"
+      data-pane-id={@pane_id}
+      data-active={to_string(@active?)}
+      data-x={@x}
+      data-y={@y}
+      data-w={@w}
+      data-h={@h}
+    >
+      <.pane_chrome
+        pane={@pane}
+        active?={@active?}
+        single_pane?={false}
+        floating?={true}
+        session_id={@session_id}
+        conversation_id={@conversation_id}
+        pane_slot={@pane_slot}
+      />
+      <div class="wb-resize-handle wb-resize-e" data-resize="e" aria-hidden="true"></div>
+      <div class="wb-resize-handle wb-resize-s" data-resize="s" aria-hidden="true"></div>
+      <div class="wb-resize-handle wb-resize-se" data-resize="se" aria-hidden="true"></div>
+    </section>
+    """
+  end
+
+  attr :panes, :map, required: true
+  attr :ordered_ids, :list, required: true
+  attr :active_pane_id, :string, default: nil
+
+  def mobile_pane_switcher(assigns) do
+    ~H"""
+    <nav class="wb-mobile-tabs" role="tablist" aria-label="Open workspace panes">
+      <button
+        :for={pane_id <- @ordered_ids}
+        :if={Map.has_key?(@panes, pane_id)}
+        type="button"
+        role="tab"
+        class={["wb-mobile-tab", @active_pane_id == pane_id && "is-active"]}
+        aria-selected={to_string(@active_pane_id == pane_id)}
+        phx-click="wb_focus_pane"
+        phx-value-pane_id={pane_id}
+      >
+        <.icon name={pane_icon(@panes[pane_id]["kind"])} class="icon-xs" />
+        <span>{pane_title(@panes[pane_id])}</span>
+      </button>
+    </nav>
+    """
+  end
+
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :workspace, :map, required: true
+  attr :workspace_presets, :map, required: true
+  attr :extension_panes, :list, default: nil
+
+  def layout_menu(assigns) do
+    ext_panes = assigns.extension_panes || Extensions.panes()
+    presets = Map.get(assigns.workspace_presets, :presets, [])
+    default_preset_id = Map.get(assigns.workspace_presets, :default_preset_id, "default-chat")
+    active_preset_id = Map.get(assigns.workspace, "preset_id")
+
+    assigns =
+      assign(assigns,
+        ext_panes: ext_panes,
+        presets: presets,
+        default_preset_id: default_preset_id,
+        active_preset_id: active_preset_id,
+        chat_tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, "chat", %{})
+      )
+
+    ~H"""
+    <div
+      id="session-layout-menu"
+      class="app-menu wb-layout-menu"
+      popover
+      aria-label="Workspace layout"
+    >
+      <div class="wb-menu-section">
+        <div class="wb-menu-section-label">Add pane</div>
+        <button
+          id="wb-add-files-pane"
+          type="button"
+          phx-click="wb_open_pane"
+          phx-value-kind="file_browser"
+          phx-value-position="left"
+          phx-value-ratio="0.24"
+          data-dismiss-menu
+        >
+          <.icon name={:folder} class="icon-xs" />
+          <span>File browser</span>
+        </button>
+        <button
+          id="wb-add-preview-pane"
+          type="button"
+          phx-click="wb_open_pane"
+          phx-value-kind="file_preview"
+          phx-value-position="right"
+          data-dismiss-menu
+        >
+          <.icon name={:file_text} class="icon-xs" />
+          <span>File preview</span>
+        </button>
+        <button
+          id="wb-add-sidebar-pane"
+          type="button"
+          phx-click="wb_open_pane"
+          phx-value-kind="sidebar"
+          phx-value-position="right"
+          phx-value-ratio="0.72"
+          data-dismiss-menu
+        >
+          <.icon name={:panel_right} class="icon-xs" />
+          <span>Session details</span>
+        </button>
+        <button
+          :for={ext_pane <- @ext_panes}
+          id={"wb-add-ext-" <> dom_safe_id(ext_pane.ext_id <> "-" <> ext_pane.id)}
+          type="button"
+          phx-click="wb_open_pane"
+          phx-value-kind="extension"
+          phx-value-ext_id={ext_pane.ext_id}
+          phx-value-pane_slug={ext_pane.id}
+          phx-value-title={ext_pane.title}
+          data-dismiss-menu
+        >
+          <.icon name={:puzzle} class="icon-xs" />
+          <span>{ext_pane.title}</span>
+        </button>
+        <.link
+          id="wb-open-chat-tab"
+          href={@chat_tab_url}
+          target="_blank"
+          rel="noopener"
+        >
+          <.icon name={:external_link} class="icon-xs" />
+          <span>Open chat in new tab</span>
+        </.link>
+      </div>
+
+      <div class="wb-menu-section wb-menu-divider">
+        <div class="wb-menu-section-label">Presets</div>
+        <div :for={preset <- @presets} class="wb-preset-row">
+          <button
+            id={"wb-preset-" <> preset["id"]}
+            type="button"
+            class={["wb-preset-apply", @active_preset_id == preset["id"] && "is-active"]}
+            phx-click="wb_apply_preset"
+            phx-value-preset_id={preset["id"]}
+            data-dismiss-menu
+          >
+            <span>{preset["name"]}</span>
+            <span :if={@default_preset_id == preset["id"]} class="badge badge-xs">default</span>
+          </button>
+          <button
+            id={"wb-preset-default-" <> preset["id"]}
+            type="button"
+            class={["wb-preset-icon-btn", @default_preset_id == preset["id"] && "is-default"]}
+            phx-click="wb_set_default_preset"
+            phx-value-preset_id={preset["id"]}
+            aria-pressed={to_string(@default_preset_id == preset["id"])}
+            aria-label={"Set #{preset["name"]} as default preset"}
+            title="Set as default for new sessions"
+          >
+            <.icon name={:star} class="icon-xs" />
+          </button>
+          <button
+            :if={preset["builtin"] != true}
+            id={"wb-preset-delete-" <> preset["id"]}
+            type="button"
+            class="wb-preset-icon-btn wb-preset-delete"
+            phx-click="wb_delete_preset"
+            phx-value-preset_id={preset["id"]}
+            aria-label={"Delete preset #{preset["name"]}"}
+            title="Delete preset"
+          >
+            <.icon name={:trash_2} class="icon-xs" />
+          </button>
+        </div>
+      </div>
+
+      <div class="wb-menu-section wb-menu-divider">
+        <div class="wb-menu-section-label">Save current layout</div>
+        <form id="wb-save-preset-form" class="wb-save-preset-form" phx-submit="wb_save_preset">
+          <input
+            id="wb-save-preset-name"
+            type="text"
+            name="name"
+            class="input input-sm"
+            placeholder="Preset name…"
+            maxlength="80"
+            required
+          />
+          <label class="wb-save-preset-default">
+            <input type="checkbox" name="set_default" value="true" />
+            <span>Set as default for new sessions</span>
+          </label>
+          <button type="submit" class="btn btn-sm btn-primary">Save preset</button>
+        </form>
+      </div>
+
+      <div class="wb-menu-section wb-menu-divider">
+        <button
+          id="wb-reset-layout"
+          type="button"
+          phx-click="wb_reset_layout"
+          data-dismiss-menu
+        >
+          <.icon name={:rotate_ccw} class="icon-xs" />
+          <span>Reset layout</span>
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  defp collect_tiled_ids(nil), do: []
+  defp collect_tiled_ids(%{"type" => "pane", "pane_id" => id}), do: [id]
+
+  defp collect_tiled_ids(%{"type" => "split", "first" => first, "second" => second}) do
+    collect_tiled_ids(first) ++ collect_tiled_ids(second)
+  end
+
+  defp collect_tiled_ids(_), do: []
+
+  defp pane_tab_query(%{"kind" => "file_preview", "params" => params}) when is_map(params) do
+    %{}
+    |> maybe_put_query("path", params["path"])
+    |> maybe_put_query("source", params["source"])
+  end
+
+  defp pane_tab_query(%{"kind" => "file_browser", "params" => params}) when is_map(params) do
+    %{}
+    |> maybe_put_query("tab", params["tab"])
+    |> maybe_put_query("commit", params["commit"])
+  end
+
+  defp pane_tab_query(_), do: %{}
+
+  defp maybe_put_query(map, _key, val) when not is_binary(val) or val == "", do: map
+  defp maybe_put_query(map, key, val), do: Map.put(map, key, val)
+
+  defp dom_safe_id(id) when is_binary(id) do
+    String.replace(id, ~r/[^a-zA-Z0-9_-]/, "-")
+  end
+end

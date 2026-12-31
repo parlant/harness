@@ -37,7 +37,8 @@ defmodule HWeb.SessionLive.State do
     DirectoryPicker,
     FolderNav,
     TreeState,
-    UsageDisplay
+    UsageDisplay,
+    Workbench
   }
 
   @doc "Trims a binary string, returning `nil` when blank or non-binary."
@@ -178,6 +179,8 @@ defmodule HWeb.SessionLive.State do
       tag_error: nil,
       cwd_missing?: false,
       running_context: %{},
+      workspace: H.WorkspaceLayout.default(),
+      artifacts: %{},
       has_visible_message?: false,
       show_running_context_override: nil,
       extension_status: nil,
@@ -665,6 +668,9 @@ defmodule HWeb.SessionLive.State do
       end
 
     tags = Map.get(a.catalog.by_id[a.session_id] || a.session || %{}, :tags, [])
+    workspace = Map.get(a, :workspace) || H.WorkspaceLayout.default()
+    effective_ws = Workbench.effective_workspace(workspace, a.review_file)
+    sidebar_pane_id = Workbench.open_sidebar_pane_id(effective_ws)
 
     assign(socket,
       profile: profile,
@@ -672,6 +678,9 @@ defmodule HWeb.SessionLive.State do
       show_running_context_pane?: show_context_pane?,
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
+      effective_workspace: effective_ws,
+      sidebar_docked?: not is_nil(sidebar_pane_id),
+      selected_preview_path: Workbench.selected_preview_path(effective_ws, a.review_file),
       usage_summary: usage_summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
       extension_status_summary: format_extension_status_summary(a.extension_status),

@@ -28,26 +28,46 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :from_inbox?, :boolean, default: false
   attr :folder_nav, FolderNav, required: true
   attr :error_banner, :string, default: nil
+  attr :docked?, :boolean, default: false
+  attr :show_dock_action?, :boolean, default: true
 
   def session_sidebar(assigns) do
     ~H"""
     <aside
       id="session-details"
-      class="session-sidebar"
+      class={["session-sidebar", @docked? && "is-docked"]}
+      data-pane-docked={if(@docked?, do: "true")}
       aria-labelledby="session-details-title"
-      hidden
+      hidden={not @docked?}
     >
       <header class="app-panel-header">
         <h2 id="session-details-title">Session details</h2>
-        <button
-          type="button"
-          class="bar-button"
-          data-session-sidebar-toggle
-          aria-label="Close session sidebar"
-          title="Close"
-        >
-          <.icon name={:x} />
-        </button>
+        <div class="session-sidebar-header-actions">
+          <button
+            :if={not @docked? and @show_dock_action?}
+            id="session-details-dock-button"
+            type="button"
+            class="bar-button"
+            phx-click="wb_open_pane"
+            phx-value-kind="sidebar"
+            phx-value-position="right"
+            phx-value-ratio="0.72"
+            aria-label="Dock session sidebar as pane"
+            title="Dock as movable pane"
+          >
+            <.icon name={:columns_2} class="icon-xs" />
+          </button>
+          <button
+            :if={not @docked?}
+            type="button"
+            class="bar-button"
+            data-session-sidebar-toggle
+            aria-label="Close session sidebar"
+            title="Close"
+          >
+            <.icon name={:x} />
+          </button>
+        </div>
       </header>
       <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
         {@error_banner}
