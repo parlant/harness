@@ -67,18 +67,50 @@ defmodule H.WorkspaceLayout.Validation do
   def default do
     %{
       "version" => @version,
-      "preset_id" => "default-chat",
+      "preset_id" => "default",
       "active_pane_id" => "chat",
       "panes" => %{
-        "chat" => %{
-          "id" => "chat",
-          "kind" => "chat",
-          "title" => "Chat",
-          "closable" => false,
-          "params" => %{}
+        "chat" => default_pane("chat", "chat", "Chat", false, %{}),
+        "sidebar" => default_pane("sidebar", "sidebar", "Session details", true, %{}),
+        "conversations" =>
+          default_pane("conversations", "conversations", "Conversations", true, %{}),
+        "inbox" =>
+          default_pane("inbox", "inbox", "Sessions", true, %{"scope" => "folder", "mode" => "all"})
+      },
+      "root" => %{
+        "type" => "split",
+        "id" => "split-root",
+        "direction" => "row",
+        "ratio" => 0.72,
+        "first" => default_leaf("chat"),
+        "second" => %{
+          "type" => "split",
+          "id" => "split-sidebar-top",
+          "direction" => "col",
+          "ratio" => 0.36,
+          "first" => default_leaf("sidebar"),
+          "second" => %{
+            "type" => "split",
+            "id" => "split-sidebar-bottom",
+            "direction" => "col",
+            "ratio" => 0.45,
+            "first" => default_leaf("conversations"),
+            "second" => default_leaf("inbox")
+          }
         }
       },
-      "root" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat", "tabs" => ["chat"]},
+      "floating" => []
+    }
+  end
+
+  @spec focused_chat() :: map()
+  def focused_chat do
+    %{
+      "version" => @version,
+      "preset_id" => "focused-chat",
+      "active_pane_id" => "chat",
+      "panes" => %{"chat" => default_pane("chat", "chat", "Chat", false, %{})},
+      "root" => default_leaf("chat"),
       "floating" => []
     }
   end
@@ -186,6 +218,14 @@ defmodule H.WorkspaceLayout.Validation do
   end
 
   def apply_preset(_current_layout, _preset), do: {:error, "preset must be a map"}
+
+  defp default_pane(id, kind, title, closable, params) do
+    %{"id" => id, "kind" => kind, "title" => title, "closable" => closable, "params" => params}
+  end
+
+  defp default_leaf(pane_id) do
+    %{"type" => "pane", "id" => leaf_id_for(pane_id), "pane_id" => pane_id, "tabs" => [pane_id]}
+  end
 
   # Pane & JSON validation helpers
 

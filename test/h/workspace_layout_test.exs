@@ -3,12 +3,73 @@ defmodule H.WorkspaceLayoutTest do
 
   alias H.WorkspaceLayout
 
-  describe "default/0, from_doc/1, and validate/1" do
-    test "default/0 returns a valid single-pane tiled chat layout" do
+  describe "default/0, focused_chat/0, from_doc/1, and validate/1" do
+    test "default/0 returns a valid 4-pane modular layout with chat left and stacked sidebar panes right" do
       layout = WorkspaceLayout.default()
 
       assert layout["version"] == 1
-      assert layout["preset_id"] == "default-chat"
+      assert layout["preset_id"] == "default"
+      assert layout["active_pane_id"] == "chat"
+      assert layout["floating"] == []
+      assert Enum.sort(Map.keys(layout["panes"])) == ["chat", "conversations", "inbox", "sidebar"]
+      assert layout["panes"]["chat"]["kind"] == "chat"
+      assert layout["panes"]["chat"]["closable"] == false
+      assert layout["panes"]["sidebar"]["title"] == "Session details"
+      assert layout["panes"]["conversations"]["title"] == "Conversations"
+      assert layout["panes"]["inbox"]["title"] == "Sessions"
+      assert layout["panes"]["inbox"]["params"] == %{"scope" => "folder", "mode" => "all"}
+
+      assert layout["root"] == %{
+               "type" => "split",
+               "id" => "split-root",
+               "direction" => "row",
+               "ratio" => 0.72,
+               "first" => %{
+                 "type" => "pane",
+                 "id" => "leaf-chat",
+                 "pane_id" => "chat",
+                 "tabs" => ["chat"]
+               },
+               "second" => %{
+                 "type" => "split",
+                 "id" => "split-sidebar-top",
+                 "direction" => "col",
+                 "ratio" => 0.36,
+                 "first" => %{
+                   "type" => "pane",
+                   "id" => "leaf-sidebar",
+                   "pane_id" => "sidebar",
+                   "tabs" => ["sidebar"]
+                 },
+                 "second" => %{
+                   "type" => "split",
+                   "id" => "split-sidebar-bottom",
+                   "direction" => "col",
+                   "ratio" => 0.45,
+                   "first" => %{
+                     "type" => "pane",
+                     "id" => "leaf-conversations",
+                     "pane_id" => "conversations",
+                     "tabs" => ["conversations"]
+                   },
+                   "second" => %{
+                     "type" => "pane",
+                     "id" => "leaf-inbox",
+                     "pane_id" => "inbox",
+                     "tabs" => ["inbox"]
+                   }
+                 }
+               }
+             }
+
+      assert {:ok, ^layout} = WorkspaceLayout.validate(layout)
+    end
+
+    test "focused_chat/0 returns a valid single-pane tiled chat layout" do
+      layout = WorkspaceLayout.focused_chat()
+
+      assert layout["version"] == 1
+      assert layout["preset_id"] == "focused-chat"
       assert layout["active_pane_id"] == "chat"
       assert layout["floating"] == []
 
@@ -19,6 +80,7 @@ defmodule H.WorkspaceLayoutTest do
                "tabs" => ["chat"]
              }
 
+      assert Map.keys(layout["panes"]) == ["chat"]
       assert layout["panes"]["chat"]["kind"] == "chat"
       assert layout["panes"]["chat"]["closable"] == false
       assert {:ok, ^layout} = WorkspaceLayout.validate(layout)
@@ -26,11 +88,12 @@ defmodule H.WorkspaceLayoutTest do
 
     test "from_doc/1 unwraps storage wrappers and falls back to default/0 on nil or malformed input" do
       {:ok, with_sidebar} =
-        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
           "action" => "open_pane",
           "kind" => "sidebar"
         })
 
+      assert with_sidebar["panes"]["sidebar"]["title"] == "Session details"
       assert WorkspaceLayout.from_doc(nil) == WorkspaceLayout.default()
       assert WorkspaceLayout.from_doc(%{"value" => with_sidebar}) == with_sidebar
       assert WorkspaceLayout.from_doc(%{value: with_sidebar}) == with_sidebar
@@ -58,7 +121,7 @@ defmodule H.WorkspaceLayoutTest do
                    "sidebar" => %{
                      "id" => "sidebar",
                      "kind" => "sidebar",
-                     "title" => "Details",
+                     "title" => "Session details",
                      "closable" => true,
                      "params" => %{}
                    }
@@ -193,7 +256,7 @@ defmodule H.WorkspaceLayoutTest do
 
   describe "apply_action/2 tiling, floating, collapsing, and guards" do
     test "open_pane assigns deterministic IDs, nests 2D splits, and updates existing panes" do
-      ws0 = WorkspaceLayout.default()
+      ws0 = WorkspaceLayout.focused_chat()
 
       # Open file_browser to the left of chat
       assert {:ok, ws1} =
@@ -281,7 +344,7 @@ defmodule H.WorkspaceLayoutTest do
     end
 
     test "close_pane collapses parent splits cleanly and refuses closing the primary chat pane" do
-      ws0 = WorkspaceLayout.default()
+      ws0 = WorkspaceLayout.focused_chat()
 
       assert {:error, "cannot close primary chat pane"} =
                WorkspaceLayout.apply_action(ws0, %{"action" => "close_pane", "pane_id" => "chat"})
@@ -335,7 +398,7 @@ defmodule H.WorkspaceLayoutTest do
     end
 
     test "move_pane, swap_panes, resize_split, float_pane, dock_pane, focus_pane, update_pane_params, reset" do
-      ws0 = WorkspaceLayout.default()
+      ws0 = WorkspaceLayout.focused_chat()
 
       # Cannot float the very last tiled pane
       assert {:error, "at least one pane must remain tiled"} =
@@ -472,7 +535,7 @@ defmodule H.WorkspaceLayoutTest do
   describe "to_preset_template/1 and apply_preset/2" do
     test "strips session-specific artifact_id and commit SHAs while preserving generic params and structure" do
       {:ok, ws} =
-        WorkspaceLayout.default()
+        WorkspaceLayout.focused_chat()
         |> apply_action!(%{
           "action" => "open_pane",
           "kind" => "file_browser",
@@ -512,7 +575,7 @@ defmodule H.WorkspaceLayoutTest do
 
       # Applying preset onto a session with an existing preview preserves current session params
       {:ok, current} =
-        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
           "action" => "open_pane",
           "kind" => "file_preview",
           "params" => %{"path" => "current.ex", "source" => "working"}
@@ -678,7 +741,7 @@ defmodule H.WorkspaceLayoutTest do
     end
 
     test "supports open_pane position tab, tab_pane, activate_tab, focus_pane, close_pane, move_pane detach, float_pane, and swap_panes" do
-      ws0 = WorkspaceLayout.default()
+      ws0 = WorkspaceLayout.focused_chat()
 
       # Open files as a tab inside the chat leaf
       assert {:ok, ws1} =
@@ -863,7 +926,7 @@ defmodule H.WorkspaceLayoutTest do
     end
 
     test "supports conversations and inbox pane kinds with default IDs, titles, and template params" do
-      ws0 = WorkspaceLayout.default()
+      ws0 = WorkspaceLayout.focused_chat()
 
       assert {:ok, ws1} =
                WorkspaceLayout.apply_action(ws0, %{

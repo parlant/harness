@@ -286,12 +286,12 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert conn.status == 200
       body = JSON.decode!(conn.resp_body)
-      assert body["default_preset_id"] == "default-chat"
+      assert body["default_preset_id"] == "default"
       assert length(body["presets"]) == 4
 
       # POST /api/v1/workspace-presets
       {:ok, custom_layout} =
-        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
           "action" => "open_pane",
           "kind" => "sidebar"
         })
@@ -328,7 +328,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
         authed_conn(
           :post,
           "/api/v1/workspace-presets/remove",
-          JSON.encode!(%{"preset_id" => "default-chat"}),
+          JSON.encode!(%{"preset_id" => "default"}),
           env.token
         )
         |> Router.call(router_opts)
@@ -455,7 +455,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
               assert req.action_args["position"] == "tab"
 
               {:ok, ws_next} =
-                WorkspaceLayout.apply_action(WorkspaceLayout.default(), req.action_args)
+                WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), req.action_args)
 
               {:ok, %{"workspace" => ws_next}}
             end
@@ -561,7 +561,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
           content: [%{"type" => "text", "text" => "{}"}],
           details: %{
             "active_pane_id" => "chat",
-            "preset_id" => "default-chat",
+            "preset_id" => "default",
             "pane_ids" => ["chat", "preview"],
             "panes" => [
               %{
@@ -582,7 +582,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert projected["value"] == %{
                "active_pane_id" => "chat",
-               "preset_id" => "default-chat",
+               "preset_id" => "default",
                "pane_ids" => ["chat", "preview"],
                "panes" => [
                  %{"id" => "chat", "kind" => "chat", "title" => "Chat", "floating" => false}
@@ -606,10 +606,9 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
         %{
           "function" => "workspace.open_pane",
           "arguments" => %{
-            "kind" => "inbox",
+            "kind" => "file_browser",
             "position" => "tab",
-            "relative_to" => "preview",
-            "params" => %{"scope" => "folder"}
+            "relative_to" => "preview"
           }
         },
         %{
@@ -623,7 +622,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
           "function" => "workspace.arrange",
           "arguments" => %{
             "action" => "tab_pane",
-            "pane_id" => "inbox",
+            "pane_id" => "files",
             "target_pane_id" => "chat",
             "index" => 0
           }
@@ -638,7 +637,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
           }
         },
         %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "preview"}},
-        %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "inbox"}}
+        %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "files"}}
       ]
 
       env =
@@ -735,32 +734,32 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
                %{
                  "function" => "workspace.close_pane",
                  "is_error" => false,
-                 "value" => close_inbox_val
+                 "value" => close_files_val
                }
              ] = decoded_results
 
       assert get_val["active_pane_id"] == "chat"
-      assert get_val["open_count"] == 1
+      assert get_val["open_count"] == 4
 
       assert open_val["active_pane_id"] == "preview"
-      assert open_val["open_count"] == 2
+      assert open_val["open_count"] == 5
       assert open_val["floating_count"] == 0
 
-      assert tab_open_val["active_pane_id"] == "inbox"
-      assert tab_open_val["open_count"] == 3
+      assert tab_open_val["active_pane_id"] == "files"
+      assert tab_open_val["open_count"] == 6
 
       assert act_tab_val["active_pane_id"] == "preview"
-      assert tab_pane_val["active_pane_id"] == "inbox"
+      assert tab_pane_val["active_pane_id"] == "files"
 
       assert float_val["active_pane_id"] == "preview"
       assert float_val["floating_count"] == 1
 
-      assert close_val["open_count"] == 2
+      assert close_val["open_count"] == 5
       assert close_val["floating_count"] == 0
 
-      assert close_inbox_val["active_pane_id"] == "chat"
-      assert close_inbox_val["open_count"] == 1
-      assert close_inbox_val["floating_count"] == 0
+      assert close_files_val["active_pane_id"] == "chat"
+      assert close_files_val["open_count"] == 4
+      assert close_files_val["floating_count"] == 0
     end
   end
 

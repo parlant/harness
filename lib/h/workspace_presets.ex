@@ -2,8 +2,8 @@ defmodule H.WorkspacePresets do
   @moduledoc """
   Built-in and user-defined reusable workspace layout presets.
 
-  Four read-only built-in presets are always available (`"default-chat"`,
-  `"chat-and-sidebar"`, `"chat-and-files"`, and `"review-workbench"`).
+  Four read-only built-in presets are always available (`"default"`,
+  `"focused-chat"`, `"chat-and-files"`, and `"review-workbench"`).
   User-defined presets (up to 64) and the configured default preset ID are
   persisted atomically in `<data_dir>/workspace_presets.json` with per-directory
   serialized writes.
@@ -12,7 +12,7 @@ defmodule H.WorkspacePresets do
   alias H.{Schema, WorkspaceLayout}
 
   @presets_filename "workspace_presets.json"
-  @default_preset_id "default-chat"
+  @default_preset_id "default"
   @preset_id_regex ~r/\A[a-z0-9][a-z0-9._-]{0,63}\z/
   @max_user_presets 64
   @max_name_bytes 80
@@ -23,55 +23,16 @@ defmodule H.WorkspacePresets do
   def builtin_presets do
     [
       %{
-        "id" => "default-chat",
-        "name" => "Focused Chat",
+        "id" => "default",
+        "name" => "Default",
         "builtin" => true,
         "layout" => WorkspaceLayout.default()
       },
       %{
-        "id" => "chat-and-sidebar",
-        "name" => "Chat + Details",
+        "id" => "focused-chat",
+        "name" => "Focused Chat",
         "builtin" => true,
-        "layout" => %{
-          "version" => 1,
-          "preset_id" => "chat-and-sidebar",
-          "active_pane_id" => "chat",
-          "panes" => %{
-            "chat" => %{
-              "id" => "chat",
-              "kind" => "chat",
-              "title" => "Chat",
-              "closable" => false,
-              "params" => %{}
-            },
-            "sidebar" => %{
-              "id" => "sidebar",
-              "kind" => "sidebar",
-              "title" => "Details",
-              "closable" => true,
-              "params" => %{}
-            }
-          },
-          "root" => %{
-            "type" => "split",
-            "id" => "split-1",
-            "direction" => "row",
-            "ratio" => 0.72,
-            "first" => %{
-              "type" => "pane",
-              "id" => "leaf-chat",
-              "pane_id" => "chat",
-              "tabs" => ["chat"]
-            },
-            "second" => %{
-              "type" => "pane",
-              "id" => "leaf-sidebar",
-              "pane_id" => "sidebar",
-              "tabs" => ["sidebar"]
-            }
-          },
-          "floating" => []
-        }
+        "layout" => WorkspaceLayout.focused_chat()
       },
       %{
         "id" => "chat-and-files",
@@ -153,7 +114,7 @@ defmodule H.WorkspacePresets do
             "type" => "split",
             "id" => "split-1",
             "direction" => "row",
-            "ratio" => 0.22,
+            "ratio" => 0.20,
             "first" => %{
               "type" => "pane",
               "id" => "leaf-files",

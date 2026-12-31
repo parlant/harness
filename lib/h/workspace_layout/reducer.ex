@@ -511,7 +511,7 @@ defmodule H.WorkspaceLayout.Reducer do
   end
 
   defp default_pane_title("chat", _params), do: "Chat"
-  defp default_pane_title("sidebar", _params), do: "Details"
+  defp default_pane_title("sidebar", _params), do: "Session details"
   defp default_pane_title("conversations", _params), do: "Conversations"
   defp default_pane_title("inbox", _params), do: "Sessions"
   defp default_pane_title("file_browser", _params), do: "Files"

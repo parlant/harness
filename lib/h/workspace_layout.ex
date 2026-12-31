@@ -15,9 +15,17 @@ defmodule H.WorkspaceLayout do
 
   @type t :: %{String.t() => term()}
 
-  @doc "Returns the default single-pane tiled `\"chat\"` workspace layout."
+  @doc """
+  Returns the default modular workspace layout (`"preset_id" => "default"`):
+  `"chat"` on the left (`ratio: 0.72`) and stacked `"sidebar"` (Session details),
+  `"conversations"`, and `"inbox"` panes on the right.
+  """
   @spec default() :: t()
   defdelegate default(), to: Validation
+
+  @doc "Returns the single-pane tiled `\"chat\"` focused workspace layout (`\"preset_id\" => \"focused-chat\"`)."
+  @spec focused_chat() :: t()
+  defdelegate focused_chat(), to: Validation
 
   @doc """
   Unwraps a stored document record (`nil`, `%{\"value\" => map}`, or raw map)

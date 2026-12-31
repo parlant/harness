@@ -18,11 +18,11 @@ defmodule H.WorkspacePresetsTest do
 
   describe "built-in presets and memory-only mode" do
     test "always exposes the 4 built-in presets even when data_dir is nil" do
-      assert {:ok, %{default_preset_id: "default-chat", presets: presets}} =
+      assert {:ok, %{default_preset_id: "default", presets: presets}} =
                WorkspacePresets.list_presets(data_dir: nil)
 
       ids = Enum.map(presets, & &1["id"])
-      assert ids == ["default-chat", "chat-and-sidebar", "chat-and-files", "review-workbench"]
+      assert ids == ["default", "focused-chat", "chat-and-files", "review-workbench"]
       assert Enum.all?(presets, &(&1["builtin"] == true))
 
       for preset <- presets do
@@ -53,7 +53,7 @@ defmodule H.WorkspacePresetsTest do
       opts = [data_dir: data_dir]
 
       {:ok, custom_layout} =
-        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
           "action" => "open_pane",
           "kind" => "sidebar",
           "position" => "left",
@@ -63,7 +63,7 @@ defmodule H.WorkspacePresetsTest do
       # Conflict on built-in preset IDs
       assert {:error, {:conflict, "cannot overwrite built-in preset"}} =
                WorkspacePresets.save_preset(
-                 %{"id" => "default-chat", "name" => "Hijack", "layout" => custom_layout},
+                 %{"id" => "default", "name" => "Hijack", "layout" => custom_layout},
                  opts
                )
 
@@ -99,11 +99,11 @@ defmodule H.WorkspacePresetsTest do
 
       assert WorkspacePresets.initial_layout(opts)["preset_id"] == "review-workbench"
 
-      # Set default back to user preset, then delete -> falls back to default-chat
+      # Set default back to user preset, then delete -> falls back to default
       assert {:ok, %{default_preset_id: "deep-focus-grid"}} =
                WorkspacePresets.set_default_preset("deep-focus-grid", opts)
 
-      assert {:ok, %{deleted_id: "deep-focus-grid", default_preset_id: "default-chat"}} =
+      assert {:ok, %{deleted_id: "deep-focus-grid", default_preset_id: "default"}} =
                WorkspacePresets.delete_preset("deep-focus-grid", opts)
 
       assert {:error, :not_found} = WorkspacePresets.get_preset("deep-focus-grid", opts)
@@ -115,7 +115,7 @@ defmodule H.WorkspacePresetsTest do
       opts = [data_dir: data_dir]
 
       {:ok, ws1} =
-        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
           "action" => "open_pane",
           "kind" => "conversations",
           "position" => "left",
