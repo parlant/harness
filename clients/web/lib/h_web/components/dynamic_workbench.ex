@@ -111,6 +111,7 @@ defmodule HWeb.DynamicWorkbench do
     ~H"""
     <div
       id={@id}
+      phx-hook="WorkbenchHeaderProximity"
       class={["wb-root", @multi_pane? && "wb-multi-pane", @single_pane? && "wb-single-pane"]}
       data-multi-pane={to_string(@multi_pane?)}
       data-active-pane={@active_pane_id}

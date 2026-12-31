@@ -2,7 +2,7 @@ import {
   PaneSplitter,
   FollowTranscript,
   InboxBrowser,
-  SessionTopBar,
+  WorkbenchHeaderProximity,
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating
@@ -100,7 +100,7 @@ import {installCopyButtons} from "./clipboard.js";
     PaneSplitter,
     FollowTranscript,
     InboxBrowser,
-    SessionTopBar,
+    WorkbenchHeaderProximity,
     WorkbenchSplitter,
     WorkbenchPaneDock,
     WorkbenchFloating,

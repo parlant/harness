@@ -76,8 +76,12 @@ defmodule HWeb.DynamicWorkbenchTest do
     {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
 
     # Default 4-pane modularized layout: chat + sidebar + conversations + inbox.
-    assert has_element?(view, "#session-workbench[data-multi-pane=true]")
-    assert has_element?(view, "#session-app-bar[phx-hook=SessionTopBar]")
+    assert has_element?(
+             view,
+             "#session-workbench[data-multi-pane=true][phx-hook=WorkbenchHeaderProximity]"
+           )
+
+    assert has_element?(view, "#session-app-bar:not([phx-hook])")
     assert has_element?(view, "#session-layout-button[popovertarget=session-layout-menu]")
     assert has_element?(view, "#wb-pane-chat[data-pane-kind=chat]")
     assert has_element?(view, "#wb-pane-sidebar[data-pane-kind=sidebar]")

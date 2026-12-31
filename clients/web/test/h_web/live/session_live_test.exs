@@ -561,7 +561,8 @@ defmodule HWeb.SessionLiveTest do
       live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{session.session_id}")
 
     assert has_element?(view, ".app-bar h1", "Release notes")
-    assert has_element?(view, "#session-app-bar[phx-hook=SessionTopBar]")
+    assert has_element?(view, "#session-app-bar:not([phx-hook])")
+    assert has_element?(view, "#session-workbench[phx-hook=WorkbenchHeaderProximity]")
     assert has_element?(view, ~s(.app-bar button[popovertarget="app-menu"]))
     assert has_element?(view, ~s(.app-bar button[popovertarget="session-layout-menu"]))
     assert has_element?(view, ~s(.app-bar button[popovertarget="session-actions"]))

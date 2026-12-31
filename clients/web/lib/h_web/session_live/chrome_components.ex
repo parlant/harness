@@ -39,7 +39,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
     ~H"""
     <Layouts.app_bar
       id="session-app-bar"
-      hook="SessionTopBar"
       title={@title}
       section={:session}
       inbox_path={@inbox_path}

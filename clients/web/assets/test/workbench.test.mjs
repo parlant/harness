@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   InboxBrowser,
-  SessionTopBar,
+  WorkbenchHeaderProximity,
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating,
-  computeTopBarProximity,
+  computeRectProximity,
   clampSplitRatio,
   detectDropZone,
   clampFloatingGeometry
@@ -212,15 +212,19 @@ test("WorkbenchSplitter clamps ratio on pointer drag and keyboard navigation and
   hook.destroyed();
 });
 
-test("computeTopBarProximity and SessionTopBar smoothly ramp within 10px of top bar", t => {
-  assert.equal(computeTopBarProximity(100, 49, 10), 0);
-  assert.equal(computeTopBarProximity(59, 49, 10), 0);
-  assert.equal(computeTopBarProximity(54, 49, 10), 0.5);
-  assert.equal(computeTopBarProximity(51.5, 49, 10), 0.75);
-  assert.equal(computeTopBarProximity(49, 49, 10), 1);
-  assert.equal(computeTopBarProximity(0, 49, 10), 1);
-  assert.equal(computeTopBarProximity(-1, 49, 10), 0);
-  assert.equal(computeTopBarProximity(Number.NaN, 49, 10), 0);
+test("computeRectProximity and WorkbenchHeaderProximity smoothly ramp within 10px of pane titlebars", t => {
+  const rect = { left: 100, right: 500, top: 50, bottom: 82, width: 400, height: 32 };
+  // Inside titlebar -> 1
+  assert.equal(computeRectProximity(250, 65, rect, 10), 1);
+  assert.equal(computeRectProximity(100, 82, rect, 10), 1);
+  // Within 10px below / beside titlebar -> smooth 0..1 gradient
+  assert.equal(computeRectProximity(250, 87, rect, 10), 0.5);
+  assert.equal(computeRectProximity(250, 84.5, rect, 10), 0.75);
+  assert.equal(computeRectProximity(95, 65, rect, 10), 0.5);
+  // 10px or further away -> 0
+  assert.equal(computeRectProximity(250, 92, rect, 10), 0);
+  assert.equal(computeRectProximity(250, 200, rect, 10), 0);
+  assert.equal(computeRectProximity(Number.NaN, 65, rect, 10), 0);
 
   const origWindow = globalThis.window;
   const origDocument = globalThis.document;
@@ -242,15 +246,27 @@ test("computeTopBarProximity and SessionTopBar smoothly ramp within 10px of top 
   globalThis.requestAnimationFrame = fn => { fn(); return 1; };
   globalThis.cancelAnimationFrame = () => {};
 
-  const styleProps = new Map();
-  const attrs = new Map();
-  const el = {
-    getBoundingClientRect: () => ({ height: 49 }),
-    style: { setProperty: (k, v) => styleProps.set(k, v) },
-    toggleAttribute: (k, v) => attrs.set(k, Boolean(v))
+  const styleA = new Map();
+  const attrsA = new Map();
+  const headerA = {
+    getBoundingClientRect: () => rect,
+    style: { setProperty: (k, v) => styleA.set(k, v) },
+    toggleAttribute: (k, v) => attrsA.set(k, Boolean(v))
   };
 
-  const hook = { ...SessionTopBar, el };
+  const styleB = new Map();
+  const attrsB = new Map();
+  const headerB = {
+    getBoundingClientRect: () => ({ left: 506, right: 900, top: 50, bottom: 82, width: 394, height: 32 }),
+    style: { setProperty: (k, v) => styleB.set(k, v) },
+    toggleAttribute: (k, v) => attrsB.set(k, Boolean(v))
+  };
+
+  const el = {
+    querySelectorAll: (sel) => (sel === ".wb-pane-header" ? [headerA, headerB] : [])
+  };
+
+  const hook = { ...WorkbenchHeaderProximity, el };
   hook.mounted();
   t.after(() => {
     hook.destroyed();
@@ -260,21 +276,28 @@ test("computeTopBarProximity and SessionTopBar smoothly ramp within 10px of top 
     globalThis.cancelAnimationFrame = origCancelRaf;
   });
 
-  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 80 });
-  assert.equal(styleProps.get("--bar-proximity"), "0");
-  assert.equal(attrs.get("data-bar-interactive"), false);
+  // Far from both pane titlebars
+  winListeners.get("pointermove")({ pointerType: "mouse", clientX: 250, clientY: 160 });
+  assert.equal(styleA.get("--header-proximity"), "0");
+  assert.equal(attrsA.get("data-header-interactive"), false);
+  assert.equal(styleB.get("--header-proximity"), "0");
 
-  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 54 });
-  assert.equal(styleProps.get("--bar-proximity"), "0.5");
-  assert.equal(attrs.get("data-bar-interactive"), true);
+  // 5px below headerA -> headerA ramps to 0.5 while headerB stays at 0!
+  winListeners.get("pointermove")({ pointerType: "mouse", clientX: 250, clientY: 87 });
+  assert.equal(styleA.get("--header-proximity"), "0.5");
+  assert.equal(attrsA.get("data-header-interactive"), true);
+  assert.equal(styleB.get("--header-proximity"), "0");
+  assert.equal(attrsB.get("data-header-interactive"), false);
 
-  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 20 });
-  assert.equal(styleProps.get("--bar-proximity"), "1");
-  assert.equal(attrs.get("data-bar-interactive"), true);
+  // Inside headerA -> 1
+  winListeners.get("pointermove")({ pointerType: "mouse", clientX: 250, clientY: 65 });
+  assert.equal(styleA.get("--header-proximity"), "1");
+  assert.equal(attrsA.get("data-header-interactive"), true);
 
+  // Leaving window resets all headers to 0
   docListeners.get("pointerleave")({});
-  assert.equal(styleProps.get("--bar-proximity"), "0");
-  assert.equal(attrs.get("data-bar-interactive"), false);
+  assert.equal(styleA.get("--header-proximity"), "0");
+  assert.equal(attrsA.get("data-header-interactive"), false);
 });
 
 test("WorkbenchPaneDock detects tab/edge drop zones, emits wb_tab_pane with tab index, and detaches multi-tab panes on edge drop", () => {

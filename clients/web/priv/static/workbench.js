@@ -250,33 +250,40 @@ export const WORKBENCH_MIN_FLOAT_H = 180;
 export const WORKBENCH_MAX_FLOAT_W = 4000;
 export const WORKBENCH_MAX_FLOAT_H = 4000;
 
-export function computeTopBarProximity(clientY, barHeight = 49, radius = 10) {
-  if (!Number.isFinite(clientY) || clientY < 0 || clientY >= barHeight + radius) return 0;
-  if (clientY <= barHeight) return 1;
-  return Math.round(((barHeight + radius - clientY) / radius) * 1000) / 1000;
+export function computeRectProximity(clientX, clientY, rect, radius = 10) {
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || !rect) return 0;
+  if (rect.width <= 0 || rect.height <= 0) return 0;
+  const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
+  const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
+  const dist = Math.hypot(dx, dy);
+  if (dist === 0) return 1;
+  if (dist >= radius) return 0;
+  return Math.round(((radius - dist) / radius) * 1000) / 1000;
 }
 
-export const SessionTopBar = {
+export const WorkbenchHeaderProximity = {
   mounted() {
     const el = this.el;
     let rafId = null;
+    let lastX = Infinity;
     let lastY = Infinity;
 
-    const applyProximity = (p) => {
-      el.style?.setProperty?.("--bar-proximity", String(p));
-      el.toggleAttribute?.("data-bar-interactive", p > 0.05);
+    const getHeaders = () => Array.from(el.querySelectorAll?.(".wb-pane-header") || []);
+
+    const applyHeader = (header, p) => {
+      header.style?.setProperty?.("--header-proximity", String(p));
+      header.toggleAttribute?.("data-header-interactive", p > 0.05);
     };
 
     const measureAndApply = () => {
       rafId = null;
-      const measured = el.getBoundingClientRect?.().height;
-      const barHeight = measured && measured > 0 ? measured : 49;
-      applyProximity(computeTopBarProximity(lastY, barHeight, 10));
+      for (const header of getHeaders()) {
+        const rect = header.getBoundingClientRect?.();
+        applyHeader(header, computeRectProximity(lastX, lastY, rect, 10));
+      }
     };
 
-    this.onPointerMove = (e) => {
-      if (e.pointerType === "touch") return;
-      lastY = e.clientY;
+    const schedule = () => {
       if (rafId !== null) return;
       if (typeof globalThis.requestAnimationFrame === "function") {
         let ranSync = false;
@@ -291,13 +298,23 @@ export const SessionTopBar = {
       }
     };
 
+    this.onPointerMove = (e) => {
+      if (e.pointerType === "touch") return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      schedule();
+    };
+
     this.onPointerLeave = () => {
       if (rafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
         globalThis.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      lastX = Infinity;
       lastY = Infinity;
-      applyProximity(0);
+      for (const header of getHeaders()) {
+        applyHeader(header, 0);
+      }
     };
 
     this.cancelPendingRaf = () => {
@@ -307,8 +324,16 @@ export const SessionTopBar = {
       }
     };
 
+    this.refreshHeaders = () => {
+      if (Number.isFinite(lastX) && Number.isFinite(lastY)) schedule();
+    };
+
     globalThis.window?.addEventListener?.("pointermove", this.onPointerMove, { passive: true });
     globalThis.document?.documentElement?.addEventListener?.("pointerleave", this.onPointerLeave);
+  },
+
+  updated() {
+    this.refreshHeaders?.();
   },
 
   destroyed() {

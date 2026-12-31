@@ -843,41 +843,6 @@
     grid-area: 2 / 1 / 3 / 2;
   }
 
-  @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
-    .session-shell {
-      grid-template-rows: minmax(0, 1fr);
-    }
-
-    .session-shell > .wb-root {
-      grid-row: 1 / -1;
-      grid-column: 1 / -1;
-    }
-
-    .session-shell > .app-bar {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: calc(var(--bar-height) + env(safe-area-inset-top));
-      z-index: 45;
-      opacity: var(--bar-proximity, 0);
-      pointer-events: none;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
-      transition: opacity 70ms linear;
-    }
-
-    .session-shell > .app-bar[data-bar-interactive="true"] {
-      pointer-events: auto;
-    }
-
-    .session-shell > .app-bar:hover,
-    .session-shell > .app-bar:focus-within,
-    .session-shell:has(.app-menu:popover-open) > .app-bar {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
   .session-sidebar {
     @apply bg-base-100 border-base-300;
     display: flex;
@@ -1292,6 +1257,47 @@
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+
+  @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
+    .wb-pane-header {
+      --hp: var(--header-proximity, 0);
+      background: color-mix(in srgb, var(--surface-2) calc(var(--hp) * 100%), transparent);
+      border-bottom-color: color-mix(in srgb, var(--h-border) calc(var(--hp) * 100%), transparent);
+      transition: background-color 70ms linear, border-color 70ms linear, box-shadow 70ms linear;
+    }
+
+    .wb-pane.is-active > .wb-pane-header {
+      box-shadow: inset 0 2px 0 0 color-mix(in srgb, var(--accent) calc(var(--hp) * 100%), transparent);
+    }
+
+    .wb-pane-header .wb-tab {
+      border-inline-end-color: color-mix(in srgb, var(--h-border) calc(var(--hp) * 100%), transparent);
+    }
+
+    .wb-pane-header .wb-tab.is-active {
+      background: color-mix(in srgb, var(--surface) calc(var(--hp) * 100%), transparent);
+      color: color-mix(in srgb, var(--text) calc(45% + var(--hp) * 55%), var(--muted));
+    }
+
+    .wb-pane-header :is(.wb-pane-actions, .wb-tab-close) {
+      opacity: var(--hp);
+      pointer-events: none;
+      transition: opacity 70ms linear;
+    }
+
+    .wb-pane-header[data-header-interactive="true"] :is(.wb-pane-actions, .wb-tab-close) {
+      pointer-events: auto;
+    }
+
+    .wb-pane-header:is(:hover, :focus-within) {
+      --hp: 1;
+    }
+
+    .wb-pane-header:is(:hover, :focus-within) :is(.wb-pane-actions, .wb-tab-close) {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
 
   .wb-pane-action {
