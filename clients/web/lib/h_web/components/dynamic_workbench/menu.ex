@@ -60,7 +60,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         phx-value-ratio={ratio}
         data-dismiss-menu
       >
-        <.icon name={icon} />
+        <.icon name={icon} class="icon-xs app-menu-icon" />
         <span>{label}</span>
       </button>
       <button
@@ -75,7 +75,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         phx-value-position={if(ext_pane.kind == :page, do: "tab", else: "right")}
         data-dismiss-menu
       >
-        <.icon name={ext_pane_icon(ext_pane)} />
+        <.icon name={ext_pane_icon(ext_pane)} class="icon-xs app-menu-icon" />
         <span>{ext_pane.title}</span>
       </button>
     </div>
@@ -104,7 +104,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
           aria-label={"Set #{preset["name"]} as default preset"}
           title="Set as default for new sessions"
         >
-          <.icon name={:star} />
+          <.icon name={:star} class="icon-xs app-menu-icon" />
         </button>
         <button
           :if={preset["builtin"] != true}
@@ -116,7 +116,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
           aria-label={"Delete preset #{preset["name"]}"}
           title="Delete preset"
         >
-          <.icon name={:trash_2} />
+          <.icon name={:trash_2} class="icon-xs app-menu-icon" />
         </button>
       </div>
 
@@ -143,7 +143,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         phx-click="wb_reset_layout"
         data-dismiss-menu
       >
-        <.icon name={:rotate_ccw} />
+        <.icon name={:rotate_ccw} class="icon-xs app-menu-icon" />
         <span>Reset layout</span>
       </button>
       <.link
@@ -152,7 +152,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         target="_blank"
         rel="noopener"
       >
-        <.icon name={:external_link} />
+        <.icon name={:external_link} class="icon-xs app-menu-icon" />
         <span>Open active pane in new tab</span>
       </.link>
     </div>

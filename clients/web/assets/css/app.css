@@ -483,15 +483,17 @@
 
   .app-menu :is(a, button) {
     @apply flex items-center w-full min-h-[40px] border-0 rounded-lg px-2.5 py-1.5 no-underline text-inherit bg-transparent cursor-pointer;
-    gap: 10px;
+    gap: 12px;
     font: inherit;
     transition: background-color 140ms ease;
   }
 
-  .app-menu :is(a, button) > .h-icon {
-    width: 16px;
-    height: 16px;
-    flex: 0 0 16px;
+  .app-menu :is(a, button) > .h-icon,
+  .app-menu .app-menu-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    stroke-width: 1.75;
     color: var(--muted);
   }
 

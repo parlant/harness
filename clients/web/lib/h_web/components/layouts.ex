@@ -24,7 +24,9 @@ defmodule HWeb.Layouts do
       |> assign(
         style_nonce: assigns.conn.assigns[:style_nonce],
         ext_scripts_json: ext_scripts_json,
-        ext_stylesheets: HWeb.Extensions.stylesheets()
+        ext_stylesheets: HWeb.Extensions.stylesheets(),
+        app_css_href: static_href(~p"/assets/app.css", "app.css"),
+        file_pane_css_href: static_href(~p"/assets/file-pane.css", "file-pane.css")
       )
 
     ~H"""
@@ -37,8 +39,8 @@ defmodule HWeb.Layouts do
         <meta name="h-style-nonce" content={@style_nonce} />
         <meta :if={@ext_scripts_json} name="h-ext-scripts" content={@ext_scripts_json} />
         <.live_title default="Durable Agent Harness" suffix=" — H" phx-no-format>{@page_title}</.live_title>
-        <link rel="stylesheet" href={~p"/assets/app.css"} />
-        <link rel="stylesheet" href={~p"/assets/file-pane.css"} />
+        <link rel="stylesheet" href={@app_css_href} />
+        <link rel="stylesheet" href={@file_pane_css_href} />
         <link :for={css <- @ext_stylesheets} rel="stylesheet" href={css.href} />
         <script defer src={~p"/assets/vendor/phoenix.min.js"}>
         </script>
@@ -169,21 +171,21 @@ defmodule HWeb.Layouts do
           <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
           <div class="app-menu-group">
             <.link navigate={@inbox_path || ~p"/inbox"}>
-              <.icon name={:inbox} />
+              <.icon name={:inbox} class="icon-xs app-menu-icon" />
               <span>Inbox</span>
             </.link>
             <.link navigate={~p"/settings"}>
-              <.icon name={:settings} />
+              <.icon name={:settings} class="icon-xs app-menu-icon" />
               <span>Settings</span>
             </.link>
             <button :if={@inspector_enabled?} type="button" data-open-inspector>
-              <.icon name={:scan} />
+              <.icon name={:scan} class="icon-xs app-menu-icon" />
               <span>Inspect UI</span>
             </button>
             <form id="app-logout-form" action={~p"/logout"} method="post">
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
               <button id="app-logout-submit" type="submit">
-                <.icon name={:log_out} />
+                <.icon name={:log_out} class="icon-xs app-menu-icon" />
                 <span>Sign out</span>
               </button>
             </form>
@@ -193,18 +195,18 @@ defmodule HWeb.Layouts do
             navigate={@inbox_path || ~p"/inbox"}
             aria-current={if(@section == :inbox, do: "page")}
           >
-            <.icon name={:inbox} />
+            <.icon name={:inbox} class="icon-xs app-menu-icon" />
             <span>Inbox</span>
           </.link>
           <.link navigate={~p"/workspaces"} aria-current={if(@section == :workspaces, do: "page")}>
-            <.icon name={:folders} />
+            <.icon name={:folders} class="icon-xs app-menu-icon" />
             <span>Workspaces</span>
           </.link>
           <.link
             navigate={~p"/settings"}
             aria-current={if(@section in [:settings, :accounts, :providers], do: "page")}
           >
-            <.icon name={:settings} />
+            <.icon name={:settings} class="icon-xs app-menu-icon" />
             <span>Settings</span>
           </.link>
           <.link
@@ -212,19 +214,19 @@ defmodule HWeb.Layouts do
             navigate={item.path}
             aria-current={if(@section == item.section, do: "page")}
           >
-            <.icon name={ext_nav_icon(item)} />
+            <.icon name={ext_nav_icon(item)} class="icon-xs app-menu-icon" />
             <span>{item.label}</span>
           </.link>
           <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
           <div class="app-menu-group">
             <button :if={@inspector_enabled?} type="button" data-open-inspector>
-              <.icon name={:scan} />
+              <.icon name={:scan} class="icon-xs app-menu-icon" />
               <span>Inspect UI</span>
             </button>
             <form id="app-logout-form" action={~p"/logout"} method="post">
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
               <button id="app-logout-submit" type="submit">
-                <.icon name={:log_out} />
+                <.icon name={:log_out} class="icon-xs app-menu-icon" />
                 <span>Sign out</span>
               </button>
             </form>
@@ -264,4 +266,13 @@ defmodule HWeb.Layouts do
 
   defp ext_nav_icon(%{id: "analytics"}), do: :bar_chart_3
   defp ext_nav_icon(_), do: :puzzle
+
+  defp static_href(path, filename) do
+    full_path = Application.app_dir(:harness_web, Path.join(["priv", "static", filename]))
+
+    case File.stat(full_path, time: :posix) do
+      {:ok, %{mtime: mtime, size: size}} -> "#{path}?v=#{mtime}-#{size}"
+      _ -> path
+    end
+  end
 end
