@@ -270,11 +270,32 @@ defmodule HWeb.Backend.HTTP.Transport do
   defp maybe_put_finch(base, extra, cfg_opts) do
     cfg_list = cfg_opts || []
 
-    if Keyword.has_key?(extra, :finch) or Keyword.has_key?(cfg_list, :finch) or
-         is_nil(Process.whereis(HWeb.Backend.Finch)) do
+    if Keyword.has_key?(extra, :finch) or Keyword.has_key?(cfg_list, :finch) do
       base
     else
-      Keyword.put(base, :finch, HWeb.Backend.Finch)
+      case ensure_finch_pool() do
+        nil -> base
+        finch_name -> Keyword.put(base, :finch, finch_name)
+      end
+    end
+  end
+
+  defp ensure_finch_pool do
+    cond do
+      not is_nil(Process.whereis(HWeb.Backend.Finch)) ->
+        HWeb.Backend.Finch
+
+      not is_nil(Process.whereis(HWeb.Supervisor)) ->
+        spec = {Finch, name: HWeb.Backend.Finch, pools: %{default: [size: 32, count: 2]}}
+
+        case Supervisor.start_child(HWeb.Supervisor, spec) do
+          {:ok, _} -> HWeb.Backend.Finch
+          {:error, {:already_started, _}} -> HWeb.Backend.Finch
+          _ -> nil
+        end
+
+      true ->
+        nil
     end
   end
 
