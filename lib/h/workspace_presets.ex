@@ -57,8 +57,18 @@ defmodule H.WorkspacePresets do
             "id" => "split-1",
             "direction" => "row",
             "ratio" => 0.72,
-            "first" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"},
-            "second" => %{"type" => "pane", "id" => "leaf-sidebar", "pane_id" => "sidebar"}
+            "first" => %{
+              "type" => "pane",
+              "id" => "leaf-chat",
+              "pane_id" => "chat",
+              "tabs" => ["chat"]
+            },
+            "second" => %{
+              "type" => "pane",
+              "id" => "leaf-sidebar",
+              "pane_id" => "sidebar",
+              "tabs" => ["sidebar"]
+            }
           },
           "floating" => []
         }
@@ -92,8 +102,18 @@ defmodule H.WorkspacePresets do
             "id" => "split-1",
             "direction" => "row",
             "ratio" => 0.24,
-            "first" => %{"type" => "pane", "id" => "leaf-files", "pane_id" => "files"},
-            "second" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"}
+            "first" => %{
+              "type" => "pane",
+              "id" => "leaf-files",
+              "pane_id" => "files",
+              "tabs" => ["files"]
+            },
+            "second" => %{
+              "type" => "pane",
+              "id" => "leaf-chat",
+              "pane_id" => "chat",
+              "tabs" => ["chat"]
+            }
           },
           "floating" => []
         }
@@ -134,14 +154,29 @@ defmodule H.WorkspacePresets do
             "id" => "split-1",
             "direction" => "row",
             "ratio" => 0.22,
-            "first" => %{"type" => "pane", "id" => "leaf-files", "pane_id" => "files"},
+            "first" => %{
+              "type" => "pane",
+              "id" => "leaf-files",
+              "pane_id" => "files",
+              "tabs" => ["files"]
+            },
             "second" => %{
               "type" => "split",
               "id" => "split-2",
               "direction" => "row",
               "ratio" => 0.52,
-              "first" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"},
-              "second" => %{"type" => "pane", "id" => "leaf-preview", "pane_id" => "preview"}
+              "first" => %{
+                "type" => "pane",
+                "id" => "leaf-chat",
+                "pane_id" => "chat",
+                "tabs" => ["chat"]
+              },
+              "second" => %{
+                "type" => "pane",
+                "id" => "leaf-preview",
+                "pane_id" => "preview",
+                "tabs" => ["preview"]
+              }
             }
           },
           "floating" => []

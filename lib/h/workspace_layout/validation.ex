@@ -4,15 +4,18 @@ defmodule H.WorkspaceLayout.Validation do
   alias H.Schema
 
   @version 1
-  @allowed_kinds ~w(chat sidebar file_browser file_preview artifact extension)
+  @allowed_kinds ~w(chat sidebar conversations inbox file_browser file_preview artifact extension)
   @allowed_directions ~w(row col)
   @allowed_sides ~w(left right top bottom)
+  @allowed_positions ~w(left right top bottom tab)
   @allowed_targets ~w(tile float)
   @allowed_actions ~w(
     open_pane
     close_pane
     move_pane
     swap_panes
+    tab_pane
+    activate_tab
     resize_split
     float_pane
     dock_pane
@@ -75,7 +78,7 @@ defmodule H.WorkspaceLayout.Validation do
           "params" => %{}
         }
       },
-      "root" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"},
+      "root" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat", "tabs" => ["chat"]},
       "floating" => []
     }
   end
@@ -357,16 +360,51 @@ defmodule H.WorkspaceLayout.Validation do
     with {:ok, leaf} <-
            Schema.validate_map(raw, [
              {:type, {:literal, "pane"}, required: true},
-             {:pane_id, {:string, pattern: @pane_id_regex}, required: true},
+             {:pane_id, {:string, pattern: @pane_id_regex}, nullable: true, default: nil},
+             {:tabs,
+              {:list, {:string, pattern: @pane_id_regex}, min_length: 1, max_length: @max_panes},
+              nullable: true, default: nil},
              {:id, {:string, pattern: @pane_id_regex}, required: false}
            ]),
-         :ok <- ensure_pane_exists(panes, leaf.pane_id),
-         :ok <- ensure_not_duplicate_pane(seen_panes, leaf.pane_id, "root") do
-      leaf_id = Map.get(leaf, :id) || leaf_id_for(leaf.pane_id)
+         {:ok, active_pane_id, tabs} <- resolve_leaf_tabs(leaf),
+         {:ok, next_seen} <- validate_leaf_tabs(tabs, panes, seen_panes) do
+      leaf_id = Map.get(leaf, :id) || leaf_id_for(active_pane_id)
 
-      {:ok, %{"type" => "pane", "id" => leaf_id, "pane_id" => leaf.pane_id},
-       MapSet.put(seen_panes, leaf.pane_id), seen_splits}
+      {:ok,
+       %{
+         "type" => "pane",
+         "id" => leaf_id,
+         "pane_id" => active_pane_id,
+         "tabs" => tabs
+       }, next_seen, seen_splits}
     end
+  end
+
+  defp resolve_leaf_tabs(%{pane_id: nil, tabs: nil}),
+    do: {:error, "leaf must specify pane_id or tabs"}
+
+  defp resolve_leaf_tabs(%{pane_id: pane_id, tabs: nil}) when is_binary(pane_id),
+    do: {:ok, pane_id, [pane_id]}
+
+  defp resolve_leaf_tabs(%{pane_id: nil, tabs: [first | _] = tabs}),
+    do: {:ok, first, tabs}
+
+  defp resolve_leaf_tabs(%{pane_id: pane_id, tabs: tabs})
+       when is_binary(pane_id) and is_list(tabs) do
+    if pane_id in tabs,
+      do: {:ok, pane_id, tabs},
+      else: {:error, "leaf pane_id #{pane_id} must be one of its tabs"}
+  end
+
+  defp validate_leaf_tabs(tabs, panes, seen_panes) do
+    Enum.reduce_while(tabs, {:ok, seen_panes}, fn tab_id, {:ok, acc_seen} ->
+      with :ok <- ensure_pane_exists(panes, tab_id),
+           :ok <- ensure_not_duplicate_pane(acc_seen, tab_id, "root") do
+        {:cont, {:ok, MapSet.put(acc_seen, tab_id)}}
+      else
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
   end
 
   defp validate_split_node(_raw, _panes, depth, _seen_panes, _seen_splits)
@@ -506,7 +544,7 @@ defmodule H.WorkspaceLayout.Validation do
              {:title, :string, nullable: true},
              {:params, :map, default: %{}},
              {:target, {:enum, @allowed_targets}},
-             {:position, {:enum, @allowed_sides}, default: "right"},
+             {:position, {:enum, @allowed_positions}, default: "right"},
              {:relative_to, {:string, pattern: @pane_id_regex}},
              {:ratio, {:custom, &clamp_ratio_value/1}, default: @default_ratio},
              {:focus, :boolean, default: true},
@@ -547,6 +585,24 @@ defmodule H.WorkspaceLayout.Validation do
       {:action, {:literal, "swap_panes"}, required: true},
       {:pane_id, {:string, pattern: @pane_id_regex}, required: true},
       {:target_pane_id, {:string, pattern: @pane_id_regex}, required: true}
+    ])
+  end
+
+  defp validate_specific_action("tab_pane", raw) do
+    Schema.validate_map(raw, [
+      {:action, {:literal, "tab_pane"}, required: true},
+      {:pane_id, {:string, pattern: @pane_id_regex}, required: true},
+      {:target_pane_id, {:string, pattern: @pane_id_regex}, required: true},
+      {:index, {:int, min: 0}, nullable: true},
+      {:focus, :boolean, default: true}
+    ])
+  end
+
+  defp validate_specific_action("activate_tab", raw) do
+    Schema.validate_map(raw, [
+      {:action, {:literal, "activate_tab"}, required: true},
+      {:pane_id, {:string, pattern: @pane_id_regex}, required: true},
+      {:focus, :boolean, default: true}
     ])
   end
 
@@ -636,7 +692,8 @@ defmodule H.WorkspaceLayout.Validation do
 
   # Template & preset helpers
 
-  defp template_params(kind, _params) when kind in ["chat", "sidebar"], do: %{}
+  defp template_params(kind, _params) when kind in ["chat", "sidebar", "conversations"], do: %{}
+  defp template_params("inbox", params), do: Map.take(params, ["scope", "mode", "subsessions"])
 
   defp template_params("file_browser", params) do
     case Map.fetch(params, "tab") do

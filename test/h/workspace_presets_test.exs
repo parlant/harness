@@ -26,7 +26,8 @@ defmodule H.WorkspacePresetsTest do
       assert Enum.all?(presets, &(&1["builtin"] == true))
 
       for preset <- presets do
-        assert {:ok, _validated} = WorkspaceLayout.validate(preset["layout"])
+        assert {:ok, validated} = WorkspaceLayout.validate(preset["layout"])
+        assert validated == preset["layout"]
         assert {:ok, ^preset} = WorkspacePresets.get_preset(preset["id"], data_dir: nil)
       end
 
@@ -107,6 +108,44 @@ defmodule H.WorkspacePresetsTest do
 
       assert {:error, :not_found} = WorkspacePresets.get_preset("deep-focus-grid", opts)
       assert WorkspacePresets.initial_layout(opts) == WorkspaceLayout.default()
+    end
+
+    test "preserves multi-tab groups and inbox scope params when saving and loading user presets",
+         %{data_dir: data_dir} do
+      opts = [data_dir: data_dir]
+
+      {:ok, ws1} =
+        WorkspaceLayout.apply_action(WorkspaceLayout.default(), %{
+          "action" => "open_pane",
+          "kind" => "conversations",
+          "position" => "left",
+          "ratio" => 0.25
+        })
+
+      {:ok, ws2} =
+        WorkspaceLayout.apply_action(ws1, %{
+          "action" => "open_pane",
+          "kind" => "inbox",
+          "position" => "tab",
+          "relative_to" => "conversations",
+          "params" => %{"scope" => "folder", "mode" => "active", "ephemeral" => "drop"}
+        })
+
+      assert {:ok, %{preset: saved}} =
+               WorkspacePresets.save_preset(
+                 %{"name" => "Tabbed Sidebar", "layout" => ws2},
+                 opts
+               )
+
+      assert saved["layout"]["root"]["first"]["tabs"] == ["conversations", "inbox"]
+
+      assert saved["layout"]["panes"]["inbox"]["params"] == %{
+               "scope" => "folder",
+               "mode" => "active"
+             }
+
+      assert {:ok, fetched} = WorkspacePresets.get_preset("tabbed-sidebar", opts)
+      assert fetched["layout"] == saved["layout"]
     end
 
     test "newly created root sessions inherit the configured default preset layout", %{

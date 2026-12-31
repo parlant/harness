@@ -146,13 +146,15 @@ defmodule H.CodeMode.Catalogue.Builtins do
                    "apply preset",
                    "resize split",
                    "move pane",
+                   "tab pane",
+                   "activate tab",
                    "float pane",
                    "dock pane"
                  ],
                  tags:
-                   ~w(workspace layout arrange move swap resize float dock focus preset reset),
+                   ~w(workspace layout arrange move swap tab resize float dock focus preset reset),
                  summary:
-                   "Arrange panes, resize splits, float/dock windows, focus a pane, or apply a preset.",
+                   "Arrange panes, combine or switch tabs, resize splits, float/dock windows, focus a pane, or apply a preset.",
                  effect: "workspace_layout",
                  signature: "workspace.arrange(arguments: WorkspaceArrangeArguments)"
                }
@@ -228,7 +230,8 @@ defmodule H.CodeMode.Catalogue.Builtins do
           {~w(pane_id), ~w(pane_id)}
 
         "arrange" ->
-          {~w(action pane_id target_pane_id side split_id ratio preset_id x y w h), ~w(action)}
+          {~w(action pane_id target_pane_id side split_id ratio index focus preset_id x y w h),
+           ~w(action)}
       end
 
     %{

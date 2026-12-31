@@ -63,14 +63,15 @@ defmodule H.WorkspaceLayout do
   @doc """
   Converts a layout into a reusable preset template.
 
-  Preserves pane kinds, split structure, ratios, and floating geometry while
-  stripping session-specific state:
+  Preserves pane kinds, split structure, tab groups, ratios, and floating
+  geometry while stripping session-specific state:
     * `"file_browser"` retains `"tab"` and strips pinned `"commit"` SHAs.
     * `"file_preview"` retains `"path"` and `"readonly"`, plus `"source"` only
       when `"working"` or `"head"`.
     * `"artifact"` strips session-specific `"artifact_id"` and keeps `"view"`.
     * `"extension"` retains `"ext_id"`, `"pane_slug"`, and generic params.
-    * `"chat"` and `"sidebar"` normalize `params` to `%{}`.
+    * `"inbox"` retains filter/scope params (`"scope"`, `"mode"`, `"subsessions"`).
+    * `"chat"`, `"sidebar"`, and `"conversations"` normalize `params` to `%{}`.
   """
   @spec to_preset_template(t()) :: {:ok, t()} | {:error, String.t()}
   defdelegate to_preset_template(layout), to: Validation

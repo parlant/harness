@@ -11,7 +11,14 @@ defmodule H.WorkspaceLayoutTest do
       assert layout["preset_id"] == "default-chat"
       assert layout["active_pane_id"] == "chat"
       assert layout["floating"] == []
-      assert layout["root"] == %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"}
+
+      assert layout["root"] == %{
+               "type" => "pane",
+               "id" => "leaf-chat",
+               "pane_id" => "chat",
+               "tabs" => ["chat"]
+             }
+
       assert layout["panes"]["chat"]["kind"] == "chat"
       assert layout["panes"]["chat"]["closable"] == false
       assert {:ok, ^layout} = WorkspaceLayout.validate(layout)
@@ -306,7 +313,8 @@ defmodule H.WorkspaceLayoutTest do
       assert ws3["root"]["second"] == %{
                "type" => "pane",
                "id" => "leaf-sidebar",
-               "pane_id" => "sidebar"
+               "pane_id" => "sidebar",
+               "tabs" => ["sidebar"]
              }
 
       assert ws3["active_pane_id"] == "chat"
@@ -318,7 +326,12 @@ defmodule H.WorkspaceLayoutTest do
                  "pane_id" => "sidebar"
                })
 
-      assert ws4["root"] == %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"}
+      assert ws4["root"] == %{
+               "type" => "pane",
+               "id" => "leaf-chat",
+               "pane_id" => "chat",
+               "tabs" => ["chat"]
+             }
     end
 
     test "move_pane, swap_panes, resize_split, float_pane, dock_pane, focus_pane, update_pane_params, reset" do
@@ -369,7 +382,12 @@ defmodule H.WorkspaceLayoutTest do
                  "h" => 360
                })
 
-      assert ws4["root"] == %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat"}
+      assert ws4["root"] == %{
+               "type" => "pane",
+               "id" => "leaf-chat",
+               "pane_id" => "chat",
+               "tabs" => ["chat"]
+             }
 
       assert [
                %{
@@ -505,6 +523,412 @@ defmodule H.WorkspaceLayoutTest do
       assert applied["preset_id"] == "custom-review"
       assert applied["panes"]["preview"]["params"]["source"] == "working"
       assert applied["panes"]["preview"]["params"]["path"] == "lib/h.ex"
+    end
+  end
+
+  describe "multi-tab leaf groups and modular sidebar pane kinds" do
+    test "validates legacy single-pane leaves without tabs and enforces multi-tab invariants" do
+      legacy = %{
+        "version" => 1,
+        "active_pane_id" => "chat",
+        "panes" => %{
+          "chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}},
+          "files" => %{"id" => "files", "kind" => "file_browser", "params" => %{}}
+        },
+        "root" => %{
+          "type" => "split",
+          "id" => "split-1",
+          "direction" => "row",
+          "ratio" => 0.3,
+          "first" => %{"type" => "pane", "id" => "leaf-files", "pane_id" => "files"},
+          "second" => %{"type" => "pane", "id" => "leaf-chat", "pane_id" => "chat", "tabs" => nil}
+        },
+        "floating" => []
+      }
+
+      assert {:ok, normalized} = WorkspaceLayout.validate(legacy)
+      assert normalized["root"]["first"]["tabs"] == ["files"]
+      assert normalized["root"]["second"]["tabs"] == ["chat"]
+
+      # Omitting pane_id when tabs is present defaults pane_id to hd(tabs)
+      assert {:ok, inferred} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "files",
+                 "panes" => %{
+                   "chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}},
+                   "files" => %{"id" => "files", "kind" => "file_browser", "params" => %{}}
+                 },
+                 "root" => %{
+                   "type" => "pane",
+                   "id" => "leaf-group",
+                   "tabs" => ["chat", "files"]
+                 },
+                 "floating" => []
+               })
+
+      assert inferred["root"]["pane_id"] == "chat"
+      assert inferred["root"]["tabs"] == ["chat", "files"]
+
+      # pane_id not in tabs fails validation
+      assert {:error, msg} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{
+                   "chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}},
+                   "files" => %{"id" => "files", "kind" => "file_browser", "params" => %{}}
+                 },
+                 "root" => %{
+                   "type" => "pane",
+                   "id" => "leaf-group",
+                   "pane_id" => "files",
+                   "tabs" => ["chat"]
+                 },
+                 "floating" => []
+               })
+
+      assert msg =~ "must be one of its tabs"
+
+      # Duplicate pane in same leaf tabs fails validation
+      assert {:error, msg} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{"chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}}},
+                 "root" => %{
+                   "type" => "pane",
+                   "id" => "leaf-chat",
+                   "pane_id" => "chat",
+                   "tabs" => ["chat", "chat"]
+                 },
+                 "floating" => []
+               })
+
+      assert msg =~ "duplicate pane chat"
+
+      # Duplicate pane across tabs in different leaves fails validation
+      assert {:error, msg} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{
+                   "chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}},
+                   "files" => %{"id" => "files", "kind" => "file_browser", "params" => %{}}
+                 },
+                 "root" => %{
+                   "type" => "split",
+                   "id" => "split-1",
+                   "direction" => "row",
+                   "ratio" => 0.5,
+                   "first" => %{
+                     "type" => "pane",
+                     "id" => "leaf-1",
+                     "pane_id" => "chat",
+                     "tabs" => ["chat", "files"]
+                   },
+                   "second" => %{
+                     "type" => "pane",
+                     "id" => "leaf-2",
+                     "pane_id" => "files",
+                     "tabs" => ["files"]
+                   }
+                 },
+                 "floating" => []
+               })
+
+      assert msg =~ "duplicate pane files"
+
+      # Inactive tab appearing in floating fails validation
+      assert {:error, msg} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{
+                   "chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}},
+                   "files" => %{"id" => "files", "kind" => "file_browser", "params" => %{}}
+                 },
+                 "root" => %{
+                   "type" => "pane",
+                   "id" => "leaf-1",
+                   "pane_id" => "chat",
+                   "tabs" => ["chat", "files"]
+                 },
+                 "floating" => [
+                   %{"pane_id" => "files", "x" => 10, "y" => 10, "w" => 320, "h" => 240, "z" => 1}
+                 ]
+               })
+
+      assert msg =~ "both root and floating"
+
+      # Empty tabs list fails validation
+      assert {:error, _} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{"chat" => %{"id" => "chat", "kind" => "chat", "params" => %{}}},
+                 "root" => %{
+                   "type" => "pane",
+                   "id" => "leaf-chat",
+                   "pane_id" => "chat",
+                   "tabs" => []
+                 },
+                 "floating" => []
+               })
+    end
+
+    test "supports open_pane position tab, tab_pane, activate_tab, focus_pane, close_pane, move_pane detach, float_pane, and swap_panes" do
+      ws0 = WorkspaceLayout.default()
+
+      # Open files as a tab inside the chat leaf
+      assert {:ok, ws1} =
+               WorkspaceLayout.apply_action(ws0, %{
+                 "action" => "open_pane",
+                 "kind" => "file_browser",
+                 "position" => "tab"
+               })
+
+      assert ws1["active_pane_id"] == "files"
+      assert ws1["root"]["type"] == "pane"
+      assert ws1["root"]["pane_id"] == "files"
+      assert ws1["root"]["tabs"] == ["chat", "files"]
+
+      # Open preview in a separate right split, then combine it as a tab via tab_pane
+      assert {:ok, ws2} =
+               WorkspaceLayout.apply_action(ws1, %{
+                 "action" => "open_pane",
+                 "kind" => "file_preview",
+                 "position" => "right",
+                 "relative_to" => "chat",
+                 "params" => %{"path" => "README.md"}
+               })
+
+      assert ws2["root"]["type"] == "split"
+      assert ws2["root"]["first"]["tabs"] == ["chat", "files"]
+      assert ws2["root"]["second"]["tabs"] == ["preview"]
+
+      # tab_pane combines preview into chat/files leaf at index 1 -> collapses split cleanly
+      assert {:ok, ws3} =
+               WorkspaceLayout.apply_action(ws2, %{
+                 "action" => "tab_pane",
+                 "pane_id" => "preview",
+                 "target_pane_id" => "chat",
+                 "index" => 1
+               })
+
+      assert ws3["root"]["type"] == "pane"
+      assert ws3["root"]["pane_id"] == "preview"
+      assert ws3["root"]["tabs"] == ["chat", "preview", "files"]
+      assert ws3["active_pane_id"] == "preview"
+
+      # Reorder tab within the same leaf via tab_pane with index and without index
+      assert {:ok, ws4} =
+               WorkspaceLayout.apply_action(ws3, %{
+                 "action" => "tab_pane",
+                 "pane_id" => "files",
+                 "target_pane_id" => "chat",
+                 "index" => 0
+               })
+
+      assert ws4["root"]["tabs"] == ["files", "chat", "preview"]
+      assert ws4["root"]["pane_id"] == "files"
+      assert ws4["active_pane_id"] == "files"
+
+      assert {:ok, ws4b} =
+               WorkspaceLayout.apply_action(ws4, %{
+                 "action" => "tab_pane",
+                 "pane_id" => "files",
+                 "target_pane_id" => "chat",
+                 "focus" => false
+               })
+
+      assert ws4b["root"]["tabs"] == ["chat", "files", "preview"]
+      assert ws4b["root"]["pane_id"] == "files"
+      assert ws4b["active_pane_id"] == "files"
+
+      # activate_tab with focus: false switches visible tab without changing active_pane_id
+      assert {:ok, ws5} =
+               WorkspaceLayout.apply_action(ws4b, %{
+                 "action" => "activate_tab",
+                 "pane_id" => "preview",
+                 "focus" => false
+               })
+
+      assert ws5["root"]["pane_id"] == "preview"
+      assert ws5["active_pane_id"] == "files"
+
+      # focus_pane activates a hidden tab in its leaf
+      assert {:ok, ws6} =
+               WorkspaceLayout.apply_action(ws5, %{
+                 "action" => "focus_pane",
+                 "pane_id" => "chat"
+               })
+
+      assert ws6["root"]["pane_id"] == "chat"
+      assert ws6["active_pane_id"] == "chat"
+
+      # Re-opening an already-open hidden tab with focus: true activates its tab
+      assert {:ok, ws6b} =
+               WorkspaceLayout.apply_action(ws6, %{
+                 "action" => "open_pane",
+                 "kind" => "file_preview",
+                 "params" => %{"readonly" => true}
+               })
+
+      assert ws6b["root"]["pane_id"] == "preview"
+      assert ws6b["active_pane_id"] == "preview"
+
+      # Floating a tab out of a single multi-tab leaf succeeds while remaining tabs stay tiled
+      assert {:ok, ws7} =
+               WorkspaceLayout.apply_action(ws6b, %{
+                 "action" => "float_pane",
+                 "pane_id" => "preview",
+                 "x" => 40,
+                 "y" => 50
+               })
+
+      assert ws7["root"]["type"] == "pane"
+      assert ws7["root"]["tabs"] == ["chat", "files"]
+      assert ws7["root"]["pane_id"] == "files"
+      assert Enum.any?(ws7["floating"], &(&1["pane_id"] == "preview"))
+
+      # tab_pane docks a floating pane as a tab into the target leaf
+      assert {:ok, ws8} =
+               WorkspaceLayout.apply_action(ws7, %{
+                 "action" => "tab_pane",
+                 "pane_id" => "preview",
+                 "target_pane_id" => "chat"
+               })
+
+      assert ws8["floating"] == []
+      assert ws8["root"]["tabs"] == ["chat", "files", "preview"]
+      assert ws8["root"]["pane_id"] == "preview"
+
+      # Detaching a tab via move_pane onto a side of its own group (targeting sibling or itself)
+      assert {:ok, ws9} =
+               WorkspaceLayout.apply_action(ws8, %{
+                 "action" => "move_pane",
+                 "pane_id" => "preview",
+                 "target_pane_id" => "preview",
+                 "side" => "right"
+               })
+
+      assert ws9["root"]["type"] == "split"
+      assert ws9["root"]["first"]["tabs"] == ["chat", "files"]
+      assert ws9["root"]["second"]["tabs"] == ["preview"]
+
+      # swap_panes within the same leaf and across leaves
+      assert {:ok, ws10} =
+               WorkspaceLayout.apply_action(ws9, %{
+                 "action" => "swap_panes",
+                 "pane_id" => "files",
+                 "target_pane_id" => "chat"
+               })
+
+      assert ws10["root"]["first"]["tabs"] == ["files", "chat"]
+      assert ws10["root"]["first"]["pane_id"] == "files"
+
+      assert {:ok, ws11} =
+               WorkspaceLayout.apply_action(ws10, %{
+                 "action" => "swap_panes",
+                 "pane_id" => "files",
+                 "target_pane_id" => "preview"
+               })
+
+      assert ws11["root"]["first"]["tabs"] == ["preview", "chat"]
+      assert ws11["root"]["first"]["pane_id"] == "preview"
+      assert ws11["root"]["second"]["tabs"] == ["files"]
+      assert ws11["root"]["second"]["pane_id"] == "files"
+
+      # Closing one tab in a multi-tab leaf keeps the leaf alive and activates sibling tab
+      assert {:ok, ws12} =
+               WorkspaceLayout.apply_action(ws11, %{
+                 "action" => "close_pane",
+                 "pane_id" => "preview"
+               })
+
+      assert ws12["root"]["type"] == "split"
+      assert ws12["root"]["first"]["tabs"] == ["chat"]
+      assert ws12["root"]["first"]["pane_id"] == "chat"
+
+      # Closing the last tab of a leaf collapses its parent split
+      assert {:ok, ws13} =
+               WorkspaceLayout.apply_action(ws12, %{
+                 "action" => "close_pane",
+                 "pane_id" => "files"
+               })
+
+      assert ws13["root"]["type"] == "pane"
+      assert ws13["root"]["tabs"] == ["chat"]
+    end
+
+    test "supports conversations and inbox pane kinds with default IDs, titles, and template params" do
+      ws0 = WorkspaceLayout.default()
+
+      assert {:ok, ws1} =
+               WorkspaceLayout.apply_action(ws0, %{
+                 "action" => "open_pane",
+                 "kind" => "conversations",
+                 "position" => "left",
+                 "params" => %{"ephemeral" => "drop-me"}
+               })
+
+      assert ws1["panes"]["conversations"]["kind"] == "conversations"
+      assert ws1["panes"]["conversations"]["title"] == "Conversations"
+
+      assert {:ok, ws2} =
+               WorkspaceLayout.apply_action(ws1, %{
+                 "action" => "open_pane",
+                 "kind" => "conversations",
+                 "new_pane" => true,
+                 "position" => "tab",
+                 "relative_to" => "conversations"
+               })
+
+      assert ws2["panes"]["conversations:2"]["kind"] == "conversations"
+      assert ws2["panes"]["conversations:2"]["title"] == "Conversations"
+      assert ws2["root"]["first"]["tabs"] == ["conversations", "conversations:2"]
+
+      assert {:ok, ws3} =
+               WorkspaceLayout.apply_action(ws2, %{
+                 "action" => "open_pane",
+                 "kind" => "inbox",
+                 "position" => "tab",
+                 "relative_to" => "conversations",
+                 "params" => %{
+                   "scope" => "folder",
+                   "mode" => "attention",
+                   "subsessions" => true,
+                   "cursor" => "session-123"
+                 }
+               })
+
+      assert ws3["panes"]["inbox"]["kind"] == "inbox"
+      assert ws3["panes"]["inbox"]["title"] == "Sessions"
+
+      assert {:ok, ws4} =
+               WorkspaceLayout.apply_action(ws3, %{
+                 "action" => "open_pane",
+                 "kind" => "inbox",
+                 "new_pane" => true,
+                 "position" => "tab",
+                 "relative_to" => "inbox",
+                 "params" => %{"scope" => "all"}
+               })
+
+      assert ws4["panes"]["inbox:2"]["kind"] == "inbox"
+      assert ws4["panes"]["inbox:2"]["title"] == "Sessions"
+
+      assert {:ok, template} = WorkspaceLayout.to_preset_template(ws4)
+      assert template["panes"]["conversations"]["params"] == %{}
+
+      assert template["panes"]["inbox"]["params"] == %{
+               "scope" => "folder",
+               "mode" => "attention",
+               "subsessions" => true
+             }
+
+      assert template["panes"]["inbox:2"]["params"] == %{"scope" => "all"}
     end
   end
 

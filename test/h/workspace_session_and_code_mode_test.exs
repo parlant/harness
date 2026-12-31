@@ -438,6 +438,68 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert {:error, %{diagnostic: "workspace_unavailable"}} =
                Workspace.execute(%{"op" => "get"}, %{})
+
+      # Direct H.Tools.Workspace passes tab_pane/activate_tab index/focus and new kinds through
+      {:ok, _} =
+        Workspace.execute(
+          %{
+            "op" => "open_pane",
+            "kind" => "conversations",
+            "position" => "tab",
+            "relative_to" => "chat"
+          },
+          %{
+            workspace_call: fn req ->
+              assert req.op == "open_pane"
+              assert req.action_args["kind"] == "conversations"
+              assert req.action_args["position"] == "tab"
+
+              {:ok, ws_next} =
+                WorkspaceLayout.apply_action(WorkspaceLayout.default(), req.action_args)
+
+              {:ok, %{"workspace" => ws_next}}
+            end
+          }
+        )
+
+      {:ok, _} =
+        Workspace.execute(
+          %{
+            "op" => "arrange",
+            "action" => "tab_pane",
+            "pane_id" => "inbox",
+            "target_pane_id" => "chat",
+            "index" => 0,
+            "focus" => false
+          },
+          %{
+            workspace_call: fn req ->
+              assert req.op == "arrange"
+              assert req.action_args["action"] == "tab_pane"
+              assert req.action_args["index"] == 0
+              assert req.action_args["focus"] == false
+              {:ok, %{"workspace" => WorkspaceLayout.default()}}
+            end
+          }
+        )
+
+      {:ok, _} =
+        Workspace.execute(
+          %{
+            "op" => "arrange",
+            "action" => "activate_tab",
+            "pane_id" => "chat",
+            "focus" => false
+          },
+          %{
+            workspace_call: fn req ->
+              assert req.op == "arrange"
+              assert req.action_args["action"] == "activate_tab"
+              assert req.action_args["focus"] == false
+              {:ok, %{"workspace" => WorkspaceLayout.default()}}
+            end
+          }
+        )
     end
   end
 
@@ -468,6 +530,17 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
         enriched = Contracts.enrich(def_map)
         assert enriched["signature"] == "tools.#{id}(arguments: Arguments): Promise<Result>"
       end
+
+      assert {:ok, %{"definitions" => [open_def, arrange_def]}} =
+               Catalogue.describe(["workspace.open_pane", "workspace.arrange"], scope)
+
+      assert "conversations" in open_def["input_schema"]["properties"]["kind"]["enum"]
+      assert "inbox" in open_def["input_schema"]["properties"]["kind"]["enum"]
+      assert "tab" in open_def["input_schema"]["properties"]["position"]["enum"]
+      assert "tab_pane" in arrange_def["input_schema"]["properties"]["action"]["enum"]
+      assert "activate_tab" in arrange_def["input_schema"]["properties"]["action"]["enum"]
+      assert Map.has_key?(arrange_def["input_schema"]["properties"], "index")
+      assert Map.has_key?(arrange_def["input_schema"]["properties"], "focus")
 
       # Natural-language discovery finds workspace.* while preserving fs.read / exec.bash #1 rankings
       assert {:ok, %{"results" => [%{"id" => "fs.read"} | _]}} =
@@ -531,6 +604,31 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
           "arguments" => %{"kind" => "file_preview", "path" => "README.md", "position" => "right"}
         },
         %{
+          "function" => "workspace.open_pane",
+          "arguments" => %{
+            "kind" => "inbox",
+            "position" => "tab",
+            "relative_to" => "preview",
+            "params" => %{"scope" => "folder"}
+          }
+        },
+        %{
+          "function" => "workspace.arrange",
+          "arguments" => %{
+            "action" => "activate_tab",
+            "pane_id" => "preview"
+          }
+        },
+        %{
+          "function" => "workspace.arrange",
+          "arguments" => %{
+            "action" => "tab_pane",
+            "pane_id" => "inbox",
+            "target_pane_id" => "chat",
+            "index" => 0
+          }
+        },
+        %{
           "function" => "workspace.arrange",
           "arguments" => %{
             "action" => "float_pane",
@@ -539,7 +637,8 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
             "y" => 80
           }
         },
-        %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "preview"}}
+        %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "preview"}},
+        %{"function" => "workspace.close_pane", "arguments" => %{"pane_id" => "inbox"}}
       ]
 
       env =
@@ -624,8 +723,20 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
       assert [
                %{"function" => "workspace.get", "is_error" => false, "value" => get_val},
                %{"function" => "workspace.open_pane", "is_error" => false, "value" => open_val},
+               %{
+                 "function" => "workspace.open_pane",
+                 "is_error" => false,
+                 "value" => tab_open_val
+               },
+               %{"function" => "workspace.arrange", "is_error" => false, "value" => act_tab_val},
+               %{"function" => "workspace.arrange", "is_error" => false, "value" => tab_pane_val},
                %{"function" => "workspace.arrange", "is_error" => false, "value" => float_val},
-               %{"function" => "workspace.close_pane", "is_error" => false, "value" => close_val}
+               %{"function" => "workspace.close_pane", "is_error" => false, "value" => close_val},
+               %{
+                 "function" => "workspace.close_pane",
+                 "is_error" => false,
+                 "value" => close_inbox_val
+               }
              ] = decoded_results
 
       assert get_val["active_pane_id"] == "chat"
@@ -635,12 +746,21 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
       assert open_val["open_count"] == 2
       assert open_val["floating_count"] == 0
 
+      assert tab_open_val["active_pane_id"] == "inbox"
+      assert tab_open_val["open_count"] == 3
+
+      assert act_tab_val["active_pane_id"] == "preview"
+      assert tab_pane_val["active_pane_id"] == "inbox"
+
       assert float_val["active_pane_id"] == "preview"
       assert float_val["floating_count"] == 1
 
-      assert close_val["active_pane_id"] == "chat"
-      assert close_val["open_count"] == 1
+      assert close_val["open_count"] == 2
       assert close_val["floating_count"] == 0
+
+      assert close_inbox_val["active_pane_id"] == "chat"
+      assert close_inbox_val["open_count"] == 1
+      assert close_inbox_val["floating_count"] == 0
     end
   end
 

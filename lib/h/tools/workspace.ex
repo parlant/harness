@@ -15,8 +15,8 @@ defmodule H.Tools.Workspace do
 
   @pane_id_pattern "^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$"
   @preset_id_pattern "^[a-z0-9][a-z0-9._-]{0,63}$"
-  @pane_kinds ~w(chat sidebar file_browser file_preview artifact extension)
-  @arrange_actions ~w(move_pane swap_panes resize_split float_pane dock_pane focus_pane apply_preset reset)
+  @pane_kinds ~w(chat sidebar conversations inbox file_browser file_preview artifact extension)
+  @arrange_actions ~w(move_pane swap_panes tab_pane activate_tab resize_split float_pane dock_pane focus_pane apply_preset reset)
 
   @impl true
   def name, do: "workspace"
@@ -37,9 +37,10 @@ defmodule H.Tools.Workspace do
         "new_pane" => %{"type" => "boolean"},
         "title" => %{"type" => "string", "maxLength" => 120},
         "target" => %{"type" => "string", "enum" => ["tile", "float"]},
-        "position" => %{"type" => "string", "enum" => ["left", "right", "top", "bottom"]},
+        "position" => %{"type" => "string", "enum" => ["left", "right", "top", "bottom", "tab"]},
         "relative_to" => %{"type" => "string", "pattern" => @pane_id_pattern},
         "ratio" => %{"type" => "number", "minimum" => 0.15, "maximum" => 0.85},
+        "index" => %{"type" => "integer", "minimum" => 0, "maximum" => 16},
         "focus" => %{"type" => "boolean"},
         "path" => %{"type" => "string", "minLength" => 1, "maxLength" => 1024},
         "params" => %{"type" => "object"},
@@ -130,6 +131,8 @@ defmodule H.Tools.Workspace do
         "side",
         "split_id",
         "ratio",
+        "index",
+        "focus",
         "preset_id",
         "x",
         "y",

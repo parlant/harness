@@ -1,7 +1,7 @@
 defmodule H.WorkspaceLayout.Reducer do
   @moduledoc false
 
-  alias H.WorkspaceLayout.Validation
+  alias H.WorkspaceLayout.{Tree, Validation}
 
   @default_float_w 640
   @default_float_h 480
@@ -34,13 +34,14 @@ defmodule H.WorkspaceLayout.Reducer do
   defp reduce_action(layout, %{action: "close_pane", pane_id: pane_id}) do
     with {:ok, pane} <- fetch_open_pane(layout, pane_id),
          :ok <- ensure_closable_chat(layout, pane) do
+      sibling_tab = Tree.find_sibling_tab(layout["root"], pane_id)
       {next_root, next_floating} = remove_pane_from_regions(layout, pane_id)
       next_panes = layout["panes"] |> Map.delete(pane_id) |> Validation.normalize_chat_closable()
       {next_root, next_floating} = ensure_tiled_fallback(next_root, next_floating)
 
       next_active =
         if layout["active_pane_id"] == pane_id,
-          do: pick_fallback_active_pane(next_root, next_floating),
+          do: sibling_tab || pick_fallback_active_pane(next_root, next_floating),
           else: layout["active_pane_id"]
 
       layout
@@ -61,17 +62,19 @@ defmodule H.WorkspaceLayout.Reducer do
        ) do
     with {:ok, _pane} <- fetch_open_pane(layout, pane_id),
          :ok <- ensure_pane_tiled(layout["root"], target_id) do
-      if pane_id == target_id and tiled_pane?(layout["root"], pane_id) do
-        {:ok, layout}
-      else
-        {collapsed_root, next_floating} = remove_pane_from_regions(layout, pane_id)
+      case Tree.resolve_move_anchor(layout["root"], pane_id, target_id) do
+        :noop ->
+          {:ok, layout}
 
-        with {:ok, next_root} <-
-               place_tiled_pane(collapsed_root, target_id, pane_id, args.side, args.ratio) do
-          layout
-          |> Map.merge(%{"preset_id" => nil, "root" => next_root, "floating" => next_floating})
-          |> Validation.validate()
-        end
+        {:ok, anchor_id} ->
+          {collapsed_root, next_floating} = remove_pane_from_regions(layout, pane_id)
+
+          with {:ok, next_root} <-
+                 Tree.place_tiled_pane(collapsed_root, anchor_id, pane_id, args.side, args.ratio) do
+            layout
+            |> Map.merge(%{"preset_id" => nil, "root" => next_root, "floating" => next_floating})
+            |> Validation.validate()
+          end
       end
     end
   end
@@ -82,7 +85,7 @@ defmodule H.WorkspaceLayout.Reducer do
       if pane_a == pane_b do
         {:ok, layout}
       else
-        next_root = swap_leaf_panes(layout["root"], pane_a, pane_b)
+        next_root = Tree.swap_leaf_panes(layout["root"], pane_a, pane_b)
 
         layout
         |> Map.merge(%{"preset_id" => nil, "root" => next_root})
@@ -91,8 +94,63 @@ defmodule H.WorkspaceLayout.Reducer do
     end
   end
 
+  defp reduce_action(
+         layout,
+         %{action: "tab_pane", pane_id: pane_id, target_pane_id: target_id} = args
+       ) do
+    index = Map.get(args, :index)
+
+    with {:ok, _pane} <- fetch_open_pane(layout, pane_id),
+         :ok <- ensure_pane_tiled(layout["root"], target_id) do
+      next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
+
+      if Tree.same_tiled_leaf?(layout["root"], pane_id, target_id) do
+        next_root = Tree.reorder_leaf_tab(layout["root"], pane_id, target_id, index)
+
+        layout
+        |> Map.merge(%{
+          "preset_id" => nil,
+          "active_pane_id" => next_active,
+          "root" => next_root
+        })
+        |> Validation.validate()
+      else
+        {collapsed_root, next_floating} = remove_pane_from_regions(layout, pane_id)
+        next_root = Tree.add_tab_to_leaf(collapsed_root, target_id, pane_id, index)
+
+        layout
+        |> Map.merge(%{
+          "preset_id" => nil,
+          "active_pane_id" => next_active,
+          "root" => next_root,
+          "floating" => next_floating
+        })
+        |> Validation.validate()
+      end
+    end
+  end
+
+  defp reduce_action(layout, %{action: "activate_tab", pane_id: pane_id, focus: focus}) do
+    with {:ok, _pane} <- fetch_open_pane(layout, pane_id) do
+      cond do
+        floating_pane?(layout["floating"], pane_id) and focus ->
+          {:ok, focus_pane(layout, pane_id)}
+
+        floating_pane?(layout["floating"], pane_id) ->
+          {:ok, layout}
+
+        true ->
+          next_root = Tree.activate_leaf_tab(layout["root"], pane_id)
+          next_active = if focus, do: pane_id, else: layout["active_pane_id"]
+
+          %{layout | "root" => next_root, "active_pane_id" => next_active}
+          |> Validation.validate()
+      end
+    end
+  end
+
   defp reduce_action(layout, %{action: "resize_split", split_id: split_id, ratio: ratio}) do
-    case update_split_ratio(layout["root"], split_id, ratio) do
+    case Tree.update_split_ratio(layout["root"], split_id, ratio) do
       {:ok, next_root} -> layout |> Map.put("root", next_root) |> Validation.validate()
       :not_found -> {:error, "split #{split_id} not found"}
     end
@@ -119,7 +177,7 @@ defmodule H.WorkspaceLayout.Reducer do
          :ok <- ensure_pane_floating(layout["floating"], pane_id),
          :ok <- validate_optional_tiled_target(layout["root"], target_id),
          {:ok, next_root} <-
-           place_tiled_pane(layout["root"], target_id, pane_id, args.side, args.ratio) do
+           Tree.place_tiled_pane(layout["root"], target_id, pane_id, args.side, args.ratio) do
       next_floating = Enum.reject(layout["floating"], &(&1["pane_id"] == pane_id))
 
       layout
@@ -152,14 +210,14 @@ defmodule H.WorkspaceLayout.Reducer do
     max_floating = Validation.max_floating()
 
     cond do
-      length(tiled_pane_ids(layout["root"])) <= 1 ->
+      length(Tree.tiled_pane_ids(layout["root"])) <= 1 ->
         {:error, "at least one pane must remain tiled"}
 
       length(layout["floating"]) >= max_floating ->
         {:error, "maximum floating window limit (#{max_floating}) reached"}
 
       true ->
-        next_root = remove_leaf(layout["root"], pane_id)
+        next_root = Tree.remove_leaf(layout["root"], pane_id)
         entry = build_floating_entry(layout["floating"], pane_id, args)
 
         layout
@@ -205,6 +263,17 @@ defmodule H.WorkspaceLayout.Reducer do
     do: {:ok, next_indexed_pane_id(layout["panes"], "chat"), "chat"}
 
   defp default_pane_id(_layout, "sidebar", _params, _new?), do: {:ok, "sidebar", "sidebar"}
+
+  defp default_pane_id(_layout, "conversations", _params, false),
+    do: {:ok, "conversations", "conversations"}
+
+  defp default_pane_id(layout, "conversations", _params, true),
+    do: {:ok, next_indexed_pane_id(layout["panes"], "conversations"), "conversations"}
+
+  defp default_pane_id(_layout, "inbox", _params, false), do: {:ok, "inbox", "inbox"}
+
+  defp default_pane_id(layout, "inbox", _params, true),
+    do: {:ok, next_indexed_pane_id(layout["panes"], "inbox"), "inbox"}
 
   defp default_pane_id(_layout, "file_browser", _params, _new?),
     do: {:ok, "files", "file_browser"}
@@ -298,35 +367,66 @@ defmodule H.WorkspaceLayout.Reducer do
         )
 
       {"tile", true} ->
-        dock_args = %{
-          action: "dock_pane",
-          pane_id: pane_id,
-          side: args.position,
-          ratio: args.ratio
-        }
-
-        dock_args =
-          if Map.has_key?(args, :relative_to),
-            do: Map.put(dock_args, :target_pane_id, args.relative_to),
-            else: dock_args
-
-        reduce_action(layout, dock_args)
+        reposition_floating_to_tiled(layout, pane_id, args)
 
       _ ->
         {:ok, layout}
     end
   end
 
+  defp reposition_floating_to_tiled(layout, pane_id, %{position: "tab"} = args) do
+    case resolve_tab_target_id(layout, Map.get(args, :relative_to)) do
+      nil ->
+        reduce_action(layout, %{
+          action: "dock_pane",
+          pane_id: pane_id,
+          side: "right",
+          ratio: args.ratio
+        })
+
+      target_id ->
+        reduce_action(layout, %{
+          action: "tab_pane",
+          pane_id: pane_id,
+          target_pane_id: target_id,
+          focus: args.focus
+        })
+    end
+  end
+
+  defp reposition_floating_to_tiled(layout, pane_id, args) do
+    dock_args = %{
+      action: "dock_pane",
+      pane_id: pane_id,
+      side: args.position,
+      ratio: args.ratio
+    }
+
+    dock_args =
+      if Map.has_key?(args, :relative_to),
+        do: Map.put(dock_args, :target_pane_id, args.relative_to),
+        else: dock_args
+
+    reduce_action(layout, dock_args)
+  end
+
   defp maybe_focus_pane(layout, pane_id, true), do: focus_pane(layout, pane_id)
   defp maybe_focus_pane(layout, _pane_id, false), do: layout
 
   defp focus_pane(layout, pane_id) do
-    next_floating =
-      if floating_pane?(layout["floating"], pane_id),
-        do: bump_floating_z(layout["floating"], pane_id),
-        else: layout["floating"]
-
-    %{layout | "active_pane_id" => pane_id, "floating" => next_floating}
+    if floating_pane?(layout["floating"], pane_id) do
+      %{
+        layout
+        | "active_pane_id" => pane_id,
+          "floating" => bump_floating_z(layout["floating"], pane_id)
+      }
+    else
+      %{
+        layout
+        | "active_pane_id" => pane_id,
+          "root" => Tree.activate_leaf_tab(layout["root"], pane_id)
+      }
+    end
   end
 
   defp insert_new_pane(layout, pane_id, kind, args) do
@@ -372,12 +472,31 @@ defmodule H.WorkspaceLayout.Reducer do
     end
   end
 
+  defp insert_pane_into_target(layout, pane_id, next_panes, "tile", %{position: "tab"} = args) do
+    relative_to = Map.get(args, :relative_to)
+
+    with :ok <- validate_optional_tiled_target(layout["root"], relative_to) do
+      target_id = resolve_tab_target_id(layout, relative_to)
+      next_root = Tree.add_tab_to_leaf(layout["root"], target_id, pane_id, nil)
+      next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
+
+      layout
+      |> Map.merge(%{
+        "preset_id" => nil,
+        "active_pane_id" => next_active,
+        "panes" => next_panes,
+        "root" => next_root
+      })
+      |> Validation.validate()
+    end
+  end
+
   defp insert_pane_into_target(layout, pane_id, next_panes, "tile", args) do
     relative_to = Map.get(args, :relative_to)
 
     with :ok <- validate_optional_tiled_target(layout["root"], relative_to),
          {:ok, next_root} <-
-           place_tiled_pane(layout["root"], relative_to, pane_id, args.position, args.ratio) do
+           Tree.place_tiled_pane(layout["root"], relative_to, pane_id, args.position, args.ratio) do
       next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
 
       layout
@@ -393,6 +512,8 @@ defmodule H.WorkspaceLayout.Reducer do
 
   defp default_pane_title("chat", _params), do: "Chat"
   defp default_pane_title("sidebar", _params), do: "Details"
+  defp default_pane_title("conversations", _params), do: "Conversations"
+  defp default_pane_title("inbox", _params), do: "Sessions"
   defp default_pane_title("file_browser", _params), do: "Files"
 
   defp default_pane_title("file_preview", %{"path" => path})
@@ -403,161 +524,15 @@ defmodule H.WorkspaceLayout.Reducer do
   defp default_pane_title("artifact", _params), do: "Artifact"
   defp default_pane_title("extension", _params), do: "Extension"
 
-  # Tree manipulation helpers
-
-  defp place_tiled_pane(root, target_id, pane_id, side, ratio) do
-    placement = %{pane_id: pane_id, side: side, ratio: ratio, split_id: next_split_id(root)}
-    insert_tiled_pane(root, target_id, placement)
-  end
-
-  defp insert_tiled_pane(nil, _target_id, %{pane_id: pane_id}), do: {:ok, leaf_node(pane_id)}
-
-  defp insert_tiled_pane(root, nil, %{pane_id: pane_id} = placement) do
-    root |> wrap_with_split(leaf_node(pane_id), placement) |> check_split_depth()
-  end
-
-  defp insert_tiled_pane(root, target_id, %{pane_id: pane_id} = placement) do
-    case split_target_leaf(root, target_id, leaf_node(pane_id), placement) do
-      {:ok, next_root} -> check_split_depth(next_root)
-      :not_found -> {:error, "target pane #{target_id} not found in tiled layout"}
-    end
-  end
-
-  defp split_target_leaf(
-         %{"type" => "pane", "pane_id" => target_id} = leaf,
-         target_id,
-         new_leaf,
-         placement
-       ),
-       do: {:ok, wrap_with_split(leaf, new_leaf, placement)}
-
-  defp split_target_leaf(%{"type" => "pane"}, _target_id, _new_leaf, _placement), do: :not_found
-
-  defp split_target_leaf(
-         %{"type" => "split", "first" => first, "second" => second} = node,
-         target_id,
-         new_leaf,
-         placement
-       ) do
-    case split_target_leaf(first, target_id, new_leaf, placement) do
-      {:ok, next_first} ->
-        {:ok, %{node | "first" => next_first}}
-
-      :not_found ->
-        case split_target_leaf(second, target_id, new_leaf, placement) do
-          {:ok, next_second} -> {:ok, %{node | "second" => next_second}}
-          :not_found -> :not_found
-        end
-    end
-  end
-
-  defp wrap_with_split(existing, new_leaf, %{side: side, ratio: ratio, split_id: split_id}) do
-    direction = if side in ["left", "right"], do: "row", else: "col"
-
-    {first, second} =
-      if side in ["left", "top"], do: {new_leaf, existing}, else: {existing, new_leaf}
-
-    %{
-      "type" => "split",
-      "id" => split_id,
-      "direction" => direction,
-      "ratio" => ratio,
-      "first" => first,
-      "second" => second
-    }
-  end
-
-  defp remove_leaf(nil, _pane_id), do: nil
-  defp remove_leaf(%{"type" => "pane", "pane_id" => pane_id}, pane_id), do: nil
-  defp remove_leaf(%{"type" => "pane"} = leaf, _pane_id), do: leaf
-
-  defp remove_leaf(%{"type" => "split", "first" => first, "second" => second} = node, pane_id) do
-    next_first = remove_leaf(first, pane_id)
-    next_second = remove_leaf(second, pane_id)
-
-    cond do
-      is_nil(next_first) -> next_second
-      is_nil(next_second) -> next_first
-      true -> %{node | "first" => next_first, "second" => next_second}
-    end
-  end
-
-  defp swap_leaf_panes(nil, _a, _b), do: nil
-  defp swap_leaf_panes(%{"type" => "pane", "pane_id" => a}, a, b), do: leaf_node(b)
-  defp swap_leaf_panes(%{"type" => "pane", "pane_id" => b}, a, b), do: leaf_node(a)
-  defp swap_leaf_panes(%{"type" => "pane"} = leaf, _a, _b), do: leaf
-
-  defp swap_leaf_panes(%{"type" => "split", "first" => first, "second" => second} = node, a, b) do
-    %{node | "first" => swap_leaf_panes(first, a, b), "second" => swap_leaf_panes(second, a, b)}
-  end
-
-  defp update_split_ratio(nil, _split_id, _ratio), do: :not_found
-  defp update_split_ratio(%{"type" => "pane"}, _split_id, _ratio), do: :not_found
-
-  defp update_split_ratio(%{"type" => "split", "id" => split_id} = node, split_id, ratio),
-    do: {:ok, %{node | "ratio" => ratio}}
-
-  defp update_split_ratio(
-         %{"type" => "split", "first" => first, "second" => second} = node,
-         split_id,
-         ratio
-       ) do
-    case update_split_ratio(first, split_id, ratio) do
-      {:ok, next_first} ->
-        {:ok, %{node | "first" => next_first}}
-
-      :not_found ->
-        case update_split_ratio(second, split_id, ratio) do
-          {:ok, next_second} -> {:ok, %{node | "second" => next_second}}
-          :not_found -> :not_found
-        end
-    end
-  end
-
-  defp check_split_depth(root) do
-    max_split_depth = Validation.max_split_depth()
-
-    if split_depth(root) <= max_split_depth,
-      do: {:ok, root},
-      else: {:error, "split depth exceeds maximum of #{max_split_depth}"}
-  end
-
-  defp split_depth(nil), do: 0
-  defp split_depth(%{"type" => "pane"}), do: 0
-
-  defp split_depth(%{"type" => "split", "first" => first, "second" => second}),
-    do: 1 + max(split_depth(first), split_depth(second))
-
-  defp tiled_pane_ids(nil), do: []
-  defp tiled_pane_ids(%{"type" => "pane", "pane_id" => id}), do: [id]
-
-  defp tiled_pane_ids(%{"type" => "split", "first" => first, "second" => second}),
-    do: tiled_pane_ids(first) ++ tiled_pane_ids(second)
-
-  defp tiled_pane?(root, pane_id), do: pane_id in tiled_pane_ids(root)
-
-  defp collect_split_ids(nil), do: MapSet.new()
-  defp collect_split_ids(%{"type" => "pane"}), do: MapSet.new()
-
-  defp collect_split_ids(%{"type" => "split", "id" => id, "first" => first, "second" => second}) do
-    MapSet.new([id])
-    |> MapSet.union(collect_split_ids(first))
-    |> MapSet.union(collect_split_ids(second))
-  end
-
-  defp next_split_id(root) do
-    existing = collect_split_ids(root)
-
-    Enum.find_value(1..1000, fn n ->
-      candidate = "split-#{n}"
-      if not MapSet.member?(existing, candidate), do: candidate
-    end)
-  end
-
-  defp leaf_node(pane_id),
-    do: %{"type" => "pane", "id" => Validation.leaf_id_for(pane_id), "pane_id" => pane_id}
-
   # Floating & region helpers
+
+  defp resolve_tab_target_id(_layout, relative_to) when is_binary(relative_to), do: relative_to
+
+  defp resolve_tab_target_id(layout, nil) do
+    if Tree.tiled_pane?(layout["root"], layout["active_pane_id"]),
+      do: layout["active_pane_id"],
+      else: List.first(Tree.active_tiled_pane_ids(layout["root"]))
+  end
 
   defp floating_pane?(floating, pane_id), do: Enum.any?(floating, &(&1["pane_id"] == pane_id))
 
@@ -602,19 +577,19 @@ defmodule H.WorkspaceLayout.Reducer do
   end
 
   defp remove_pane_from_regions(layout, pane_id) do
-    {remove_leaf(layout["root"], pane_id),
+    {Tree.remove_leaf(layout["root"], pane_id),
      Enum.reject(layout["floating"], &(&1["pane_id"] == pane_id))}
   end
 
   defp ensure_tiled_fallback(nil, [first | _] = floating) do
     top = Enum.max_by(floating, & &1["z"], fn -> first end)
-    {leaf_node(top["pane_id"]), Enum.reject(floating, &(&1["pane_id"] == top["pane_id"]))}
+    {Tree.leaf_node(top["pane_id"]), Enum.reject(floating, &(&1["pane_id"] == top["pane_id"]))}
   end
 
   defp ensure_tiled_fallback(root, floating), do: {root, floating}
 
   defp pick_fallback_active_pane(root, floating) do
-    case tiled_pane_ids(root) do
+    case Tree.active_tiled_pane_ids(root) do
       [first | _] -> first
       [] -> floating |> Enum.max_by(& &1["z"]) |> Map.fetch!("pane_id")
     end
@@ -637,7 +612,7 @@ defmodule H.WorkspaceLayout.Reducer do
   defp ensure_closable_chat(_layout, _pane), do: :ok
 
   defp ensure_pane_tiled(root, pane_id) do
-    if tiled_pane?(root, pane_id), do: :ok, else: {:error, "pane #{pane_id} is not tiled"}
+    if Tree.tiled_pane?(root, pane_id), do: :ok, else: {:error, "pane #{pane_id} is not tiled"}
   end
 
   defp validate_optional_tiled_target(_root, nil), do: :ok
