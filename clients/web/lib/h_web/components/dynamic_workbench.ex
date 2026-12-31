@@ -1,7 +1,8 @@
 defmodule HWeb.DynamicWorkbench do
   @moduledoc """
-  Declarative 2D dynamic tiling, floating-window, drag-to-dock, mobile pane
-  switcher, and layout preset components driven by `H.WorkspaceLayout`.
+  Declarative 2D dynamic tiling, internal pane tabs, floating-window,
+  drag-to-dock, mobile pane switcher, and layout preset components driven by
+  `H.WorkspaceLayout`.
 
   Layout markup never owns subscriptions, routes, or session state; pane
   content is rendered through the caller's `:pane` slot so LiveView change
@@ -11,6 +12,14 @@ defmodule HWeb.DynamicWorkbench do
   use HWeb, :html
 
   alias HWeb.Extensions
+
+  @builtin_add_panes [
+    {"wb-add-files-pane", "file_browser", "left", "0.24", :folder, "File browser"},
+    {"wb-add-preview-pane", "file_preview", "right", nil, :file_text, "File preview"},
+    {"wb-add-sidebar-pane", "sidebar", "right", "0.72", :panel_right, "Session details"},
+    {"wb-add-conversations-pane", "conversations", "right", "0.72", :git_branch, "Conversations"},
+    {"wb-add-inbox-pane", "inbox", "right", "0.72", :inbox, "Sessions (Inbox)"}
+  ]
 
   @doc "Builds the exclusive browser-tab URL for a workbench pane."
   @spec pane_tab_url(String.t(), String.t(), String.t(), map()) :: String.t()
@@ -26,7 +35,7 @@ defmodule HWeb.DynamicWorkbench do
     end
   end
 
-  @doc "Returns the ordered list of open pane IDs (tiled leaves left-to-right, then floating)."
+  @doc "Returns the ordered list of open pane IDs (tiled leaves and tabs left-to-right, then floating)."
   @spec ordered_pane_ids(map()) :: [String.t()]
   def ordered_pane_ids(workspace) when is_map(workspace) do
     tiled = collect_tiled_ids(workspace["root"])
@@ -43,7 +52,9 @@ defmodule HWeb.DynamicWorkbench do
   @spec pane_title(map()) :: String.t()
   def pane_title(%{"title" => title}) when is_binary(title) and title != "", do: title
   def pane_title(%{"kind" => "chat"}), do: "Chat"
-  def pane_title(%{"kind" => "sidebar"}), do: "Details"
+  def pane_title(%{"kind" => "sidebar"}), do: "Session details"
+  def pane_title(%{"kind" => "conversations"}), do: "Conversations"
+  def pane_title(%{"kind" => "inbox"}), do: "Sessions"
   def pane_title(%{"kind" => "file_browser"}), do: "Files"
 
   def pane_title(%{"kind" => "file_preview", "params" => %{"path" => path}})
@@ -60,6 +71,8 @@ defmodule HWeb.DynamicWorkbench do
   @spec pane_icon(String.t() | nil) :: atom()
   def pane_icon("chat"), do: :message_square
   def pane_icon("sidebar"), do: :panel_right
+  def pane_icon("conversations"), do: :git_branch
+  def pane_icon("inbox"), do: :inbox
   def pane_icon("file_browser"), do: :folder
   def pane_icon("file_preview"), do: :file_text
   def pane_icon("artifact"), do: :app_window
@@ -70,6 +83,7 @@ defmodule HWeb.DynamicWorkbench do
   attr :workspace, :map, required: true
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
+  attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   slot :pane, required: true
 
@@ -88,7 +102,7 @@ defmodule HWeb.DynamicWorkbench do
         root: ws["root"],
         floating: floating,
         active_pane_id: ws["active_pane_id"],
-        tiled_ids: tiled_ids,
+        tiled_count: length(tiled_ids),
         ordered_ids: ordered_ids,
         multi_pane?: multi_pane?,
         single_pane?: single_pane?
@@ -113,11 +127,12 @@ defmodule HWeb.DynamicWorkbench do
           :if={@root}
           node={@root}
           panes={@panes}
-          tiled_ids={@tiled_ids}
+          tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
           session_id={@session_id}
           conversation_id={@conversation_id}
+          review_file={@review_file}
           close_review_path={@close_review_path}
           pane_slot={@pane}
         />
@@ -128,9 +143,12 @@ defmodule HWeb.DynamicWorkbench do
           :for={float_entry <- @floating}
           float_entry={float_entry}
           pane={@panes[float_entry["pane_id"]]}
+          panes={@panes}
           active_pane_id={@active_pane_id}
           session_id={@session_id}
           conversation_id={@conversation_id}
+          review_file={@review_file}
+          close_review_path={@close_review_path}
           pane_slot={@pane}
         />
       </div>
@@ -140,11 +158,12 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :node, :map, required: true
   attr :panes, :map, required: true
-  attr :tiled_ids, :list, required: true
+  attr :tiled_count, :integer, default: 1
   attr :active_pane_id, :string, default: nil
   attr :single_pane?, :boolean, default: false
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
+  attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true
 
@@ -175,11 +194,12 @@ defmodule HWeb.DynamicWorkbench do
         <.split_node
           node={@first_node}
           panes={@panes}
-          tiled_ids={@tiled_ids}
+          tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
           session_id={@session_id}
           conversation_id={@conversation_id}
+          review_file={@review_file}
           close_review_path={@close_review_path}
           pane_slot={@pane_slot}
         />
@@ -204,11 +224,12 @@ defmodule HWeb.DynamicWorkbench do
         <.split_node
           node={@second_node}
           panes={@panes}
-          tiled_ids={@tiled_ids}
+          tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
           session_id={@session_id}
           conversation_id={@conversation_id}
+          review_file={@review_file}
           close_review_path={@close_review_path}
           pane_slot={@pane_slot}
         />
@@ -217,21 +238,33 @@ defmodule HWeb.DynamicWorkbench do
     """
   end
 
-  def split_node(%{node: %{"type" => "pane", "pane_id" => pane_id}} = assigns) do
+  def split_node(%{node: %{"type" => "pane", "pane_id" => pane_id} = leaf} = assigns) do
     pane = Map.get(assigns.panes, pane_id)
-    assigns = assign(assigns, pane_id: pane_id, pane: pane)
+
+    raw_tabs =
+      case leaf["tabs"] do
+        list when is_list(list) and list != [] -> list
+        _ -> [pane_id]
+      end
+
+    tabs = Enum.filter(raw_tabs, &Map.has_key?(assigns.panes, &1))
+    tabs = if tabs == [] and not is_nil(pane), do: [pane_id], else: tabs
+
+    assigns = assign(assigns, pane_id: pane_id, pane: pane, tabs: tabs)
 
     ~H"""
     <.pane_chrome
       :if={@pane}
       pane={@pane}
       panes={@panes}
-      tiled_ids={@tiled_ids}
+      tabs={@tabs}
+      tiled_count={@tiled_count}
       active?={@active_pane_id == @pane_id}
       single_pane?={@single_pane?}
       floating?={false}
       session_id={@session_id}
       conversation_id={@conversation_id}
+      review_file={@review_file}
       close_review_path={@close_review_path}
       pane_slot={@pane_slot}
     />
@@ -240,39 +273,64 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :pane, :map, required: true
   attr :panes, :map, default: %{}
-  attr :tiled_ids, :list, default: []
+  attr :tabs, :list, default: []
+  attr :tiled_count, :integer, default: 1
   attr :active?, :boolean, default: false
   attr :single_pane?, :boolean, default: false
   attr :floating?, :boolean, default: false
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
+  attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true
 
   def pane_chrome(assigns) do
     pane = assigns.pane
     pane_id = pane["id"]
+    panes = if map_size(assigns.panes) == 0, do: %{pane_id => pane}, else: assigns.panes
+    tabs = if assigns.tabs == [], do: [pane_id], else: assigns.tabs
+    multi_tab? = length(tabs) > 1
     title = pane_title(pane)
-    url_review? = get_in(pane, ["params", "url_review"]) == true
-    can_float? = not assigns.floating? and length(assigns.tiled_ids) > 1 and not url_review?
+    can_float? = not assigns.floating? and assigns.tiled_count > 1
     can_close? = pane["closable"] != false
-    other_tiled_ids = Enum.reject(assigns.tiled_ids, &(&1 == pane_id))
-    can_move? = not assigns.floating? and other_tiled_ids != [] and not url_review?
-    show_header? = not assigns.single_pane?
-    move_menu_id = "wb-move-menu-" <> dom_safe_id(pane_id)
+    show_header? = not assigns.single_pane? or multi_tab?
+
+    active_review_close_patch? =
+      review_close_patch?(pane, assigns.review_file, assigns.close_review_path)
+
+    tab_items =
+      Enum.flat_map(tabs, fn tab_id ->
+        case Map.get(panes, tab_id) do
+          %{} = tab_pane ->
+            [
+              %{
+                id: tab_id,
+                title: pane_title(tab_pane),
+                icon: pane_icon(tab_pane["kind"]),
+                active?: tab_id == pane_id,
+                closable?: tab_pane["closable"] != false,
+                review_close_patch?:
+                  review_close_patch?(tab_pane, assigns.review_file, assigns.close_review_path)
+              }
+            ]
+
+          _ ->
+            []
+        end
+      end)
 
     assigns =
       assign(assigns,
         pane_id: pane_id,
         title: title,
-        icon_name: pane_icon(pane["kind"]),
-        url_review?: url_review?,
+        tabs: tabs,
+        tab_items: tab_items,
+        tab_count: length(tab_items),
+        multi_tab?: multi_tab?,
         can_float?: can_float?,
         can_close?: can_close?,
-        can_move?: can_move?,
-        other_tiled_ids: other_tiled_ids,
         show_header?: show_header?,
-        move_menu_id: move_menu_id,
+        active_review_close_patch?: active_review_close_patch?,
         tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, pane_id, pane)
       )
 
@@ -287,6 +345,7 @@ defmodule HWeb.DynamicWorkbench do
       ]}
       data-pane-id={@pane_id}
       data-pane-kind={@pane["kind"]}
+      data-tab-count={@tab_count}
       data-active={to_string(@active?)}
       data-single-pane={to_string(@single_pane?)}
       phx-hook={if(not @floating?, do: "WorkbenchPaneDock")}
@@ -294,32 +353,55 @@ defmodule HWeb.DynamicWorkbench do
     >
       <header :if={@show_header?} class="wb-pane-header">
         <div
-          class={[
-            "wb-pane-title-group",
-            if(@floating?, do: "wb-float-drag-handle", else: "wb-pane-drag-handle")
-          ]}
-          draggable={if(not @floating? and not @url_review?, do: "true")}
-          data-drag-pane-id={@pane_id}
-          phx-click="wb_focus_pane"
-          phx-value-pane_id={@pane_id}
+          class={["wb-pane-tabs", @floating? && "wb-float-drag-handle"]}
+          role="tablist"
+          aria-label="Pane tabs"
         >
-          <.icon :if={not @url_review?} name={:grip_vertical} class="wb-drag-grip icon-xs muted" />
-          <.icon name={@icon_name} class="wb-pane-icon icon-xs muted" />
-          <span class="wb-pane-title" title={@title}>{@title}</span>
+          <div
+            :for={tab <- @tab_items}
+            class={["wb-tab", tab.active? && "is-active", not @floating? && "wb-pane-drag-handle"]}
+            draggable={if(not @floating?, do: "true")}
+            data-drag-pane-id={tab.id}
+            data-tab-pane-id={tab.id}
+          >
+            <button
+              type="button"
+              role="tab"
+              class="wb-tab-btn"
+              aria-selected={to_string(tab.active?)}
+              phx-click="wb_activate_tab"
+              phx-value-pane_id={tab.id}
+              title={tab.title}
+            >
+              <.icon name={tab.icon} class="wb-pane-icon icon-xs muted" />
+              <span class="wb-tab-title">{tab.title}</span>
+            </button>
+            <.link
+              :if={@multi_tab? and tab.closable? and tab.review_close_patch?}
+              id="close-session-file-review"
+              patch={@close_review_path}
+              replace
+              class="wb-tab-close"
+              aria-label={"Close " <> tab.title}
+              title="Close tab"
+            >
+              <.icon name={:x} class="icon-xs" />
+            </.link>
+            <button
+              :if={@multi_tab? and tab.closable? and not tab.review_close_patch?}
+              type="button"
+              class="wb-tab-close"
+              phx-click="wb_close_pane"
+              phx-value-pane_id={tab.id}
+              aria-label={"Close " <> tab.title}
+              title="Close tab"
+            >
+              <.icon name={:x} class="icon-xs" />
+            </button>
+          </div>
         </div>
 
         <div class="wb-pane-actions">
-          <button
-            :if={@can_move?}
-            type="button"
-            class="bar-button wb-pane-action"
-            popovertarget={@move_menu_id}
-            aria-label={"Move or dock " <> @title}
-            title="Move or dock pane"
-          >
-            <.icon name={:move} class="icon-xs" />
-          </button>
-
           <button
             :if={@can_float?}
             type="button"
@@ -356,7 +438,8 @@ defmodule HWeb.DynamicWorkbench do
           </.link>
 
           <.link
-            :if={@can_close? and @url_review? and is_binary(@close_review_path)}
+            :if={not @multi_tab? and @can_close? and @active_review_close_patch?}
+            id="close-session-file-review"
             patch={@close_review_path}
             replace
             class="bar-button wb-pane-action"
@@ -367,7 +450,7 @@ defmodule HWeb.DynamicWorkbench do
           </.link>
 
           <button
-            :if={@can_close? and not @url_review?}
+            :if={not @multi_tab? and @can_close? and not @active_review_close_patch?}
             type="button"
             class="bar-button wb-pane-action"
             phx-click="wb_close_pane"
@@ -378,71 +461,6 @@ defmodule HWeb.DynamicWorkbench do
             <.icon name={:x} class="icon-xs" />
           </button>
         </div>
-
-        <div
-          :if={@can_move?}
-          id={@move_menu_id}
-          class="app-menu wb-move-menu"
-          popover
-          aria-label={"Move " <> @title}
-        >
-          <div :for={target_id <- @other_tiled_ids} class="wb-move-target-group">
-            <div class="wb-menu-section-label">
-              Relative to {pane_title(@panes[target_id])}
-            </div>
-            <div class="wb-move-grid">
-              <button
-                type="button"
-                phx-click="wb_move_pane"
-                phx-value-pane_id={@pane_id}
-                phx-value-target_pane_id={target_id}
-                phx-value-side="left"
-                data-dismiss-menu
-              >
-                Left
-              </button>
-              <button
-                type="button"
-                phx-click="wb_move_pane"
-                phx-value-pane_id={@pane_id}
-                phx-value-target_pane_id={target_id}
-                phx-value-side="right"
-                data-dismiss-menu
-              >
-                Right
-              </button>
-              <button
-                type="button"
-                phx-click="wb_move_pane"
-                phx-value-pane_id={@pane_id}
-                phx-value-target_pane_id={target_id}
-                phx-value-side="top"
-                data-dismiss-menu
-              >
-                Top
-              </button>
-              <button
-                type="button"
-                phx-click="wb_move_pane"
-                phx-value-pane_id={@pane_id}
-                phx-value-target_pane_id={target_id}
-                phx-value-side="bottom"
-                data-dismiss-menu
-              >
-                Bottom
-              </button>
-              <button
-                type="button"
-                phx-click="wb_swap_panes"
-                phx-value-pane_id={@pane_id}
-                phx-value-target_pane_id={target_id}
-                data-dismiss-menu
-              >
-                Swap
-              </button>
-            </div>
-          </div>
-        </div>
       </header>
 
       <div class="wb-pane-body">
@@ -450,11 +468,12 @@ defmodule HWeb.DynamicWorkbench do
       </div>
 
       <div :if={not @floating?} class="wb-drop-zones" aria-hidden="true">
+        <div class="wb-drop-indicator wb-drop-tab">Add tab</div>
         <div class="wb-drop-indicator wb-drop-left">Dock left</div>
         <div class="wb-drop-indicator wb-drop-right">Dock right</div>
         <div class="wb-drop-indicator wb-drop-top">Dock top</div>
         <div class="wb-drop-indicator wb-drop-bottom">Dock bottom</div>
-        <div class="wb-drop-indicator wb-drop-center">Swap</div>
+        <div class="wb-drop-indicator wb-drop-center">Add tab</div>
       </div>
     </section>
     """
@@ -462,9 +481,12 @@ defmodule HWeb.DynamicWorkbench do
 
   attr :float_entry, :map, required: true
   attr :pane, :map, default: nil
+  attr :panes, :map, default: %{}
   attr :active_pane_id, :string, default: nil
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
+  attr :review_file, :string, default: nil
+  attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true
 
   def floating_window(assigns) do
@@ -503,11 +525,15 @@ defmodule HWeb.DynamicWorkbench do
     >
       <.pane_chrome
         pane={@pane}
+        panes={@panes}
+        tabs={[@pane_id]}
         active?={@active?}
         single_pane?={false}
         floating?={true}
         session_id={@session_id}
         conversation_id={@conversation_id}
+        review_file={@review_file}
+        close_review_path={@close_review_path}
         pane_slot={@pane_slot}
       />
       <div class="wb-resize-handle wb-resize-e" data-resize="e" aria-hidden="true"></div>
@@ -550,11 +576,12 @@ defmodule HWeb.DynamicWorkbench do
   def layout_menu(assigns) do
     ext_panes = assigns.extension_panes || Extensions.panes()
     presets = Map.get(assigns.workspace_presets, :presets, [])
-    default_preset_id = Map.get(assigns.workspace_presets, :default_preset_id, "default-chat")
+    default_preset_id = Map.get(assigns.workspace_presets, :default_preset_id, "default")
     active_preset_id = Map.get(assigns.workspace, "preset_id")
 
     assigns =
       assign(assigns,
+        builtin_add_panes: @builtin_add_panes,
         ext_panes: ext_panes,
         presets: presets,
         default_preset_id: default_preset_id,
@@ -572,39 +599,17 @@ defmodule HWeb.DynamicWorkbench do
       <div class="wb-menu-section">
         <div class="wb-menu-section-label">Add pane</div>
         <button
-          id="wb-add-files-pane"
+          :for={{id, kind, position, ratio, icon, label} <- @builtin_add_panes}
+          id={id}
           type="button"
           phx-click="wb_open_pane"
-          phx-value-kind="file_browser"
-          phx-value-position="left"
-          phx-value-ratio="0.24"
+          phx-value-kind={kind}
+          phx-value-position={position}
+          phx-value-ratio={ratio}
           data-dismiss-menu
         >
-          <.icon name={:folder} class="icon-xs" />
-          <span>File browser</span>
-        </button>
-        <button
-          id="wb-add-preview-pane"
-          type="button"
-          phx-click="wb_open_pane"
-          phx-value-kind="file_preview"
-          phx-value-position="right"
-          data-dismiss-menu
-        >
-          <.icon name={:file_text} class="icon-xs" />
-          <span>File preview</span>
-        </button>
-        <button
-          id="wb-add-sidebar-pane"
-          type="button"
-          phx-click="wb_open_pane"
-          phx-value-kind="sidebar"
-          phx-value-position="right"
-          phx-value-ratio="0.72"
-          data-dismiss-menu
-        >
-          <.icon name={:panel_right} class="icon-xs" />
-          <span>Session details</span>
+          <.icon name={icon} class="icon-xs" />
+          <span>{label}</span>
         </button>
         <button
           :for={ext_pane <- @ext_panes}
@@ -707,7 +712,17 @@ defmodule HWeb.DynamicWorkbench do
     """
   end
 
+  defp review_close_patch?(pane, review_file, close_review_path) do
+    pane["kind"] == "file_preview" and is_binary(review_file) and
+      get_in(pane, ["params", "path"]) == review_file and is_binary(close_review_path)
+  end
+
   defp collect_tiled_ids(nil), do: []
+
+  defp collect_tiled_ids(%{"type" => "pane", "tabs" => tabs})
+       when is_list(tabs) and tabs != [],
+       do: tabs
+
   defp collect_tiled_ids(%{"type" => "pane", "pane_id" => id}), do: [id]
 
   defp collect_tiled_ids(%{"type" => "split", "first" => first, "second" => second}) do
@@ -726,6 +741,20 @@ defmodule HWeb.DynamicWorkbench do
     %{}
     |> maybe_put_query("tab", params["tab"])
     |> maybe_put_query("commit", params["commit"])
+  end
+
+  defp pane_tab_query(%{"kind" => "inbox", "params" => params}) when is_map(params) do
+    subsessions =
+      case Map.fetch(params, "subsessions") do
+        {:ok, true} -> "true"
+        {:ok, false} -> "false"
+        _ -> nil
+      end
+
+    %{}
+    |> maybe_put_query("scope", params["scope"])
+    |> maybe_put_query("mode", params["mode"])
+    |> maybe_put_query("subsessions", subsessions)
   end
 
   defp pane_tab_query(_), do: %{}

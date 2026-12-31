@@ -1,8 +1,7 @@
 defmodule HWeb.SessionLive.ChromeComponents do
   @moduledoc """
   Stateless function components for `HWeb.SessionLive` top-level chrome:
-  application bar, session actions popover menu, running context pane, and
-  split-pane file review aside.
+  application bar, session actions popover menu, and running context pane.
   """
 
   use HWeb, :html
@@ -15,8 +14,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
   attr :inbox_neighbors, :map, default: nil
   attr :running_context_md, :string, default: nil
   attr :show_running_context_pane?, :boolean, default: false
-  attr :review_file, :string, default: nil
-  attr :sidebar_docked?, :boolean, default: false
 
   def session_app_bar(assigns) do
     title = PageTitle.session(assigns.session, assigns.session_id)
@@ -41,6 +38,8 @@ defmodule HWeb.SessionLive.ChromeComponents do
 
     ~H"""
     <Layouts.app_bar
+      id="session-app-bar"
+      hook="SessionTopBar"
       title={@title}
       section={:session}
       inbox_path={@inbox_path}
@@ -84,31 +83,14 @@ defmodule HWeb.SessionLive.ChromeComponents do
         >
           <.icon name={:ellipsis} />
         </button>
-        <button
-          id="session-details-button"
-          type="button"
-          class="bar-button"
-          aria-controls="session-details"
-          aria-expanded={to_string(@sidebar_docked?)}
-          data-session-sidebar-toggle
-          aria-label="Session sidebar"
-          title="Session sidebar"
-          hidden={not is_nil(@review_file) or @sidebar_docked?}
-        >
-          <.icon name={:panel_right} />
-        </button>
       </:actions>
     </Layouts.app_bar>
     """
   end
 
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
   attr :session, :map, default: nil
   attr :cwd_missing?, :boolean, default: false
   attr :run_active?, :boolean, default: false
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
 
   def session_actions_menu(assigns) do
     session = assigns.session
@@ -124,13 +106,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
           if(not is_nil(session) and CatalogState.marked_for_attention?(session),
             do: "Mark as read",
             else: "Mark for attention"
-          ),
-        review_path:
-          InboxFilter.review_path(
-            assigns.session_id,
-            assigns.inbox_filter,
-            assigns.from_inbox?,
-            assigns.conversation_id
           )
       )
 
@@ -160,9 +135,15 @@ defmodule HWeb.SessionLive.ChromeComponents do
       >
         <span>Tree</span><kbd>/tree</kbd>
       </button>
-      <.link :if={@can_review?} id="session-review-link" navigate={@review_path}>
+      <button
+        :if={@can_review?}
+        id="session-review-link"
+        type="button"
+        phx-click="wb_open_review_workbench"
+        data-dismiss-menu
+      >
         <span>Review files</span><kbd>/review</kbd>
-      </.link>
+      </button>
       <button
         :if={@can_triage_or_archive?}
         id="session-attention-toggle"
@@ -214,65 +195,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
         {Markdown.render(@markdown, @session_id)}
       </div>
     </section>
-    """
-  end
-
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
-  attr :review_file, :string, default: nil
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
-  attr :close_review_path, :string, required: true
-
-  def file_review_aside(assigns) do
-    full_review_path =
-      if assigns.review_file do
-        InboxFilter.review_path(
-          assigns.session_id,
-          assigns.inbox_filter,
-          assigns.from_inbox?,
-          assigns.conversation_id,
-          assigns.review_file
-        )
-      end
-
-    assigns = assign(assigns, :full_review_path, full_review_path)
-
-    ~H"""
-    <aside
-      :if={@review_file}
-      id="session-file-review"
-      class="session-file-pane"
-      data-review-file={@review_file}
-      aria-labelledby="session-file-review-title"
-    >
-      <header class="app-panel-header">
-        <h2 id="session-file-review-title" tabindex="-1">File review</h2>
-        <div class="session-file-actions">
-          <.link class="btn btn-sm" navigate={@full_review_path}>Open full review</.link>
-          <.link
-            id="close-session-file-review"
-            class="bar-button"
-            patch={@close_review_path}
-            replace
-            aria-label="Close file review"
-            title="Close file review"
-          >
-            <.icon name={:x} />
-          </.link>
-        </div>
-      </header>
-      <.live_component
-        module={HWeb.FilePane}
-        id="session-file-pane"
-        session_id={@session_id}
-        conversation_id={@conversation_id}
-        path={@review_file}
-        source="working"
-        source_label="Working file"
-        readonly?={true}
-      />
-    </aside>
     """
   end
 

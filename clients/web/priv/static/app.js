@@ -2,6 +2,7 @@ import {
   PaneSplitter,
   FollowTranscript,
   InboxBrowser,
+  SessionTopBar,
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating
@@ -78,6 +79,17 @@ import {installCopyButtons} from "./clipboard.js";
     target.closest("[data-panel-navigate]")?.closest("dialog")?.close();
   });
 
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Element)) return;
+    if (!event.target.closest("#session-file-review")) return;
+    if (document.querySelector("dialog[open], .app-menu:popover-open")) return;
+    const closeBtn = document.getElementById("close-session-file-review");
+    if (closeBtn) {
+      event.preventDefault();
+      closeBtn.click();
+    }
+  });
+
   function draftKey(el) {
     const sid = el.dataset.sessionId;
     const cid = el.dataset.conversationId;
@@ -88,6 +100,7 @@ import {installCopyButtons} from "./clipboard.js";
     PaneSplitter,
     FollowTranscript,
     InboxBrowser,
+    SessionTopBar,
     WorkbenchSplitter,
     WorkbenchPaneDock,
     WorkbenchFloating,
@@ -95,72 +108,6 @@ import {installCopyButtons} from "./clipboard.js";
     ReviewEditor,
     FilePanePresentation,
     DirectoryComplete,
-    SessionSidebar: {
-      mounted() {
-        const key = "hweb:session-sidebar";
-        this.sidebarEvents = new AbortController();
-        const {signal} = this.sidebarEvents;
-        let open = false;
-        try { open = localStorage.getItem(key) === "open"; } catch {}
-
-        const narrow = matchMedia("(max-width: 860px)");
-        const trigger = () => this.el.querySelector("#session-details-button");
-        let currentFile, reviewOpener;
-        this.renderSidebar = () => {
-          const pane = this.el.querySelector("#session-file-review.is-url-review");
-          const details = this.el.querySelector("#session-details");
-          const docked = details?.dataset?.paneDocked === "true";
-          const detailsOpen = !docked && open && !pane;
-          this.el.toggleAttribute("data-sidebar-open", detailsOpen);
-          if (details && !docked) details.hidden = !detailsOpen;
-          trigger()?.setAttribute("aria-expanded", String(docked || detailsOpen));
-
-          const file = pane?.dataset.reviewFile;
-          if (file && file !== currentFile) {
-            pane.querySelector("h2")?.focus({preventScroll: true});
-          } else if (!file && currentFile && !this.el.contains(document.activeElement)) {
-            const restore = reviewOpener?.isConnected ? reviewOpener : this.el.querySelector("#transcript-scroll");
-            restore?.focus({preventScroll: true});
-            reviewOpener = null;
-          }
-          currentFile = file;
-        };
-        const setOpen = (value, returnFocus = true) => {
-          open = value;
-          this.renderSidebar();
-          try { localStorage.setItem(key, open ? "open" : "closed"); } catch {}
-          if (!open && returnFocus) trigger().focus({preventScroll: true});
-        };
-        this.el.addEventListener("click", event => {
-          const reviewLink = event.target.closest("[data-review-link]");
-          if (reviewLink && event.button === 0 &&
-              !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-            reviewOpener = reviewLink;
-          }
-          if (event.target.closest("[data-session-sidebar-toggle]")) {
-            setOpen(!open);
-          } else if (open && narrow.matches && event.button === 0 &&
-              !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
-              event.target.closest("#session-sidebar-inbox-tree a[data-session-id], #sidebar-parent-lineage a")) {
-            setOpen(false, false);
-          }
-        }, {signal});
-        this.el.addEventListener("keydown", event => {
-          if (event.key === "Escape" && !event.defaultPrevented && event.target.closest("#session-file-review")) {
-            event.preventDefault();
-            this.el.querySelector("#close-session-file-review").click();
-          } else if (event.key === "Escape" && !event.defaultPrevented && open &&
-              event.target.closest("#session-details, #session-details-button") &&
-              !this.el.querySelector(".app-menu:popover-open")) {
-            event.preventDefault();
-            setOpen(false);
-          }
-        }, {signal});
-        this.renderSidebar();
-      },
-      updated() { this.renderSidebar(); },
-      destroyed() { this.sidebarEvents.abort(); }
-    },
     SessionTags: {
       mounted() {
         const input = this.el.elements.tags;

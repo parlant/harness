@@ -237,6 +237,25 @@ defmodule HWeb.ReviewLive.State do
     end
   end
 
+  @doc "Applies a `Backend.review_workspace/2` root-directory result (`changes?: false`) to `state`."
+  @spec apply_root_dir_result(t(), {:ok, map()} | {:error, term()}, boolean()) :: {t(), boolean()}
+  def apply_root_dir_result(%__MODULE__{} = state, result, archived?)
+      when is_boolean(archived?) do
+    case result do
+      {:ok, %{git: :not_git} = browser} ->
+        next = %__MODULE__{state | tab: "files", git_available?: false, browser_error: nil}
+        put_dir(next, "", 0, {:ok, browser}, archived?)
+
+      {:ok, browser} ->
+        next = %__MODULE__{state | tab: "files", browser_error: nil}
+        put_dir(next, "", 0, {:ok, browser}, browser.archived)
+
+      {:error, reason} ->
+        next = %__MODULE__{state | tab: "files", browser_error: FilePane.error_message(reason)}
+        put_dir(next, "", 0, {:error, reason}, archived?)
+    end
+  end
+
   @doc "Restores review browser state from a parsed `%ReviewNavigation{}` URL cursor."
   @spec restore_cursor(t(), String.t(), boolean(), ReviewNavigation.t()) :: {t(), boolean()}
   def restore_cursor(%__MODULE__{} = state, session_id, archived?, %ReviewNavigation{} = cursor)

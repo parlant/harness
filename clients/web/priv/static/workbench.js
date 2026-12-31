@@ -250,6 +250,74 @@ export const WORKBENCH_MIN_FLOAT_H = 180;
 export const WORKBENCH_MAX_FLOAT_W = 4000;
 export const WORKBENCH_MAX_FLOAT_H = 4000;
 
+export function computeTopBarProximity(clientY, barHeight = 49, radius = 10) {
+  if (!Number.isFinite(clientY) || clientY < 0 || clientY >= barHeight + radius) return 0;
+  if (clientY <= barHeight) return 1;
+  return Math.round(((barHeight + radius - clientY) / radius) * 1000) / 1000;
+}
+
+export const SessionTopBar = {
+  mounted() {
+    const el = this.el;
+    let rafId = null;
+    let lastY = Infinity;
+
+    const applyProximity = (p) => {
+      el.style?.setProperty?.("--bar-proximity", String(p));
+      el.toggleAttribute?.("data-bar-interactive", p > 0.05);
+    };
+
+    const measureAndApply = () => {
+      rafId = null;
+      const measured = el.getBoundingClientRect?.().height;
+      const barHeight = measured && measured > 0 ? measured : 49;
+      applyProximity(computeTopBarProximity(lastY, barHeight, 10));
+    };
+
+    this.onPointerMove = (e) => {
+      if (e.pointerType === "touch") return;
+      lastY = e.clientY;
+      if (rafId !== null) return;
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        let ranSync = false;
+        const id = globalThis.requestAnimationFrame(() => {
+          ranSync = true;
+          rafId = null;
+          measureAndApply();
+        });
+        rafId = ranSync ? null : id;
+      } else {
+        measureAndApply();
+      }
+    };
+
+    this.onPointerLeave = () => {
+      if (rafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastY = Infinity;
+      applyProximity(0);
+    };
+
+    this.cancelPendingRaf = () => {
+      if (rafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    globalThis.window?.addEventListener?.("pointermove", this.onPointerMove, { passive: true });
+    globalThis.document?.documentElement?.addEventListener?.("pointerleave", this.onPointerLeave);
+  },
+
+  destroyed() {
+    this.cancelPendingRaf?.();
+    globalThis.window?.removeEventListener?.("pointermove", this.onPointerMove);
+    globalThis.document?.documentElement?.removeEventListener?.("pointerleave", this.onPointerLeave);
+  }
+};
+
 export function clampSplitRatio(ratio) {
   const num = Number(ratio);
   if (!Number.isFinite(num)) return 0.5;
@@ -257,15 +325,18 @@ export function clampSplitRatio(ratio) {
   return Math.round(clamped * 10000) / 10000;
 }
 
-export function detectDropZone(clientX, clientY, rect) {
-  if (!rect || rect.width <= 0 || rect.height <= 0) return "center";
+export function detectDropZone(clientX, clientY, rect, headerBottom = null) {
+  if (!rect || rect.width <= 0 || rect.height <= 0) return "tab";
+  if ((headerBottom !== null && clientY <= headerBottom) || clientY - rect.top <= 34) {
+    return "tab";
+  }
   const relX = (clientX - rect.left) / rect.width;
   const relY = (clientY - rect.top) / rect.height;
-  if (relX < 0.25) return "left";
-  if (relX > 0.75) return "right";
-  if (relY < 0.25) return "top";
-  if (relY > 0.75) return "bottom";
-  return "center";
+  if (relX < 0.22) return "left";
+  if (relX > 0.78) return "right";
+  if (relY < 0.22) return "top";
+  if (relY > 0.78) return "bottom";
+  return "tab";
 }
 
 export function clampFloatingGeometry(geom, viewport) {
@@ -379,7 +450,7 @@ export const WorkbenchSplitter = {
   }
 };
 
-// HTML5 drag-to-dock & swap for tiled panes.
+// HTML5 drag-to-dock & drag-to-tab for tiled panes and internal pane tabs.
 export const WorkbenchPaneDock = {
   mounted() {
     const el = this.el;
@@ -389,8 +460,30 @@ export const WorkbenchPaneDock = {
       delete el.dataset.dropZone;
     };
 
+    const resolveZone = (e) => {
+      const rect = el.getBoundingClientRect?.();
+      const header = el.querySelector?.(".wb-pane-header");
+      const headerRect = header?.getBoundingClientRect?.();
+      const headerBottom = headerRect && headerRect.height > 0 ? headerRect.bottom : null;
+      return detectDropZone(e.clientX, e.clientY, rect, headerBottom);
+    };
+
+    const resolveTabIndex = (e) => {
+      const tabEl = e.target?.closest?.(".wb-tab[data-tab-pane-id]");
+      if (!tabEl || !el.contains?.(tabEl)) return null;
+      const tabs = Array.from(el.querySelectorAll?.(".wb-pane-tabs .wb-tab[data-tab-pane-id]") || []);
+      const idx = tabs.indexOf(tabEl);
+      return idx >= 0 ? idx : null;
+    };
+
+    const currentTabCount = () => {
+      const attrCount = Number(el.dataset.tabCount);
+      if (Number.isFinite(attrCount) && attrCount > 0) return attrCount;
+      return el.querySelectorAll?.(".wb-pane-tabs .wb-tab[data-tab-pane-id]")?.length || 1;
+    };
+
     this.onDragStart = (e) => {
-      const handle = e.target?.closest?.(".wb-pane-drag-handle");
+      const handle = e.target?.closest?.(".wb-tab[data-drag-pane-id], .wb-pane-drag-handle");
       if (!handle || !el.contains(handle)) return;
       const paneId = handle.dataset?.dragPaneId || el.dataset.paneId;
       if (!paneId) return;
@@ -410,8 +503,7 @@ export const WorkbenchPaneDock = {
       if (types.length > 0 && !types.includes(MIME) && !types.includes("text/plain")) return;
       e.preventDefault?.();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      const zone = detectDropZone(e.clientX, e.clientY, el.getBoundingClientRect?.());
-      el.dataset.dropZone = zone;
+      el.dataset.dropZone = resolveZone(e);
     };
 
     this.onDragLeave = (e) => {
@@ -420,15 +512,20 @@ export const WorkbenchPaneDock = {
     };
 
     this.onDrop = (e) => {
-      const zone = el.dataset.dropZone || detectDropZone(e.clientX, e.clientY, el.getBoundingClientRect?.());
+      const zone = el.dataset.dropZone || resolveZone(e);
       clearDropZone();
       const draggedId = e.dataTransfer?.getData?.(MIME) || e.dataTransfer?.getData?.("text/plain");
       const targetId = el.dataset.paneId;
-      if (!draggedId || !targetId || draggedId === targetId) return;
+      if (!draggedId || !targetId) return;
+      const tabCount = currentTabCount();
+      if (draggedId === targetId && tabCount <= 1) return;
       e.preventDefault?.();
       if (typeof this.pushEvent !== "function") return;
-      if (zone === "center") {
-        this.pushEvent("wb_swap_panes", { pane_id: draggedId, target_pane_id: targetId });
+      if (zone === "tab") {
+        const index = resolveTabIndex(e);
+        const payload = { pane_id: draggedId, target_pane_id: targetId };
+        if (index !== null) payload.index = index;
+        this.pushEvent("wb_tab_pane", payload);
       } else {
         this.pushEvent("wb_move_pane", {
           pane_id: draggedId,

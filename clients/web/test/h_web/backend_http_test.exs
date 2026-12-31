@@ -411,7 +411,7 @@ defmodule HWeb.BackendHTTPTest do
     assert {:ok, invm_list} = InVM.list_workspace_presets()
     assert {:ok, ^invm_list} = HTTP.list_workspace_presets(ctx.http_opts)
     assert {:ok, ^invm_list} = HTTP.list_workspace_presets(ctx.uds_opts)
-    assert invm_list.default_preset_id == "default-chat"
+    assert invm_list.default_preset_id == "default"
 
     {:ok, custom_layout} =
       H.WorkspaceLayout.apply_action(H.WorkspaceLayout.default(), %{
@@ -433,7 +433,7 @@ defmodule HWeb.BackendHTTPTest do
     assert saved.preset["id"] == "http-desk"
     assert saved.preset["name"] == "HTTP Desk"
     assert saved.preset["builtin"] == false
-    assert saved.default_preset_id == "default-chat"
+    assert saved.default_preset_id == "default"
 
     assert {:ok, %{default_preset_id: "http-desk"}} =
              HTTP.set_default_workspace_preset("http-desk", ctx.http_opts)
@@ -442,12 +442,12 @@ defmodule HWeb.BackendHTTPTest do
     assert {:ok, ^invm_after_default} = HTTP.list_workspace_presets(ctx.uds_opts)
     assert invm_after_default.default_preset_id == "http-desk"
 
-    assert {:ok, %{deleted_id: "http-desk", default_preset_id: "default-chat"}} =
+    assert {:ok, %{deleted_id: "http-desk", default_preset_id: "default"}} =
              HTTP.delete_workspace_preset("http-desk", ctx.http_opts)
 
     assert {:ok, invm_after_delete} = InVM.list_workspace_presets()
     assert {:ok, ^invm_after_delete} = HTTP.list_workspace_presets(ctx.http_opts)
-    assert invm_after_delete.default_preset_id == "default-chat"
+    assert invm_after_delete.default_preset_id == "default"
     refute Enum.any?(invm_after_delete.presets, &(&1["id"] == "http-desk"))
   end
 

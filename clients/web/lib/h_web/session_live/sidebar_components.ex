@@ -1,14 +1,15 @@
 defmodule HWeb.SessionLive.SidebarComponents do
   @moduledoc """
-  Stateless function components for the `HWeb.SessionLive` right-hand details
-  sidebar (`aside#session-details`), built-in sections, conversation branch
-  switcher rows, and extension sidebar slots.
+  Stateless function components for the modular `HWeb.SessionLive` details
+  pane (`aside#session-details`), built-in sections, conversation branch
+  switcher pane, and extension sidebar slots.
   """
 
   use HWeb, :html
 
   alias HWeb.{CatalogState, InboxComponents, InboxFilter}
-  alias HWeb.SessionLive.FolderNav
+
+  @excluded_sidebar_ids ["session-conversations", "session-inbox-switcher"]
 
   attr :sidebar_items, :list, required: true
   attr :sidebar_context, :map, required: true
@@ -23,57 +24,28 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :usage_summary, :string, default: nil
   attr :usage_details, :map, default: %{}
   attr :extension_status_summary, :string, default: ""
-  attr :conversations, :list, default: []
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
-  attr :folder_nav, FolderNav, required: true
   attr :error_banner, :string, default: nil
-  attr :docked?, :boolean, default: false
-  attr :show_dock_action?, :boolean, default: true
 
   def session_sidebar(assigns) do
+    visible_items =
+      Enum.reject(assigns.sidebar_items, fn item ->
+        item[:kind] == :builtin and item[:id] in @excluded_sidebar_ids
+      end)
+
+    assigns = assign(assigns, :visible_items, visible_items)
+
     ~H"""
     <aside
       id="session-details"
-      class={["session-sidebar", @docked? && "is-docked"]}
-      data-pane-docked={if(@docked?, do: "true")}
-      aria-labelledby="session-details-title"
-      hidden={not @docked?}
+      class="session-sidebar is-docked"
+      data-pane-docked="true"
+      aria-label="Session details"
     >
-      <header class="app-panel-header">
-        <h2 id="session-details-title">Session details</h2>
-        <div class="session-sidebar-header-actions">
-          <button
-            :if={not @docked? and @show_dock_action?}
-            id="session-details-dock-button"
-            type="button"
-            class="bar-button"
-            phx-click="wb_open_pane"
-            phx-value-kind="sidebar"
-            phx-value-position="right"
-            phx-value-ratio="0.72"
-            aria-label="Dock session sidebar as pane"
-            title="Dock as movable pane"
-          >
-            <.icon name={:columns_2} class="icon-xs" />
-          </button>
-          <button
-            :if={not @docked?}
-            type="button"
-            class="bar-button"
-            data-session-sidebar-toggle
-            aria-label="Close session sidebar"
-            title="Close"
-          >
-            <.icon name={:x} />
-          </button>
-        </div>
-      </header>
       <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
         {@error_banner}
       </p>
       <.sidebar_item
-        :for={item <- @sidebar_items}
+        :for={item <- @visible_items}
         item={item}
         sidebar_context={if(item[:kind] != :builtin, do: @sidebar_context)}
         session_id={@session_id}
@@ -87,12 +59,33 @@ defmodule HWeb.SessionLive.SidebarComponents do
         usage_summary={@usage_summary}
         usage_details={@usage_details}
         extension_status_summary={@extension_status_summary}
-        conversations={@conversations}
-        inbox_filter={@inbox_filter}
-        from_inbox?={@from_inbox?}
-        folder_nav={@folder_nav}
       />
     </aside>
+    """
+  end
+
+  attr :conversations, :list, default: []
+  attr :session_id, :string, required: true
+  attr :conversation_id, :string, required: true
+  attr :session, :map, default: nil
+  attr :inbox_filter, InboxFilter, required: true
+  attr :from_inbox?, :boolean, default: false
+
+  def conversations_pane(assigns) do
+    ~H"""
+    <div id="session-conversations-pane" class="wb-sidebar-pane">
+      <ul id="branches-list" class="branch-list">
+        <.conversation_branch_item
+          :for={conv <- @conversations}
+          conv={conv}
+          session_id={@session_id}
+          current_conversation_id={@conversation_id}
+          session={@session}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+        />
+      </ul>
+    </div>
     """
   end
 
@@ -109,10 +102,6 @@ defmodule HWeb.SessionLive.SidebarComponents do
   attr :usage_summary, :string, default: nil
   attr :usage_details, :map, default: %{}
   attr :extension_status_summary, :string, default: ""
-  attr :conversations, :list, default: []
-  attr :inbox_filter, InboxFilter, required: true
-  attr :from_inbox?, :boolean, default: false
-  attr :folder_nav, FolderNav, required: true
 
   def sidebar_item(%{item: %{kind: :builtin, id: "session-meta"}} = assigns) do
     ~H"""
@@ -203,54 +192,6 @@ defmodule HWeb.SessionLive.SidebarComponents do
         <.icon name={:settings} />
       </button>
     </section>
-    """
-  end
-
-  def sidebar_item(%{item: %{kind: :builtin, id: "session-conversations"}} = assigns) do
-    ~H"""
-    <div class="sidebar-section sidebar-divider">
-      <h3 class="section-title">Conversations</h3>
-      <ul id="branches-list" class="branch-list">
-        <.conversation_branch_item
-          :for={conv <- @conversations}
-          conv={conv}
-          session_id={@session_id}
-          current_conversation_id={@conversation_id}
-          session={@session}
-          inbox_filter={@inbox_filter}
-          from_inbox?={@from_inbox?}
-        />
-      </ul>
-    </div>
-    """
-  end
-
-  def sidebar_item(%{item: %{kind: :builtin, id: "session-inbox-switcher"}} = assigns) do
-    ~H"""
-    <div id="session-inbox-switcher" class="sidebar-section sidebar-divider">
-      <div class="sidebar-section-head">
-        <h3 class="section-title">Sessions in this folder</h3>
-        <button
-          :if={@folder_nav.subsessions_count > 0}
-          id="session-sidebar-subsessions-toggle"
-          type="button"
-          aria-pressed={to_string(@folder_nav.show_subsessions?)}
-          class={["inbox-pill inbox-pill-xs", @folder_nav.show_subsessions? && "is-active"]}
-          phx-click="toggle_folder_subsessions"
-        >
-          Subsessions <span class="inbox-pill-count mono">{@folder_nav.subsessions_count}</span>
-        </button>
-      </div>
-      <InboxComponents.workspace_tree
-        id="session-sidebar-inbox-tree"
-        groups={@folder_nav.groups}
-        current_session_id={@session_id}
-        inbox_filter={@folder_nav.filter}
-        compact={true}
-        show_workspace_header={false}
-        empty_message="No sessions in this folder."
-      />
-    </div>
     """
   end
 

@@ -81,6 +81,8 @@ defmodule HWeb.Layouts do
     """
   end
 
+  attr :id, :string, default: nil
+  attr :hook, :string, default: nil
   attr :title, :string, required: true
   attr :section, :any, required: true
   attr :inbox_path, :string, default: nil
@@ -102,7 +104,11 @@ defmodule HWeb.Layouts do
       )
 
     ~H"""
-    <header class={["app-bar", @section == :session && "app-bar-centered"]}>
+    <header
+      id={@id}
+      phx-hook={@hook}
+      class={["app-bar", @section == :session && "app-bar-centered"]}
+    >
       <button
         id="app-menu-button"
         type="button"

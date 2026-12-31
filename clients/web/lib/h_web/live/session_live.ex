@@ -111,6 +111,7 @@ defmodule HWeb.SessionLive do
         has_more: false,
         run_active?: false,
         extension_status: nil,
+        extension_status_loaded?: false,
         extension_status_summary: "",
         composer_text: "",
         composer_destination: Composer.composer_destination(session_id, cid, nil),
@@ -132,53 +133,57 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_params(%{"session_id" => sid} = params, _uri, socket) do
     url_cid = url_conversation_id(socket, params)
+    previous_sid = socket.assigns.session_id
     previous_url_cid = socket.assigns.url_conversation_id
+    previous_review_file = socket.assigns.review_file
     previous_inbox_ctx = {socket.assigns.from_inbox?, socket.assigns.inbox_filter}
     from_inbox? = params["from"] == "inbox"
     inbox_filter = InboxFilter.from_params(params)
+    next_review_file = if(ReviewPath.valid?(params["file"]), do: params["file"])
 
     socket =
       assign(socket,
         from_inbox?: from_inbox?,
         inbox_filter: inbox_filter,
         url_conversation_id: url_cid,
-        review_file: if(ReviewPath.valid?(params["file"]), do: params["file"])
+        review_file: next_review_file
       )
 
-    cond do
-      sid != socket.assigns.session_id ->
-        {:noreply, State.reset_for_session_switch(socket, sid, url_cid)}
+    socket =
+      cond do
+        sid != previous_sid ->
+          State.reset_for_session_switch(socket, sid, url_cid)
 
-      url_cid == previous_url_cid ->
-        # Query-only patches and catalog updates must not retarget an open transcript.
-        socket = State.recompute_catalog_assigns(socket)
+        url_cid == previous_url_cid ->
+          # Query-only patches and catalog updates must not retarget an open transcript.
+          socket = State.recompute_catalog_assigns(socket)
 
-        socket =
           if {from_inbox?, inbox_filter} != previous_inbox_ctx do
             State.restream_entries(socket)
           else
             socket
           end
 
-        {:noreply, socket}
+        is_nil(url_cid) ->
+          case Backend.get_session_detail(sid) do
+            {:ok, detail} ->
+              cid = CatalogState.resume_conversation_id(detail.session)
 
-      is_nil(url_cid) ->
-        case Backend.get_session_detail(sid) do
-          {:ok, detail} ->
-            cid = CatalogState.resume_conversation_id(detail.session)
+              socket
+              |> State.assign_session_detail(detail)
+              |> State.reset_for_conversation_switch(cid)
 
-            {:noreply,
-             socket
-             |> State.assign_session_detail(detail)
-             |> State.reset_for_conversation_switch(cid)}
+            {:error, reason} ->
+              assign(socket, :error_banner, State.format_error(reason))
+          end
 
-          {:error, reason} ->
-            {:noreply, assign(socket, :error_banner, State.format_error(reason))}
-        end
+        true ->
+          State.reset_for_conversation_switch(socket, url_cid)
+      end
 
-      true ->
-        {:noreply, State.reset_for_conversation_switch(socket, url_cid)}
-    end
+    prev_for_sync = if sid != previous_sid, do: nil, else: previous_review_file
+
+    {:noreply, SessionWorkbench.sync_url_review_file(socket, prev_for_sync, next_review_file)}
   end
 
   @impl true
@@ -210,6 +215,11 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_info({:workbench_open_file, payload}, socket) do
     SessionWorkbench.open_file_from_browser(socket, payload)
+  end
+
+  @impl true
+  def handle_info({:workspace_persist_error, reason}, socket) do
+    {:noreply, assign(socket, :error_banner, State.format_error(reason))}
   end
 
   @impl true

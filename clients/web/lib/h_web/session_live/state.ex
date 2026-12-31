@@ -184,6 +184,7 @@ defmodule HWeb.SessionLive.State do
       has_visible_message?: false,
       show_running_context_override: nil,
       extension_status: nil,
+      extension_status_loaded?: false,
       transcript: Transcript.new(session_id: session_id, conversation_id: cid),
       cursor_seq: nil,
       ephemeral_live: %{},
@@ -226,6 +227,7 @@ defmodule HWeb.SessionLive.State do
       error_banner: nil,
       info_banner: nil,
       extension_status: nil,
+      extension_status_loaded?: false,
       running_context: %{},
       has_visible_message?: false,
       show_running_context_override: nil
@@ -400,7 +402,7 @@ defmodule HWeb.SessionLive.State do
       end
 
     socket
-    |> assign(:extension_status, status)
+    |> assign(extension_status: status, extension_status_loaded?: true)
     |> sync_derived_assigns()
   end
 
@@ -444,6 +446,9 @@ defmodule HWeb.SessionLive.State do
   @spec apply_commit_frame(Phoenix.LiveView.Socket.t(), binary()) :: Phoenix.LiveView.Socket.t()
   def apply_commit_frame(socket, json) do
     case Transcript.apply_commit(socket.assigns.transcript, json) do
+      {:ok, [], next_t} ->
+        apply_empty_rows_commit(socket, next_t)
+
       {:ok, rows, next_t} ->
         socket
         |> stream_transcript_rows(rows, next_t)
@@ -669,8 +674,6 @@ defmodule HWeb.SessionLive.State do
 
     tags = Map.get(a.catalog.by_id[a.session_id] || a.session || %{}, :tags, [])
     workspace = Map.get(a, :workspace) || H.WorkspaceLayout.default()
-    effective_ws = Workbench.effective_workspace(workspace, a.review_file)
-    sidebar_pane_id = Workbench.open_sidebar_pane_id(effective_ws)
 
     assign(socket,
       profile: profile,
@@ -678,9 +681,7 @@ defmodule HWeb.SessionLive.State do
       show_running_context_pane?: show_context_pane?,
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
-      effective_workspace: effective_ws,
-      sidebar_docked?: not is_nil(sidebar_pane_id),
-      selected_preview_path: Workbench.selected_preview_path(effective_ws, a.review_file),
+      selected_preview_path: Workbench.selected_preview_path(workspace, a.review_file),
       usage_summary: usage_summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
       extension_status_summary: format_extension_status_summary(a.extension_status),
@@ -843,6 +844,30 @@ defmodule HWeb.SessionLive.State do
     end
   end
 
+  defp apply_empty_rows_commit(socket, next_t) do
+    compact =
+      next_t
+      |> Transcript.compact_assigns()
+      |> Map.delete(:committed_docs)
+
+    subagent_changed? = socket.assigns.transcript.subagent_rows != next_t.subagent_rows
+
+    if not subagent_changed? and workspace_echo_only?(socket.assigns, compact) do
+      assign(socket, transcript: next_t, cursor_seq: compact.cursor_seq)
+    else
+      socket
+      |> stream_transcript_rows([], next_t)
+      |> apply_transcript(next_t)
+    end
+  end
+
+  defp workspace_echo_only?(current, compact) do
+    Enum.all?(compact, fn
+      {:cursor_seq, _seq} -> true
+      {key, val} -> Map.get(current, key) == val
+    end)
+  end
+
   defp apply_transcript(socket, transcript) do
     assigns =
       transcript
@@ -866,7 +891,8 @@ defmodule HWeb.SessionLive.State do
       |> sync_derived_assigns()
       |> sync_open_reply_default()
 
-    if connected?(socket) and (model_changed? or is_nil(socket.assigns.extension_status)) do
+    if connected?(socket) and
+         (model_changed? or not Map.get(socket.assigns, :extension_status_loaded?, false)) do
       refresh_extension_status(socket)
     else
       socket

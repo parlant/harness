@@ -31,7 +31,7 @@ defmodule HWeb.DynamicWorkbenchTest do
     end
   end
 
-  test "opens file browser, file preview, sidebar, and extension panes dynamically and persists tiling/floating across reload",
+  test "renders default 4-pane modular workbench without duplicate headers, legacy drawer, or move menu, and supports tiling/floating persistence",
        ctx do
     File.write!(Path.join(ctx.projects_dir, "notes.md"), "# Dynamic Notes\n\nHello workbench.\n")
     File.mkdir_p!(Path.join(ctx.projects_dir, "src"))
@@ -75,10 +75,36 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
 
-    # Default single-pane chat is clean without redundant header chrome.
-    assert has_element?(view, "#session-workbench[data-multi-pane=false]")
+    # Default 4-pane modularized layout: chat + sidebar + conversations + inbox.
+    assert has_element?(view, "#session-workbench[data-multi-pane=true]")
+    assert has_element?(view, "#session-app-bar[phx-hook=SessionTopBar]")
     assert has_element?(view, "#session-layout-button[popovertarget=session-layout-menu]")
+    assert has_element?(view, "#wb-pane-chat[data-pane-kind=chat]")
+    assert has_element?(view, "#wb-pane-sidebar[data-pane-kind=sidebar]")
+    assert has_element?(view, "#wb-pane-conversations[data-pane-kind=conversations]")
+    assert has_element?(view, "#wb-pane-inbox[data-pane-kind=inbox]")
+
+    # No legacy slide-over drawer toggle, no 4-arrow move menu, no duplicate inner headers.
+    refute has_element?(view, "#session-details-button")
+    refute has_element?(view, "[data-session-sidebar-toggle]")
+    refute has_element?(view, ".wb-move-menu")
+    refute has_element?(view, ~s(button[title="Move or dock pane"]))
+    refute has_element?(view, "aside#session-details header")
+    refute has_element?(view, "#session-conversations-pane h3")
+    refute has_element?(view, "#session-inbox-switcher h3")
+
+    # Layout menu lists all modular and extension panes.
+    assert has_element?(view, "#wb-add-files-pane")
+    assert has_element?(view, "#wb-add-preview-pane")
+    assert has_element?(view, "#wb-add-sidebar-pane")
+    assert has_element?(view, "#wb-add-conversations-pane")
+    assert has_element?(view, "#wb-add-inbox-pane")
     assert has_element?(view, "#wb-add-ext-acme-board-board", "Task Board")
+
+    # Switch to Focused Chat preset for clean single-pane mode without pane headers.
+    view |> element("#wb-preset-focused-chat") |> render_click()
+    assert has_element?(view, "#session-workbench[data-multi-pane=false]")
+    refute has_element?(view, "#wb-pane-chat .wb-pane-header")
 
     # Open file browser pane via Layout menu.
     view |> element("#wb-add-files-pane") |> render_click()
@@ -96,11 +122,10 @@ defmodule HWeb.DynamicWorkbenchTest do
         has_element?(view, ~s(#session-file-review[data-review-file="notes.md"]))
     end)
 
-    # Open sidebar as a dynamic pane (hides duplicate drawer, keeps #session-details single).
+    # Open sidebar as a dynamic pane.
     view |> element("#wb-add-sidebar-pane") |> render_click()
     assert has_element?(view, "#wb-pane-sidebar[data-pane-kind=sidebar]")
-    assert has_element?(view, "#wb-pane-sidebar aside#session-details:not([hidden])")
-    assert has_element?(view, "#session-details-button[hidden]")
+    assert has_element?(view, "#wb-pane-sidebar aside#session-details")
 
     # Open function-component and LiveComponent extension panes.
     view |> element("#wb-add-ext-acme-board-board") |> render_click()
@@ -161,14 +186,180 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(reloaded, ~s(#wb-float-preview[data-x="140"][data-w="700"]))
     assert has_element?(reloaded, ~s(#wb-splitter-#{split_id}[data-ratio="0.33"]))
 
-    # Dock floating pane back into tiled tree and close a pane.
+    # Dock floating pane back into tiled tree and close sidebar pane completely.
     render_hook(reloaded, "wb_dock_pane", %{"pane_id" => "preview", "side" => "right"})
     refute has_element?(reloaded, "#wb-float-preview")
     assert has_element?(reloaded, "#wb-pane-preview[data-pane-kind=file_preview]")
 
     render_hook(reloaded, "wb_close_pane", %{"pane_id" => "sidebar"})
     refute has_element?(reloaded, "#wb-pane-sidebar")
-    assert has_element?(reloaded, "aside#session-details[hidden]")
+    refute has_element?(reloaded, "aside#session-details")
+  end
+
+  test "supports per-pane internal tabs: tabbing panes together, switching tabs, closing one tab, and detaching a tab",
+       ctx do
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+    sid = session.session_id
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+
+    # Tab "conversations" into "sidebar" leaf group.
+    render_hook(view, "wb_tab_pane", %{
+      "pane_id" => "conversations",
+      "target_pane_id" => "sidebar"
+    })
+
+    # Active tab is now "conversations", with both tabs visible in the same header.
+    assert has_element?(view, ~s(#wb-pane-conversations[data-tab-count="2"]))
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="sidebar"]))
+    assert has_element?(view, ~s(.wb-tab.is-active[data-tab-pane-id="conversations"]))
+    assert has_element?(view, "#wb-pane-conversations #branches-list")
+
+    # Click the "sidebar" tab to activate it.
+    view
+    |> element(~s(.wb-tab[data-tab-pane-id="sidebar"] .wb-tab-btn))
+    |> render_click()
+
+    assert has_element?(view, ~s(#wb-pane-sidebar[data-tab-count="2"]))
+    assert has_element?(view, ~s(.wb-tab.is-active[data-tab-pane-id="sidebar"]))
+    assert has_element?(view, "#wb-pane-sidebar aside#session-details")
+
+    # Tab "inbox" into the same leaf too (now 3 tabs: sidebar, conversations, inbox).
+    render_hook(view, "wb_tab_pane", %{
+      "pane_id" => "inbox",
+      "target_pane_id" => "sidebar"
+    })
+
+    assert has_element?(view, ~s(#wb-pane-inbox[data-tab-count="3"]))
+
+    # Detach "inbox" back out to the bottom via wb_move_pane.
+    render_hook(view, "wb_move_pane", %{
+      "pane_id" => "inbox",
+      "target_pane_id" => "sidebar",
+      "side" => "bottom"
+    })
+
+    assert has_element?(view, ~s(#wb-pane-inbox[data-tab-count="1"]))
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="conversations"]))
+
+    # Close only the "conversations" tab without collapsing "sidebar".
+    view
+    |> element(~s(.wb-tab[data-tab-pane-id="conversations"] .wb-tab-close))
+    |> render_click()
+
+    refute has_element?(view, ~s(.wb-tab[data-tab-pane-id="conversations"]))
+    assert has_element?(view, ~s(#wb-pane-sidebar[data-tab-count="1"]))
+    assert has_element?(view, "#wb-pane-sidebar aside#session-details")
+
+    # Reload and verify tab removal persisted.
+    {:ok, reloaded, _} = live(conn, ~p"/sessions/#{sid}")
+    refute has_element?(reloaded, "#wb-pane-conversations")
+    assert has_element?(reloaded, "#wb-pane-sidebar")
+    assert has_element?(reloaded, "#wb-pane-inbox")
+  end
+
+  test "inbox pane filters between this folder and all folders, switches triage modes, and persists params",
+       ctx do
+    other_dir = Path.join(ctx.tmp_root, "other-project")
+    File.mkdir_p!(other_dir)
+
+    {:ok, %{session: current}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "Current Work"}, ctx.daemon_opts)
+
+    {:ok, %{session: peer}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "Peer In Folder"}, ctx.daemon_opts)
+
+    {:ok, %{session: elsewhere}} =
+      Daemon.create_session(%{cwd: other_dir, title: "Elsewhere Session"}, ctx.daemon_opts)
+
+    {:ok, _} =
+      Daemon.triage_session(peer.session_id, %{"needs_attention" => true}, ctx.daemon_opts)
+
+    {:ok, _} =
+      Daemon.triage_session(elsewhere.session_id, %{"needs_attention" => false}, ctx.daemon_opts)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{current.session_id}")
+
+    # Default inbox pane is scoped to "folder" and mode "all".
+    assert has_element?(
+             view,
+             ~s(#session-inbox-switcher[data-inbox-scope="folder"][data-inbox-mode="all"])
+           )
+
+    assert has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{current.session_id}"])
+           )
+
+    assert has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{peer.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{elsewhere.session_id}"])
+           )
+
+    # Switch to "All folders" scope — elsewhere session appears with workspace header.
+    view |> element("#inbox-scope-all") |> render_click()
+    assert has_element?(view, ~s(#session-inbox-switcher[data-inbox-scope="all"]))
+
+    assert has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{elsewhere.session_id}"])
+           )
+
+    # Switch mode to "Attention" — only attention-marked peer session matches.
+    view |> element("#inbox-mode-attention") |> render_click()
+    assert has_element?(view, ~s(#session-inbox-switcher[data-inbox-mode="attention"]))
+
+    assert has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{peer.session_id}"])
+           )
+
+    refute has_element?(
+             view,
+             ~s(#session-sidebar-inbox-tree a[data-session-id="#{elsewhere.session_id}"])
+           )
+
+    # Reload and verify inbox pane params persisted.
+    {:ok, reloaded, _} = live(conn, ~p"/sessions/#{current.session_id}")
+
+    assert has_element?(
+             reloaded,
+             ~s(#session-inbox-switcher[data-inbox-scope="all"][data-inbox-mode="attention"])
+           )
+  end
+
+  test "Review files menu button and /review slash command open review workbench panes in-place",
+       ctx do
+    File.write!(Path.join(ctx.projects_dir, "README.md"), "# Readme\n")
+    {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
+    sid = session.session_id
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+    refute has_element?(view, "#wb-pane-files")
+    refute has_element?(view, "#wb-pane-preview")
+
+    # Clicking #session-review-link opens file_browser + file_preview panes inside the session workbench.
+    view |> element("#session-review-link") |> render_click()
+    assert has_element?(view, "#wb-pane-files[data-pane-kind=file_browser]")
+    assert has_element?(view, "#wb-pane-preview[data-pane-kind=file_preview]")
+    assert has_element?(view, ~s(#wb-pane-files button[phx-value-path="README.md"]))
+
+    # Reset back to default and verify bare `/review` slash command opens the workbench panes in-place too.
+    view |> element("#wb-reset-layout") |> render_click()
+    refute has_element?(view, "#wb-pane-files")
+    refute has_element?(view, "#wb-pane-preview")
+
+    view |> form("#composer-form", %{content: "/review"}) |> render_submit()
+    assert has_element?(view, "#wb-pane-files[data-pane-kind=file_browser]")
+    assert has_element?(view, "#wb-pane-preview[data-pane-kind=file_preview]")
   end
 
   test "live workspace commands and H.Tools.Workspace update connected SessionLive over PubSub without reload",
@@ -271,20 +462,23 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(next_view, "#wb-pane-chat[data-pane-kind=chat]")
     assert has_element?(next_view, "#wb-pane-sidebar[data-pane-kind=sidebar]")
 
-    # Delete the custom preset and verify default falls back to built-in default-chat.
+    # Delete the custom preset and verify default falls back to built-in "default".
     view |> element("#wb-preset-delete-my-coding-desk") |> render_click()
     refute has_element?(view, "#wb-preset-my-coding-desk")
 
-    assert {:ok, %{default_preset_id: "default-chat"}} =
+    assert {:ok, %{default_preset_id: "default"}} =
              WorkspacePresets.list_presets(ctx.daemon_opts)
 
-    # Reset layout restores single-pane chat.
+    # Reset layout restores the 4-pane default layout.
     view |> element("#wb-reset-layout") |> render_click()
-    assert has_element?(view, "#session-workbench[data-multi-pane=false]")
-    assert WorkspaceLayout.from_doc(nil)["preset_id"] == "default-chat"
+    assert has_element?(view, "#session-workbench[data-multi-pane=true]")
+    assert has_element?(view, "#wb-pane-sidebar[data-pane-kind=sidebar]")
+    assert has_element?(view, "#wb-pane-conversations[data-pane-kind=conversations]")
+    assert has_element?(view, "#wb-pane-inbox[data-pane-kind=inbox]")
+    assert WorkspaceLayout.from_doc(nil)["preset_id"] == "default"
   end
 
-  test "exclusive browser tab (PaneLive) renders preview, files, sidebar, chat, and receives live updates",
+  test "exclusive browser tab (PaneLive) renders preview, files, sidebar, conversations, inbox, chat, and receives live updates",
        ctx do
     File.write!(Path.join(ctx.projects_dir, "notes.md"), "# Tab Notes\n\nLive sync.\n")
     {:ok, %{session: session}} = Daemon.create_session(%{cwd: ctx.projects_dir}, ctx.daemon_opts)
@@ -320,10 +514,23 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     assert has_element?(files_view, ~s(#session-file-review[data-review-file="notes.md"]))
 
-    # Sidebar tab renders session details interactively.
+    # Sidebar tab renders session details interactively without duplicate header.
     {:ok, sidebar_view, _} = live(conn, ~p"/sessions/#{sid}/panes/sidebar")
-    assert has_element?(sidebar_view, "aside#session-details:not([hidden])")
+    assert has_element?(sidebar_view, "aside#session-details")
+    refute has_element?(sidebar_view, "aside#session-details header")
     assert has_element?(sidebar_view, "#session-details .session-id-label", "id: #{sid}")
+
+    # Conversations tab renders branches list.
+    {:ok, conv_view, _} = live(conn, ~p"/sessions/#{sid}/panes/conversations")
+    assert has_element?(conv_view, "#pane-exclusive[data-pane-id=conversations]")
+    assert has_element?(conv_view, "#session-conversations-pane #branches-list")
+
+    # Inbox tab renders sessions switcher and supports scope toggling.
+    {:ok, inbox_view, _} = live(conn, ~p"/sessions/#{sid}/panes/inbox")
+    assert has_element?(inbox_view, "#pane-exclusive[data-pane-id=inbox]")
+    assert has_element?(inbox_view, ~s(#session-inbox-switcher[data-inbox-scope="folder"]))
+    inbox_view |> element("#inbox-scope-all") |> render_click()
+    assert has_element?(inbox_view, ~s(#session-inbox-switcher[data-inbox-scope="all"]))
 
     # Chat tab receives live conversation commits over PubSub.
     {:ok, chat_view, _} = live(conn, ~p"/sessions/#{sid}/conversations/1/panes/chat")

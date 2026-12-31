@@ -354,7 +354,10 @@ defmodule HWeb.SessionLiveTest do
       ~p"/sessions/#{sid}/conversations/1?#{%{file: path, from: "inbox", tag: "release"}}"
     )
 
-    assert has_element?(view, "#session-file-review", "File review")
+    assert has_element?(view, ~s(#wb-pane-preview[data-pane-kind=file_preview]))
+    assert has_element?(view, "#wb-pane-preview .wb-tab-title", "field notes.md")
+    assert has_element?(view, ~s(#session-file-review[data-review-file="#{path}"]))
+    refute has_element?(view, "#session-file-review h2")
     assert has_element?(view, "#entries-stream .entry-user", "Show me the field notes")
     assert has_element?(view, "#session-file-review a", "Open full review")
     refute has_element?(view, "#session-file-review [data-review=save]:not([disabled])")
@@ -558,16 +561,22 @@ defmodule HWeb.SessionLiveTest do
       live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{session.session_id}")
 
     assert has_element?(view, ".app-bar h1", "Release notes")
+    assert has_element?(view, "#session-app-bar[phx-hook=SessionTopBar]")
     assert has_element?(view, ~s(.app-bar button[popovertarget="app-menu"]))
+    assert has_element?(view, ~s(.app-bar button[popovertarget="session-layout-menu"]))
     assert has_element?(view, ~s(.app-bar button[popovertarget="session-actions"]))
+    refute has_element?(view, "#session-details-button")
+    refute has_element?(view, "[data-session-sidebar-toggle]")
 
     assert has_element?(
              view,
-             ~s(.app-bar button[aria-controls="session-details"][aria-expanded="false"])
+             "#wb-pane-sidebar aside#session-details:not([hidden]) #session-tags-form"
            )
 
-    assert has_element?(view, "aside#session-details[hidden] #session-tags-form")
-    assert has_element?(view, "aside#session-details header + #session-agent")
+    refute has_element?(view, "aside#session-details header")
+    assert has_element?(view, "aside#session-details #session-agent")
+    assert has_element?(view, "#wb-pane-conversations #branches-list")
+    assert has_element?(view, "#wb-pane-inbox #session-inbox-switcher")
     refute has_element?(view, "#session-agent h3")
 
     assert has_element?(

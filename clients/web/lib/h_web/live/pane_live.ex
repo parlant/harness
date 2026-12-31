@@ -127,6 +127,7 @@ defmodule HWeb.PaneLive do
         has_more: false,
         run_active?: false,
         extension_status: nil,
+        extension_status_loaded?: false,
         extension_status_summary: "",
         composer_text: "",
         composer_destination: Composer.composer_destination(session_id, cid, nil),
@@ -243,6 +244,20 @@ defmodule HWeb.PaneLive do
      socket
      |> assign(:show_running_context_override, not socket.assigns.show_running_context_pane?)
      |> State.sync_derived_assigns()}
+  end
+
+  @impl true
+  def handle_event("new_session", _params, socket), do: Commands.new_session(socket, :keep_draft)
+
+  @impl true
+  def handle_event("wb_inbox_pane_param", params, socket) when is_map(params) do
+    next_query =
+      socket.assigns.pane_query
+      |> maybe_merge_query("scope", params["scope"], ~w(folder all))
+      |> maybe_merge_query("mode", params["mode"], ~w(all inbox attention running archived))
+      |> maybe_merge_query("subsessions", params["subsessions"], ~w(true false))
+
+    {:noreply, socket |> assign(:pane_query, next_query) |> sync_pane_assigns()}
   end
 
   @impl true
@@ -574,8 +589,23 @@ defmodule HWeb.PaneLive do
   end
 
   defp extract_pane_query(params) when is_map(params) do
-    Map.take(params, ["path", "source", "tab", "commit", "readonly"])
+    Map.take(params, [
+      "path",
+      "source",
+      "tab",
+      "commit",
+      "readonly",
+      "scope",
+      "mode",
+      "subsessions"
+    ])
   end
+
+  defp maybe_merge_query(query, key, val, allowed) when is_binary(val) do
+    if val in allowed, do: Map.put(query, key, val), else: query
+  end
+
+  defp maybe_merge_query(query, _key, _val, _allowed), do: query
 
   defp apply_query_overrides(%{"kind" => "file_preview"} = pane, query) do
     overrides = build_preview_params(query)
@@ -597,6 +627,14 @@ defmodule HWeb.PaneLive do
       else: Map.put(pane, "params", Map.merge(pane["params"] || %{}, overrides))
   end
 
+  defp apply_query_overrides(%{"kind" => "inbox"} = pane, query) do
+    overrides = build_inbox_params(query)
+
+    if map_size(overrides) == 0,
+      do: pane,
+      else: Map.put(pane, "params", Map.merge(pane["params"] || %{}, overrides))
+  end
+
   defp apply_query_overrides(pane, _query), do: pane
 
   defp virtual_pane("chat", _query),
@@ -606,7 +644,36 @@ defmodule HWeb.PaneLive do
     do: %{"id" => id, "kind" => "chat", "title" => "Chat", "params" => %{}}
 
   defp virtual_pane("sidebar", _query),
-    do: %{"id" => "sidebar", "kind" => "sidebar", "title" => "Details", "params" => %{}}
+    do: %{"id" => "sidebar", "kind" => "sidebar", "title" => "Session details", "params" => %{}}
+
+  defp virtual_pane("conversations", _query),
+    do: %{
+      "id" => "conversations",
+      "kind" => "conversations",
+      "title" => "Conversations",
+      "params" => %{}
+    }
+
+  defp virtual_pane("conversations:" <> _ = id, _query),
+    do: %{"id" => id, "kind" => "conversations", "title" => "Conversations", "params" => %{}}
+
+  defp virtual_pane("inbox", query) do
+    %{
+      "id" => "inbox",
+      "kind" => "inbox",
+      "title" => "Sessions",
+      "params" => Map.merge(%{"scope" => "folder", "mode" => "all"}, build_inbox_params(query))
+    }
+  end
+
+  defp virtual_pane("inbox:" <> _ = id, query) do
+    %{
+      "id" => id,
+      "kind" => "inbox",
+      "title" => "Sessions",
+      "params" => Map.merge(%{"scope" => "folder", "mode" => "all"}, build_inbox_params(query))
+    }
+  end
 
   defp virtual_pane(id, query) when id in ["files", "file_browser"] do
     %{
@@ -688,6 +755,25 @@ defmodule HWeb.PaneLive do
     %{}
     |> State.maybe_put("tab", tab)
     |> State.maybe_put("commit", commit)
+  end
+
+  defp build_inbox_params(query) do
+    scope = if query["scope"] in ["folder", "all"], do: query["scope"]
+
+    mode =
+      if query["mode"] in ["all", "inbox", "attention", "running", "archived"], do: query["mode"]
+
+    subsessions =
+      case query["subsessions"] do
+        "true" -> true
+        "false" -> false
+        _ -> nil
+      end
+
+    %{}
+    |> State.maybe_put("scope", scope)
+    |> State.maybe_put("mode", mode)
+    |> State.maybe_put("subsessions", subsessions)
   end
 
   defp url_conversation_id(%{assigns: %{live_action: :conversation}}, params),

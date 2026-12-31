@@ -47,17 +47,14 @@ defmodule HWeb.SessionLive.PaneComponents do
   attr :session_id, :string, required: true
   attr :conversation_id, :string, required: true
   attr :session, :map, default: nil
-  attr :review_file, :string, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
-  attr :close_review_path, :string, default: nil
   attr :show_open_browser_button?, :boolean, default: true
 
   def file_preview_pane(assigns) do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "preview"
-    url_review? = params["url_review"] == true
     raw_path = params["path"]
     path = if is_binary(raw_path) and ReviewPath.valid?(raw_path), do: raw_path
     source = non_empty(params["source"]) || "working"
@@ -66,7 +63,7 @@ defmodule HWeb.SessionLive.PaneComponents do
       non_empty(params["alternate_source"]) || if(source == "working", do: "head")
 
     archived? = session_archived?(assigns.session)
-    readonly? = url_review? or params["readonly"] == true or archived? or source != "working"
+    readonly? = params["readonly"] == true or archived? or source != "working"
 
     full_review_path =
       if path do
@@ -79,16 +76,13 @@ defmodule HWeb.SessionLive.PaneComponents do
         )
       end
 
-    primary_review_dom? =
-      url_review? or (pane_id == "preview" and is_nil(assigns.review_file))
-
+    primary_review_dom? = pane_id == "preview"
     dom_id = dom_safe_id(pane_id)
 
     assigns =
       assign(assigns,
         pane_id: pane_id,
         dom_id: dom_id,
-        url_review?: url_review?,
         primary_review_dom?: primary_review_dom?,
         path: path,
         source: source,
@@ -99,7 +93,7 @@ defmodule HWeb.SessionLive.PaneComponents do
         deleted?: params["deleted"] == true,
         archived?: archived?,
         readonly?: readonly?,
-        poll?: source == "working" and not archived? and not url_review?,
+        poll?: source == "working" and not archived? and not readonly?,
         full_review_path: full_review_path
       )
 
@@ -107,28 +101,11 @@ defmodule HWeb.SessionLive.PaneComponents do
     <aside
       :if={@path}
       id={if(@primary_review_dom?, do: "session-file-review", else: "wb-file-preview-" <> @dom_id)}
-      class={["session-file-pane wb-file-preview-pane", @url_review? && "is-url-review"]}
+      class="session-file-pane wb-file-preview-pane"
       data-review-file={@path}
       aria-labelledby={if(@primary_review_dom?, do: "session-file-review-title")}
     >
-      <header :if={@url_review?} class="app-panel-header">
-        <h2 id="session-file-review-title" tabindex="-1">File review</h2>
-        <div class="session-file-actions">
-          <.link class="btn btn-sm" navigate={@full_review_path}>Open full review</.link>
-          <.link
-            id="close-session-file-review"
-            class="bar-button"
-            patch={@close_review_path}
-            replace
-            aria-label="Close file review"
-            title="Close file review"
-          >
-            <.icon name={:x} />
-          </.link>
-        </div>
-      </header>
-
-      <div :if={not @url_review?} class="wb-preview-subbar">
+      <div class="wb-preview-subbar">
         <span
           :if={@primary_review_dom?}
           id="session-file-review-title"
@@ -146,7 +123,7 @@ defmodule HWeb.SessionLive.PaneComponents do
 
       <.live_component
         module={FilePane}
-        id={if(@url_review?, do: "session-file-pane", else: "wb-file-pane-" <> @dom_id)}
+        id={"wb-file-pane-" <> @dom_id}
         session_id={@session_id}
         conversation_id={@conversation_id}
         path={@path}

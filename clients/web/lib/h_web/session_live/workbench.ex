@@ -1,16 +1,18 @@
 defmodule HWeb.SessionLive.Workbench do
   @moduledoc """
-  Dynamic workbench state projection, preset management, and `"workspace"`
-  command dispatch for `HWeb.SessionLive`.
+  Dynamic workbench state projection, preset management, optimistic layout
+  updates, and `"workspace"` command dispatch for `HWeb.SessionLive`.
   """
 
   import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.LiveView, only: [connected?: 1]
 
   alias H.{WorkspaceLayout, WorkspacePresets}
   alias HWeb.{Backend, ReviewPath}
   alias HWeb.SessionLive.{Commands, State}
 
-  @url_review_pane_id "url-review"
+  @valid_inbox_scopes ~w(folder all)
+  @valid_inbox_modes ~w(all inbox attention running archived)
 
   @doc "Returns the initial preset catalog (`%{default_preset_id, presets}`)."
   @spec load_presets() :: %{default_preset_id: String.t(), presets: [map()]}
@@ -20,65 +22,9 @@ defmodule HWeb.SessionLive.Workbench do
         %{default_preset_id: default_id, presets: presets}
 
       _ ->
-        %{default_preset_id: "default-chat", presets: WorkspacePresets.builtin_presets()}
+        %{default_preset_id: "default", presets: WorkspacePresets.builtin_presets()}
     end
   end
-
-  @doc """
-  Computes the effective workspace layout for rendering, overlaying an
-  ephemeral read-only URL `?file=...` review pane when `review_file` is active.
-  """
-  @spec effective_workspace(map(), String.t() | nil) :: map()
-  def effective_workspace(workspace, nil), do: WorkspaceLayout.from_doc(workspace)
-
-  def effective_workspace(workspace, review_file) when is_binary(review_file) do
-    base = WorkspaceLayout.from_doc(workspace)
-
-    if ReviewPath.valid?(review_file) do
-      pane = %{
-        "id" => @url_review_pane_id,
-        "kind" => "file_preview",
-        "title" => "File review",
-        "closable" => true,
-        "params" => %{
-          "path" => review_file,
-          "source" => "working",
-          "readonly" => true,
-          "url_review" => true
-        }
-      }
-
-      next_root = %{
-        "type" => "split",
-        "id" => "split-url-review",
-        "direction" => "row",
-        "ratio" => 0.54,
-        "first" => base["root"],
-        "second" => %{
-          "type" => "pane",
-          "id" => "leaf-" <> @url_review_pane_id,
-          "pane_id" => @url_review_pane_id
-        }
-      }
-
-      base
-      |> Map.put("panes", Map.put(base["panes"], @url_review_pane_id, pane))
-      |> Map.put("root", next_root)
-    else
-      base
-    end
-  end
-
-  @doc "Finds the open `\"sidebar\"` pane ID in `workspace`, or `nil` when closed."
-  @spec open_sidebar_pane_id(map()) :: String.t() | nil
-  def open_sidebar_pane_id(%{"panes" => panes}) when is_map(panes) do
-    Enum.find_value(panes, fn
-      {id, %{"kind" => "sidebar"}} -> id
-      _ -> nil
-    end)
-  end
-
-  def open_sidebar_pane_id(_), do: nil
 
   @doc "Returns the active previewed file path (if any) to highlight in file browsers."
   @spec selected_preview_path(map(), String.t() | nil) :: String.t() | nil
@@ -109,12 +55,152 @@ defmodule HWeb.SessionLive.Workbench do
 
   def selected_preview_path(_workspace, _review_file), do: nil
 
+  @doc """
+  Synchronizes the `?file=<path>` URL query parameter with the real `"preview"`
+  (`kind: "file_preview"`) workbench pane.
+  """
+  @spec sync_url_review_file(Phoenix.LiveView.Socket.t(), String.t() | nil, String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def sync_url_review_file(socket, same, same), do: socket
+
+  def sync_url_review_file(socket, _previous, next_file) when is_binary(next_file) do
+    if ReviewPath.valid?(next_file) do
+      args = %{
+        "action" => "open_pane",
+        "kind" => "file_preview",
+        "pane_id" => "preview",
+        "title" => Path.basename(next_file),
+        "position" => "right",
+        "relative_to" => "chat",
+        "params" => %{
+          "path" => next_file,
+          "source" => "working",
+          "readonly" => true
+        }
+      }
+
+      case apply_workspace_action(socket, args) do
+        {:ok, next_socket} -> next_socket
+        {:error, next_socket} -> next_socket
+      end
+    else
+      socket
+    end
+  end
+
+  def sync_url_review_file(socket, previous, nil) when is_binary(previous) do
+    preview_pane = get_in(socket.assigns.workspace, ["panes", "preview"])
+
+    if is_map(preview_pane) and get_in(preview_pane, ["params", "path"]) == previous do
+      case apply_workspace_action(socket, %{"action" => "close_pane", "pane_id" => "preview"}) do
+        {:ok, next_socket} -> next_socket
+        {:error, next_socket} -> next_socket
+      end
+    else
+      socket
+    end
+  end
+
+  def sync_url_review_file(socket, _previous, _next), do: socket
+
+  @doc "Opens or focuses the `\"file_browser\"` (left) and `\"file_preview\"` (right) workbench panes."
+  @spec open_review_workbench(Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def open_review_workbench(socket) do
+    files_args = %{
+      "action" => "open_pane",
+      "kind" => "file_browser",
+      "pane_id" => "files",
+      "position" => "left",
+      "relative_to" => "chat",
+      "ratio" => 0.24,
+      "focus" => false
+    }
+
+    preview_args = %{
+      "action" => "open_pane",
+      "kind" => "file_preview",
+      "pane_id" => "preview",
+      "position" => "right",
+      "relative_to" => "chat",
+      "focus" => true
+    }
+
+    with {:ok, ws1} <- WorkspaceLayout.apply_action(socket.assigns.workspace, files_args),
+         {:ok, ws2} <- WorkspaceLayout.apply_action(ws1, preview_args) do
+      socket =
+        socket
+        |> assign(workspace: ws2, error_banner: nil)
+        |> State.sync_derived_assigns()
+
+      persist_workspace_command(socket, %{"action" => "set_layout", "layout" => ws2})
+      {:noreply, socket}
+    else
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, reason)}
+    end
+  end
+
+  @doc "Opens or updates the primary `\"preview\"` (`file_preview`) pane for a workspace-relative `path`."
+  @spec open_preview_file(Phoenix.LiveView.Socket.t(), String.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def open_preview_file(socket, path) when is_binary(path) do
+    args = %{
+      "action" => "open_pane",
+      "kind" => "file_preview",
+      "pane_id" => "preview",
+      "title" => Path.basename(path),
+      "position" => "right",
+      "relative_to" => "chat",
+      "params" => %{
+        "path" => path,
+        "source" => "working",
+        "readonly" => false
+      }
+    }
+
+    execute_workspace_action(socket, args)
+  end
+
+  @doc "Opens or updates the primary `\"file_preview\"` pane when a file is selected in a file browser."
+  @spec open_file_from_browser(Phoenix.LiveView.Socket.t(), map()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def open_file_from_browser(socket, %{path: path} = payload) when is_binary(path) do
+    pane_params =
+      %{
+        "path" => path,
+        "source" => Map.get(payload, :source) || "working",
+        "changed" => Map.get(payload, :changed?) == true,
+        "deleted" => Map.get(payload, :deleted?) == true,
+        "readonly" => false
+      }
+      |> State.maybe_put("alternate_source", Map.get(payload, :alternate_source))
+
+    args = %{
+      "action" => "open_pane",
+      "kind" => "file_preview",
+      "pane_id" => "preview",
+      "title" => Path.basename(path),
+      "position" => "right",
+      "relative_to" => "chat",
+      "params" => pane_params
+    }
+
+    execute_workspace_action(socket, args)
+  end
+
+  def open_file_from_browser(socket, _payload), do: {:noreply, socket}
+
   @doc "Dispatches a `\"wb_*\"` UI event from `SessionLive`."
   @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_event("wb_open_pane", params, socket) when is_map(params) do
     args = build_open_pane_args(params)
     execute_workspace_action(socket, args)
+  end
+
+  def handle_event("wb_open_review_workbench", _params, socket) do
+    open_review_workbench(socket)
   end
 
   def handle_event("wb_close_pane", %{"pane_id" => pane_id}, socket) when is_binary(pane_id) do
@@ -150,6 +236,33 @@ defmodule HWeb.SessionLive.Workbench do
       "pane_id" => pane_id,
       "target_pane_id" => target_id
     })
+  end
+
+  def handle_event(
+        "wb_tab_pane",
+        %{"pane_id" => pane_id, "target_pane_id" => target_id} = params,
+        socket
+      )
+      when is_binary(pane_id) and is_binary(target_id) do
+    args =
+      %{
+        "action" => "tab_pane",
+        "pane_id" => pane_id,
+        "target_pane_id" => target_id
+      }
+      |> maybe_put_int("index", params["index"])
+      |> maybe_put_bool("focus", params["focus"])
+
+    execute_workspace_action(socket, args)
+  end
+
+  def handle_event("wb_activate_tab", %{"pane_id" => pane_id} = params, socket)
+      when is_binary(pane_id) do
+    args =
+      %{"action" => "activate_tab", "pane_id" => pane_id}
+      |> maybe_put_bool("focus", params["focus"])
+
+    execute_workspace_action(socket, args)
   end
 
   def handle_event("wb_resize_split", %{"split_id" => split_id, "ratio" => raw_ratio}, socket)
@@ -203,27 +316,69 @@ defmodule HWeb.SessionLive.Workbench do
   end
 
   def handle_event("wb_focus_pane", %{"pane_id" => pane_id}, socket) when is_binary(pane_id) do
-    if pane_id == @url_review_pane_id do
+    execute_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => pane_id})
+  end
+
+  def handle_event("wb_inbox_pane_param", %{"pane_id" => pane_id} = params, socket)
+      when is_binary(pane_id) do
+    updates =
+      %{}
+      |> maybe_put_enum("scope", params["scope"], @valid_inbox_scopes)
+      |> maybe_put_enum("mode", params["mode"], @valid_inbox_modes)
+      |> maybe_put_bool("subsessions", params["subsessions"])
+
+    if map_size(updates) == 0 do
       {:noreply, socket}
     else
-      execute_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => pane_id})
+      execute_workspace_action(socket, %{
+        "action" => "update_pane_params",
+        "pane_id" => pane_id,
+        "params" => updates
+      })
     end
+  end
+
+  def handle_event(
+        "wb_update_pane_params",
+        %{"pane_id" => pane_id, "params" => pane_params} = params,
+        socket
+      )
+      when is_binary(pane_id) and is_map(pane_params) do
+    args =
+      %{
+        "action" => "update_pane_params",
+        "pane_id" => pane_id,
+        "params" => pane_params
+      }
+      |> State.maybe_put("title", State.non_empty(params["title"]))
+      |> maybe_put_bool("replace_params", params["replace_params"])
+
+    execute_workspace_action(socket, args)
   end
 
   def handle_event("wb_apply_preset", %{"preset_id" => preset_id}, socket)
       when is_binary(preset_id) do
-    args = %{"action" => "apply_preset", "preset_id" => preset_id}
-    envelope = Commands.build_envelope(socket, "workspace", args, nil)
+    preset = Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id))
 
-    case Backend.execute_command(socket.assigns.session_id, envelope) do
-      {:ok, _receipt} ->
-        {:noreply, apply_local_preset(socket, preset_id)}
+    case preset && WorkspaceLayout.apply_preset(socket.assigns.workspace, preset) do
+      {:ok, next_ws} ->
+        socket =
+          socket
+          |> assign(workspace: next_ws, error_banner: nil)
+          |> State.sync_derived_assigns()
 
-      {:error, {:bad_request, "command:" <> _}} ->
-        {:noreply, apply_local_preset(socket, preset_id)}
+        persist_workspace_command(socket, %{
+          "action" => "apply_preset",
+          "preset_id" => preset_id
+        })
+
+        {:noreply, socket}
 
       {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+        {:noreply, assign(socket, :error_banner, reason)}
+
+      nil ->
+        {:noreply, assign(socket, :error_banner, "Workspace preset not found.")}
     end
   end
 
@@ -292,83 +447,75 @@ defmodule HWeb.SessionLive.Workbench do
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  @doc "Opens or updates the primary `\"file_preview\"` pane when a file is selected in a file browser."
-  @spec open_file_from_browser(Phoenix.LiveView.Socket.t(), map()) ::
-          {:noreply, Phoenix.LiveView.Socket.t()}
-  def open_file_from_browser(socket, %{path: path} = payload) when is_binary(path) do
-    pane_params =
-      %{
-        "path" => path,
-        "source" => Map.get(payload, :source) || "working",
-        "changed" => Map.get(payload, :changed?) == true,
-        "deleted" => Map.get(payload, :deleted?) == true
-      }
-      |> State.maybe_put("alternate_source", Map.get(payload, :alternate_source))
-
-    args = %{
-      "action" => "open_pane",
-      "kind" => "file_preview",
-      "pane_id" => "preview",
-      "title" => Path.basename(path),
-      "position" => "right",
-      "relative_to" => "chat",
-      "params" => pane_params
-    }
-
-    execute_workspace_action(socket, args)
-  end
-
-  def open_file_from_browser(socket, _payload), do: {:noreply, socket}
-
-  defp execute_workspace_action(socket, args) do
-    envelope = Commands.build_envelope(socket, "workspace", args, nil)
-
-    case Backend.execute_command(socket.assigns.session_id, envelope) do
-      {:ok, _receipt} ->
-        {:noreply, apply_local_action(socket, args)}
-
-      {:error, {:bad_request, "command:" <> _}} ->
-        case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
-          {:ok, ws} ->
-            {:noreply,
-             socket
-             |> assign(workspace: ws, error_banner: nil)
-             |> State.sync_derived_assigns()}
-
-          {:error, reason} ->
-            {:noreply, assign(socket, :error_banner, reason)}
-        end
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+  @doc false
+  def persist_command_async(session_id, envelope, lv_pid) do
+    case Backend.execute_command(session_id, envelope) do
+      {:ok, _receipt} -> :ok
+      {:error, {:bad_request, "command:" <> _}} -> :ok
+      {:error, reason} -> send(lv_pid, {:workspace_persist_error, reason})
     end
   end
 
-  defp apply_local_action(socket, args) do
-    next_ws =
-      case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
-        {:ok, ws} -> ws
-        {:error, _} -> socket.assigns.workspace
-      end
+  # Private helpers
 
-    socket
-    |> assign(workspace: next_ws, error_banner: nil)
-    |> State.sync_derived_assigns()
+  defp execute_workspace_action(socket, args) do
+    case apply_workspace_action(socket, args) do
+      {:ok, next_socket} -> {:noreply, next_socket}
+      {:error, next_socket} -> {:noreply, next_socket}
+    end
   end
 
-  defp apply_local_preset(socket, preset_id) do
-    preset = Enum.find(socket.assigns.workspace_presets.presets, &(&1["id"] == preset_id))
+  defp apply_workspace_action(socket, args) do
+    case WorkspaceLayout.apply_action(socket.assigns.workspace, args) do
+      {:ok, next_ws} ->
+        socket =
+          socket
+          |> assign(workspace: next_ws, error_banner: nil)
+          |> State.sync_derived_assigns()
 
-    next_ws =
-      case preset && WorkspaceLayout.apply_preset(socket.assigns.workspace, preset) do
-        {:ok, ws} -> ws
-        _ -> socket.assigns.workspace
-      end
+        persist_workspace_command(socket, args)
+        {:ok, socket}
 
-    socket
-    |> assign(workspace: next_ws, error_banner: nil)
-    |> State.sync_derived_assigns()
+      {:error, reason} ->
+        {:error, assign(socket, :error_banner, reason)}
+    end
   end
+
+  defp persist_workspace_command(socket, args) do
+    if connected?(socket) and not session_archived?(socket.assigns.session) do
+      sid = socket.assigns.session_id
+      envelope = Commands.build_envelope(socket, "workspace", args, nil)
+
+      if async_persist?(socket) do
+        _ =
+          Task.Supervisor.start_child(
+            HWeb.TaskSupervisor,
+            __MODULE__,
+            :persist_command_async,
+            [sid, envelope, self()]
+          )
+
+        :ok
+      else
+        case Backend.execute_command(sid, envelope) do
+          {:ok, _receipt} -> :ok
+          {:error, {:bad_request, "command:" <> _}} -> :ok
+          {:error, reason} -> send(self(), {:workspace_persist_error, reason})
+        end
+      end
+    else
+      :ok
+    end
+  end
+
+  defp async_persist?(socket) do
+    not is_nil(Process.whereis(HWeb.TaskSupervisor)) and
+      (Backend.impl() == HWeb.Backend.HTTP or socket.assigns.run_active?)
+  end
+
+  defp session_archived?(%{archived: true}), do: true
+  defp session_archived?(%{status: "archived"}), do: true
+  defp session_archived?(_), do: false
 
   defp build_open_pane_args(params) do
     kind = params["kind"]
@@ -384,6 +531,9 @@ defmodule HWeb.SessionLive.Workbench do
       |> State.maybe_put("commit", State.non_empty(params["commit"]))
       |> State.maybe_put("ext_id", State.non_empty(params["ext_id"]))
       |> State.maybe_put("pane_slug", State.non_empty(params["pane_slug"]))
+      |> maybe_put_enum("scope", params["scope"], @valid_inbox_scopes)
+      |> maybe_put_enum("mode", params["mode"], @valid_inbox_modes)
+      |> maybe_put_bool("subsessions", params["subsessions"])
       |> maybe_put_bool("readonly", params["readonly"])
 
     %{"action" => "open_pane", "params" => pane_params}
@@ -396,6 +546,12 @@ defmodule HWeb.SessionLive.Workbench do
     |> maybe_put_bool("new_pane", params["new_pane"])
     |> maybe_put_float("ratio", params["ratio"])
   end
+
+  defp maybe_put_enum(map, key, val, allowed) when is_binary(val) do
+    if val in allowed, do: Map.put(map, key, val), else: map
+  end
+
+  defp maybe_put_enum(map, _key, _val, _allowed), do: map
 
   defp maybe_put_bool(map, _key, nil), do: map
   defp maybe_put_bool(map, key, val) when is_boolean(val), do: Map.put(map, key, val)

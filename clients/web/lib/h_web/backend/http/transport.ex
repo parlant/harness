@@ -82,6 +82,7 @@ defmodule HWeb.Backend.HTTP.Transport do
         retry: false,
         receive_timeout: cfg.timeout_ms
       ]
+      |> maybe_put_finch(extra, cfg.req_opts)
       |> Kernel.++(Keyword.drop(extra, [:bearer?, :headers]))
       |> Kernel.++(cfg.req_opts || [])
 
@@ -264,6 +265,17 @@ defmodule HWeb.Backend.HTTP.Transport do
         _ -> nil
       end
     end)
+  end
+
+  defp maybe_put_finch(base, extra, cfg_opts) do
+    cfg_list = cfg_opts || []
+
+    if Keyword.has_key?(extra, :finch) or Keyword.has_key?(cfg_list, :finch) or
+         is_nil(Process.whereis(HWeb.Backend.Finch)) do
+      base
+    else
+      Keyword.put(base, :finch, HWeb.Backend.Finch)
+    end
   end
 
   defp maybe_prepend_header(headers, name, value, true), do: [{name, value} | headers]

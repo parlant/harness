@@ -19,7 +19,7 @@ defmodule HWeb.SessionLive.Commands do
     ReviewPath
   }
 
-  alias HWeb.SessionLive.{Composer, State, TreeState}
+  alias HWeb.SessionLive.{Composer, State, TreeState, Workbench}
 
   @doc "Builds a version-1 command envelope for `socket.assigns.conversation_id`."
   @spec build_envelope(Phoenix.LiveView.Socket.t(), String.t(), map(), String.t() | nil) :: map()
@@ -453,11 +453,16 @@ defmodule HWeb.SessionLive.Commands do
 
   def execute_slash_command(socket, cmd, _arg, _request_id)
       when cmd in ["/resume", "/sessions"] do
-    {:noreply,
-     socket
-     |> assign(error_banner: nil, info_banner: nil)
-     |> Composer.clear_composer_and_draft()
-     |> push_event("open_panel", %{id: "session-details"})}
+    socket =
+      socket
+      |> assign(error_banner: nil, info_banner: nil)
+      |> Composer.clear_composer_and_draft()
+
+    Workbench.handle_event(
+      "wb_open_pane",
+      %{"kind" => "inbox", "position" => "right", "ratio" => 0.72},
+      socket
+    )
   end
 
   def execute_slash_command(socket, "/parent", _arg, _request_id) do
@@ -484,19 +489,10 @@ defmodule HWeb.SessionLive.Commands do
 
     case file do
       "" ->
-        {:noreply,
-         socket
-         |> Composer.clear_composer_and_draft()
-         |> State.unsubscribe_current()
-         |> push_navigate(
-           to:
-             InboxFilter.review_path(
-               a.session_id,
-               a.inbox_filter,
-               a.from_inbox?,
-               a.conversation_id
-             )
-         )}
+        socket
+        |> assign(error_banner: nil, info_banner: nil)
+        |> Composer.clear_composer_and_draft()
+        |> Workbench.open_review_workbench()
 
       path ->
         if ReviewPath.valid?(path) do

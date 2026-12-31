@@ -15,6 +15,7 @@ defmodule HWeb.Application do
       {Task.Supervisor, name: HWeb.TaskSupervisor},
       {Registry, keys: :unique, name: HWeb.Backend.HTTP.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: HWeb.Backend.HTTP.SSESupervisor},
+      {Finch, name: HWeb.Backend.Finch, pools: %{default: [size: 32, count: 2]}},
       HWeb.Endpoint
     ]
 

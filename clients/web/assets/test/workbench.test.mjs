@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   InboxBrowser,
+  SessionTopBar,
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating,
+  computeTopBarProximity,
   clampSplitRatio,
   detectDropZone,
   clampFloatingGeometry
@@ -210,20 +212,96 @@ test("WorkbenchSplitter clamps ratio on pointer drag and keyboard navigation and
   hook.destroyed();
 });
 
-test("WorkbenchPaneDock detects left/right/top/bottom/center drop zones and emits move or swap events", () => {
+test("computeTopBarProximity and SessionTopBar smoothly ramp within 10px of top bar", t => {
+  assert.equal(computeTopBarProximity(100, 49, 10), 0);
+  assert.equal(computeTopBarProximity(59, 49, 10), 0);
+  assert.equal(computeTopBarProximity(54, 49, 10), 0.5);
+  assert.equal(computeTopBarProximity(51.5, 49, 10), 0.75);
+  assert.equal(computeTopBarProximity(49, 49, 10), 1);
+  assert.equal(computeTopBarProximity(0, 49, 10), 1);
+  assert.equal(computeTopBarProximity(-1, 49, 10), 0);
+  assert.equal(computeTopBarProximity(Number.NaN, 49, 10), 0);
+
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  globalThis.window = {
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); }
+  };
+  globalThis.document = {
+    documentElement: {
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+      removeEventListener(type) { docListeners.delete(type); }
+    }
+  };
+  globalThis.requestAnimationFrame = fn => { fn(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+
+  const styleProps = new Map();
+  const attrs = new Map();
+  const el = {
+    getBoundingClientRect: () => ({ height: 49 }),
+    style: { setProperty: (k, v) => styleProps.set(k, v) },
+    toggleAttribute: (k, v) => attrs.set(k, Boolean(v))
+  };
+
+  const hook = { ...SessionTopBar, el };
+  hook.mounted();
+  t.after(() => {
+    hook.destroyed();
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  });
+
+  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 80 });
+  assert.equal(styleProps.get("--bar-proximity"), "0");
+  assert.equal(attrs.get("data-bar-interactive"), false);
+
+  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 54 });
+  assert.equal(styleProps.get("--bar-proximity"), "0.5");
+  assert.equal(attrs.get("data-bar-interactive"), true);
+
+  winListeners.get("pointermove")({ pointerType: "mouse", clientY: 20 });
+  assert.equal(styleProps.get("--bar-proximity"), "1");
+  assert.equal(attrs.get("data-bar-interactive"), true);
+
+  docListeners.get("pointerleave")({});
+  assert.equal(styleProps.get("--bar-proximity"), "0");
+  assert.equal(attrs.get("data-bar-interactive"), false);
+});
+
+test("WorkbenchPaneDock detects tab/edge drop zones, emits wb_tab_pane with tab index, and detaches multi-tab panes on edge drop", () => {
   const rect = { left: 0, top: 0, width: 400, height: 400 };
-  assert.equal(detectDropZone(50, 200, rect), "left");
-  assert.equal(detectDropZone(350, 200, rect), "right");
-  assert.equal(detectDropZone(200, 40, rect), "top");
-  assert.equal(detectDropZone(200, 360, rect), "bottom");
-  assert.equal(detectDropZone(200, 200, rect), "center");
+  // Titlebar / header area always yields "tab".
+  assert.equal(detectDropZone(20, 16, rect, 32), "tab");
+  assert.equal(detectDropZone(390, 32, rect, 32), "tab");
+  // Outer 22% edges below header yield directional dock zones.
+  assert.equal(detectDropZone(40, 200, rect, 32), "left");
+  assert.equal(detectDropZone(360, 200, rect, 32), "right");
+  assert.equal(detectDropZone(200, 60, rect, 32), "top");
+  assert.equal(detectDropZone(200, 360, rect, 32), "bottom");
+  // Center yields "tab" (add tab to same pane position).
+  assert.equal(detectDropZone(200, 200, rect, 32), "tab");
 
   const listeners = new Map();
   const pushed = [];
+  const header = { getBoundingClientRect: () => ({ top: 0, bottom: 32, height: 32 }) };
+  const tabA = { dataset: { tabPaneId: "sidebar", dragPaneId: "sidebar" } };
+  const tabB = { dataset: { tabPaneId: "conversations", dragPaneId: "conversations" } };
   const el = {
-    dataset: { paneId: "chat" },
+    dataset: { paneId: "sidebar", tabCount: "1" },
     contains: () => true,
     getBoundingClientRect: () => rect,
+    querySelector: (sel) => (sel === ".wb-pane-header" ? header : null),
+    querySelectorAll: (sel) =>
+      sel.includes(".wb-tab") ? [tabA, tabB] : [],
     addEventListener(type, fn) { listeners.set(type, fn); },
     removeEventListener(type) { listeners.delete(type); }
   };
@@ -235,25 +313,52 @@ test("WorkbenchPaneDock detects left/right/top/bottom/center drop zones and emit
   };
   hook.mounted();
 
-  const dataTransfer = {
+  const dataTransfer = (id) => ({
     types: ["application/x-hweb-pane"],
-    getData: (mime) => (mime === "application/x-hweb-pane" ? "files" : "")
-  };
-
-  listeners.get("dragover")({ clientX: 20, clientY: 200, dataTransfer, preventDefault() {} });
-  assert.equal(el.dataset.dropZone, "left");
-  listeners.get("drop")({ clientX: 20, clientY: 200, dataTransfer, preventDefault() {} });
-  assert.deepEqual(pushed.at(-1), {
-    event: "wb_move_pane",
-    payload: { pane_id: "files", target_pane_id: "chat", side: "left" }
+    getData: (mime) => (mime === "application/x-hweb-pane" ? id : "")
   });
 
-  listeners.get("dragover")({ clientX: 200, clientY: 200, dataTransfer, preventDefault() {} });
-  assert.equal(el.dataset.dropZone, "center");
-  listeners.get("drop")({ clientX: 200, clientY: 200, dataTransfer, preventDefault() {} });
+  // Dropping onto left edge splits side-by-side via wb_move_pane.
+  listeners.get("dragover")({ clientX: 20, clientY: 200, dataTransfer: dataTransfer("files"), preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "left");
+  listeners.get("drop")({ clientX: 20, clientY: 200, dataTransfer: dataTransfer("files"), preventDefault() {} });
   assert.deepEqual(pushed.at(-1), {
-    event: "wb_swap_panes",
-    payload: { pane_id: "files", target_pane_id: "chat" }
+    event: "wb_move_pane",
+    payload: { pane_id: "files", target_pane_id: "sidebar", side: "left" }
+  });
+
+  // Dropping onto center tabs the dragged pane into the target leaf.
+  listeners.get("dragover")({ clientX: 200, clientY: 200, dataTransfer: dataTransfer("files"), preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "tab");
+  listeners.get("drop")({ clientX: 200, clientY: 200, dataTransfer: dataTransfer("files"), preventDefault() {} });
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_tab_pane",
+    payload: { pane_id: "files", target_pane_id: "sidebar" }
+  });
+
+  // Dropping onto a specific tab in the titlebar passes that tab's index for reordering/insertion.
+  el.dataset.tabCount = "2";
+  listeners.get("dragover")({ clientX: 120, clientY: 16, dataTransfer: dataTransfer("sidebar"), preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "tab");
+  listeners.get("drop")({
+    clientX: 120,
+    clientY: 16,
+    target: { closest: (sel) => (sel.includes(".wb-tab") ? tabB : null) },
+    dataTransfer: dataTransfer("sidebar"),
+    preventDefault() {}
+  });
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_tab_pane",
+    payload: { pane_id: "sidebar", target_pane_id: "sidebar", index: 1 }
+  });
+
+  // Detaching the active tab from a multi-tab leaf onto an edge emits wb_move_pane.
+  listeners.get("dragover")({ clientX: 380, clientY: 200, dataTransfer: dataTransfer("sidebar"), preventDefault() {} });
+  assert.equal(el.dataset.dropZone, "right");
+  listeners.get("drop")({ clientX: 380, clientY: 200, dataTransfer: dataTransfer("sidebar"), preventDefault() {} });
+  assert.deepEqual(pushed.at(-1), {
+    event: "wb_move_pane",
+    payload: { pane_id: "sidebar", target_pane_id: "sidebar", side: "right" }
   });
 
   hook.destroyed();

@@ -86,13 +86,25 @@
           usage_summary={@usage_summary}
           usage_details={@usage_details}
           extension_status_summary={@extension_status_summary}
+          error_banner={@error_banner}
+        />
+      <% %{"kind" => "conversations"} -> %>
+        <.conversations_pane
           conversations={@conversations}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          session={@session}
           inbox_filter={@inbox_filter}
           from_inbox?={@from_inbox?}
+        />
+      <% %{"kind" => "inbox"} = pane -> %>
+        <HWeb.Panes.InboxPane.inbox_pane
+          pane={pane}
+          catalog={@catalog}
+          session={@session}
+          session_id={@session_id}
           folder_nav={@folder_nav}
-          error_banner={@error_banner}
-          docked?={true}
-          show_dock_action?={false}
+          cwd_missing?={@cwd_missing?}
         />
       <% %{"kind" => "file_browser"} = pane -> %>
         <.file_browser_pane

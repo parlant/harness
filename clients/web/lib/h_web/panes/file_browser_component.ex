@@ -13,8 +13,8 @@ defmodule HWeb.Panes.FileBrowserComponent do
 
   use HWeb, :live_component
 
+  alias HWeb.{Backend, ReviewNavigation}
   alias HWeb.ReviewLive.{Components, State}
-  alias HWeb.ReviewNavigation
 
   @optional %{
     conversation_id: "1",
@@ -24,6 +24,31 @@ defmodule HWeb.Panes.FileBrowserComponent do
     selected_path: nil,
     on_open_file: nil
   }
+
+  @doc false
+  def fetch_initial_root_dir(dom_id, session_id, init_key) do
+    result = Backend.review_workspace(session_id, %{dir: "", page: 0, changes?: false})
+    Phoenix.LiveView.send_update(__MODULE__, id: dom_id, async_initial_dir: {init_key, result})
+  end
+
+  @impl true
+  def update(%{async_initial_dir: {init_key, result}}, socket) do
+    if socket.assigns[:browser_init_key] == init_key do
+      {review, next_archived?} =
+        State.apply_root_dir_result(
+          socket.assigns.review || State.new(),
+          result,
+          socket.assigns[:archived?] == true
+        )
+
+      {:ok,
+       socket
+       |> assign(review: review, archived?: next_archived?, loading_initial?: false)
+       |> sync_active_file()}
+    else
+      {:ok, socket}
+    end
+  end
 
   @impl true
   def update(assigns, socket) do
@@ -46,20 +71,11 @@ defmodule HWeb.Panes.FileBrowserComponent do
         on_open_file: assigns.on_open_file
       )
       |> assign_new(:commit_form, fn -> to_form(%{"ref" => ""}) end)
+      |> assign_new(:loading_initial?, fn -> false end)
 
     socket =
       if socket.assigns[:browser_init_key] != init_key do
-        cursor = %ReviewNavigation{tab: tab, commit: commit}
-
-        {review, next_archived?} =
-          State.restore_cursor(State.new(), assigns.session_id, archived?, cursor)
-
-        socket
-        |> assign(
-          browser_init_key: init_key,
-          review: review,
-          archived?: next_archived?
-        )
+        init_browser_state(socket, assigns.session_id, tab, commit, archived?, init_key)
       else
         assign_new(socket, :archived?, fn -> archived? end)
       end
@@ -371,7 +387,9 @@ defmodule HWeb.Panes.FileBrowserComponent do
         </div>
 
         <div :if={@review.tab == "files"} id={@id <> "-files"}>
+          <p :if={@loading_initial?} class="review-hint muted" role="status">Loading files…</p>
           <Components.file_tree
+            :if={not @loading_initial?}
             dir=""
             dirs={@review.dirs}
             file={@active_file}
@@ -382,6 +400,52 @@ defmodule HWeb.Panes.FileBrowserComponent do
       </div>
     </div>
     """
+  end
+
+  defp init_browser_state(socket, session_id, "files", nil, archived?, init_key) do
+    if Backend.impl() == HWeb.Backend.HTTP and connected?(socket) and
+         not is_nil(Process.whereis(HWeb.TaskSupervisor)) do
+      dom_id = socket.assigns.id
+
+      _ =
+        Task.Supervisor.start_child(
+          HWeb.TaskSupervisor,
+          __MODULE__,
+          :fetch_initial_root_dir,
+          [dom_id, session_id, init_key]
+        )
+
+      assign(socket,
+        browser_init_key: init_key,
+        review: State.new(),
+        archived?: archived?,
+        loading_initial?: true
+      )
+    else
+      result = Backend.review_workspace(session_id, %{dir: "", page: 0, changes?: false})
+      {review, next_archived?} = State.apply_root_dir_result(State.new(), result, archived?)
+
+      assign(socket,
+        browser_init_key: init_key,
+        review: review,
+        archived?: next_archived?,
+        loading_initial?: false
+      )
+    end
+  end
+
+  defp init_browser_state(socket, session_id, tab, commit, archived?, init_key) do
+    cursor = %ReviewNavigation{tab: tab, commit: commit}
+
+    {review, next_archived?} =
+      State.restore_cursor(State.new(), session_id, archived?, cursor)
+
+    assign(socket,
+      browser_init_key: init_key,
+      review: review,
+      archived?: next_archived?,
+      loading_initial?: false
+    )
   end
 
   defp sync_active_file(socket) do
