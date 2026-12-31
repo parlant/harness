@@ -66,13 +66,13 @@ For a source or Hex installation, build the optional `hi-code-mode` runner using
 export H_CODE_MODE_RUNNER=/absolute/path/to/hi-code-mode
 ```
 
-Choose **Code Mode** in the web **New session** harness picker, or run:
+Choose **Code Mode** in the web **New session** harness picker (or switch the composer harness selector before sending the first message), or run:
 
 ```sh
 hi --harness code_mode
 ```
 
-Ask for an authorized tool lookup to check `discover` without running WASM. Execution through `code` requires the live v2 runner; an absent or incompatible runner reports an error, with no Node or Elixir fallback. Read the [live API contract](https://github.com/parlant/harness/blob/main/docs/architecture/code-mode.md) and [interruption boundary](/docs/security/#run-code-mode-with-delegated-tool-authority) before asking it to change files or run commands.
+Ask for an authorized tool lookup to check `discover` without running WASM. Execution through `code` requires the live v2 runner; an absent or incompatible runner reports an error, with no Node or Elixir fallback. Read the [Code Mode overview](/features/code-mode/), [live API contract](https://github.com/parlant/harness/blob/main/docs/architecture/code-mode.md), and [interruption boundary](/docs/security/#run-code-mode-with-delegated-tool-authority) before asking it to change files or run commands.
 
 ## Develop from source instead
 

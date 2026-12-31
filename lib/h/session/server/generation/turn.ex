@@ -562,6 +562,12 @@ defmodule H.Session.Server.Generation.Turn do
                 })
 
               slot = %{"id" => call_id, "name" => name, "status" => "pending", "output" => ""}
+
+              slot =
+                if name == "subagent" and get_in(tc, ["arguments", "mode"]) == "models",
+                  do: Map.put(slot, "mode", "models"),
+                  else: slot
+
               {[t | acc_t], Map.put(acc_lt, call_id, slot), next_store}
             end)
 

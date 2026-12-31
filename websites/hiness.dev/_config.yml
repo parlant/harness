@@ -20,7 +20,7 @@ llms_txt:
       paths: ["/", "/demo/**", "/releases/**"]
       content_paths: ["specimen.caption"]
     - title: Features
-      paths: ["/features/"]
+      paths: ["/features/", "/features/**"]
     - title: Manual
       paths: ["/docs/**"]
     - title: Extension directory

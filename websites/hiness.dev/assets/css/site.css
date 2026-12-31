@@ -176,7 +176,7 @@ a.hero-domain-pill:hover {
 .houses-header p { margin: 0; color: var(--muted); font-size: 1.02rem; line-height: 1.62; max-width: 54ch; }
 .houses-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1.25rem;
 }
 .house-card {

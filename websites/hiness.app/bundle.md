@@ -91,7 +91,7 @@ Inspect the full launcher implementation in [`packaging/macos/HApp.swift`](https
 
 ## Safe CLI installation onto PATH
 
-Selecting **Install 'hi' Command Line Tool...** from the `H` status menu links both `hi` and `hi-import` from `H.app/Contents/Resources/harness/bin/` into your shell environment without touching system-protected paths.
+Selecting **Install 'hi' Command Line Tool...** from the `H` status menu links `hi`, `hi-import`, and `hi-mcp` from `H.app/Contents/Resources/harness/bin/` into your shell environment without touching system-protected paths.
 
 `H.app` inspects your `PATH` and selects the first writable directory in this priority order:
 
@@ -109,7 +109,7 @@ Configure custom ports or isolated stores before launching `H.app`:
 
 - `H_DATA_DIR`: override the default `~/.local/share/h` session and credential directory.
 - `H_WEB_PORT`: change the loopback port opened by **Open H Web UI** (default `4200`).
-- `H_BIN_DIR`: force a specific target directory when installing the `hi` and `hi-import` symbolic links.
+- `H_BIN_DIR`: force a specific target directory when installing the `hi`, `hi-import`, and `hi-mcp` symbolic links.
 
 `H.app` automatically prepends `/opt/homebrew/bin` and `/usr/local/bin` to the daemon's `PATH` if absent so workspace tools (`git`, `rg`, language toolchains) remain available when launched from Finder or Spotlight.
 
@@ -129,6 +129,6 @@ spctl --assess --type execute --verbose=2 /Applications/H.app
 xcrun stapler validate /Applications/H.app
 ```
 
-To uninstall `H.app`, choose **Stop Daemon & Quit H** (`⌘Q`) in the menu bar, move `/Applications/H.app` to the Trash, and remove the `hi` and `hi-import` symlinks from your `PATH` bin directory. Your session history and credentials remain in `~/.local/share/h` until you delete that directory explicitly.
+To uninstall `H.app`, choose **Stop Daemon & Quit H** (`⌘Q`) in the menu bar, move `/Applications/H.app` to the Trash, and remove the `hi`, `hi-import`, and `hi-mcp` symlinks from your `PATH` bin directory. Your session history and credentials remain in `~/.local/share/h` until you delete that directory explicitly.
 
 For full daemon administration, provider setup, and workspace session commands, continue to the [operator manual on hiness.dev](https://hiness.dev/docs/).

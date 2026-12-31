@@ -233,7 +233,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
                 id="composer-harness-select"
                 name="harness_id"
                 aria-label="Harness"
-                class="select"
+                class="composer-harness-select"
                 phx-change="select_empty_harness"
               >
                 <option
@@ -244,6 +244,7 @@ defmodule HWeb.SessionLive.ComposerComponents do
                   {harness.name || harness.id}
                 </option>
               </select>
+              <.icon name={:chevron_down} class="composer-harness-caret" />
             </label>
             <span :if={not @empty_root_session?} class="composer-harness-name" title="Harness">
               {@harness_name}

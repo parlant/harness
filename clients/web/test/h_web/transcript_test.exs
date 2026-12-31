@@ -571,5 +571,80 @@ defmodule HWeb.TranscriptTest do
 
       assert t1.tail_activity == nil
     end
+
+    test "renders subagent mode=models calls and results as regular tool activity, not subagent cards" do
+      {:ok, rows, t1} =
+        Transcript.apply_snapshot(Transcript.new(session_id: "p1", conversation_id: "1"), %{
+          "seq" => 4,
+          "entries" => [
+            %{
+              "id" => "1",
+              "kind" => "assistant",
+              "data" => %{
+                "content" => [%{"type" => "text", "text" => "Checking available models"}],
+                "tool_calls" => [
+                  %{
+                    "id" => "models_1",
+                    "name" => "subagent",
+                    "arguments" => %{"mode" => "models", "query" => "flash"}
+                  }
+                ]
+              }
+            },
+            %{
+              "id" => "2",
+              "kind" => "tool_result",
+              "data" => %{
+                "tool_call_id" => "models_1",
+                "tool_name" => "subagent",
+                "details" => %{"mode" => "models"},
+                "content" => [%{"type" => "text", "text" => "google:gemini-2.5-flash"}]
+              }
+            },
+            %{
+              "id" => "3",
+              "kind" => "assistant",
+              "data" => %{"content" => [%{"type" => "text", "text" => "Picked a model"}]}
+            }
+          ],
+          "docs" => %{"live" => %{}, "inbox" => [], "agent" => %{}, "usage" => %{}}
+        })
+
+      assert [
+               %{"id" => "1"},
+               %{
+                 "id" => "activity-1",
+                 "activity" => %{
+                   count: 1,
+                   tools: [%{name: "subagent", call_entry: "1", call_index: 0, result_entry: "2"}]
+                 }
+               },
+               %{"id" => "3"}
+             ] = rows
+
+      assert t1.subagent_rows == %{}
+      assert t1.subagent_events == []
+
+      live_summary =
+        HWeb.Activity.live_summary(
+          nil,
+          %{
+            "tools" => %{
+              "models_2" => %{"name" => "subagent", "mode" => "models", "status" => "pending"}
+            }
+          },
+          %{},
+          false
+        )
+
+      assert %{count: 1, status: :working, tools: [%{name: "subagent", live_id: "models_2"}]} =
+               live_summary
+
+      assert HWeb.SubagentCards.slots(%{
+               "tools" => %{
+                 "models_2" => %{"name" => "subagent", "mode" => "models", "status" => "pending"}
+               }
+             }) == %{}
+    end
   end
 end

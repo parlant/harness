@@ -52,19 +52,21 @@ sections:
           - title: Mount the disk image and copy H.app to /Applications
             body: Open H-v0.11.0-darwin-arm64.dmg in Finder and drag H.app onto the Applications folder shortcut.
           - title: Open H.app and sign into the web workbench
-            body: Launch /Applications/H.app (if macOS Gatekeeper asks about an unnotarized download, Control-click H.app and choose Open once, or clear com.apple.quarantine below). H.app creates ~/.local/share/h, places H in your menu bar, and opens http://127.0.0.1:4200/inbox. Click H -> Copy Owner Sign-In Token (Command-C) and paste it on the login page.
+            body: Launch /Applications/H.app with Gatekeeper checks enabled. Production releases are Developer ID-signed, notarized, and stapled. H.app creates ~/.local/share/h, places H in your menu bar, and opens a short-lived, single-use sign-in link to the web workbench. If you reach the login screen, choose H -> Open H Web UI again or use H -> Copy Owner Sign-In Token (Command-C) as a private manual fallback.
           - title: Link hi onto PATH and connect a model provider
             body: "Click H -> Install 'hi' Command Line Tool... in the menu bar, then open any terminal in a project directory to sign in and start a session."
             code: hi login && hi
-        alt_label: Optional Terminal install, quarantine clear & signature check
+        alt_label: Optional Terminal install and signature check
         alt_command: |
           curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.11.0/downloads/H-v0.11.0-darwin-arm64.dmg
           hdiutil attach H-v0.11.0-darwin-arm64.dmg -nobrowse -mountpoint /Volumes/H
           ditto /Volumes/H/H.app /Applications/H.app
           hdiutil detach /Volumes/H
-          xattr -dr com.apple.quarantine /Applications/H.app
+          codesign --verify --deep --strict --verbose=2 /Applications/H.app
+          spctl --assess --type execute --verbose=2 /Applications/H.app
+          xcrun stapler validate /Applications/H.app
           open /Applications/H.app
-        verify: codesign --verify --deep --strict --verbose=2 /Applications/H.app && hi daemon status
+        verify: codesign --verify --deep --strict --verbose=2 /Applications/H.app && spctl --assess --type execute --verbose=2 /Applications/H.app && xcrun stapler validate /Applications/H.app
         links:
           - label: Mirror on GitHub Releases
             url: https://github.com/parlant/harness/releases/tag/v0.11.0
@@ -78,15 +80,18 @@ sections:
         command: |
           curl -fLO https://gitlab.com/parlant-co/harness/-/releases/v0.11.0/downloads/H-v0.11.0-darwin-arm64.app.zip
           ditto -x -k H-v0.11.0-darwin-arm64.app.zip /Applications
-          xattr -dr com.apple.quarantine /Applications/H.app
+          codesign --verify --deep --strict --verbose=2 /Applications/H.app
+          spctl --assess --type execute --verbose=2 /Applications/H.app
+          xcrun stapler validate /Applications/H.app
           open /Applications/H.app
-        alt_label: Link hi and hi-import into ~/.local/bin from a script
+        alt_label: Link hi, hi-import, and hi-mcp into ~/.local/bin from a script
         alt_command: |
           mkdir -p "$HOME/.local/bin"
           ln -sfn /Applications/H.app/Contents/Resources/harness/bin/hi "$HOME/.local/bin/hi"
           ln -sfn /Applications/H.app/Contents/Resources/harness/bin/hi-import "$HOME/.local/bin/hi-import"
-        body: Extract with Apple's ditto command so Mach-O code signatures, symbolic links, and extended attributes inside Contents/Resources/harness remain intact, then clear the browser quarantine attribute before first launch.
-        verify: /Applications/H.app/Contents/Resources/harness/bin/hi daemon status
+          ln -sfn /Applications/H.app/Contents/Resources/harness/bin/hi-mcp "$HOME/.local/bin/hi-mcp"
+        body: Extract with Apple's ditto command so Mach-O code signatures, symbolic links, and extended attributes inside Contents/Resources/harness remain intact. Keep quarantine attributes intact and verify signatures before launching.
+        verify: codesign --verify --deep --strict --verbose=2 /Applications/H.app && spctl --assess --type execute --verbose=2 /Applications/H.app && xcrun stapler validate /Applications/H.app
         links:
           - label: View release checksums & changelog
             url: /releases/
@@ -150,7 +155,7 @@ sections:
         body: Copies the local owner authentication token from ~/.local/share/h/auth.token straight to your macOS Universal Clipboard so you can sign into hiweb immediately.
         code: ~/.local/share/h/auth.token
       - title: Install hi Command Line Tool
-        body: Links the bundled hi and hi-import binaries into the first writable directory on your PATH (/usr/local/bin, /opt/local/bin, /opt/homebrew/bin, or ~/.local/bin) while refusing to overwrite non-symlinks.
+        body: Links the bundled hi, hi-import, and hi-mcp binaries into the first writable directory on your PATH (/usr/local/bin, /opt/local/bin, /opt/homebrew/bin, or ~/.local/bin) while refusing to overwrite non-symlinks.
         code: H.app/Contents/Resources/harness/bin/hi
       - title: Drain & Restart Daemon
         shortcut: ⌘R
@@ -196,7 +201,7 @@ sections:
   - layout: operating
     kicker: Companion Documentation & Source
     title: Looking for Linux bundles, Mix tasks, or extension APIs?
-    body: Visit hiness.dev for the complete 16-chapter operator manual, extension authoring guides, HTTP/SSE wire specification, and Linux release tarballs. Host tools execute locally with your macOS user's permissions.
+    body: Visit hiness.dev for the complete operator manual, Code Mode guide, extension authoring guides, HTTP/SSE wire specification, and Linux release tarballs. Host tools execute locally with your macOS user's permissions.
     link:
       label: Open the full manual on hiness.dev
       url: https://hiness.dev/docs/

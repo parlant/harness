@@ -1,6 +1,6 @@
 kicker: Harness profiles
 title: Choose what tools your session can use.
-body: Each session binds one H.Harness profile at creation and keeps that profile fixed for its lifetime. Start with the built-in coding profile, build the starter extension, or write your own profile.
+body: Each session binds one H.Harness profile before its first message and keeps that profile fixed once work begins. Start with Coding, opt into Code Mode for live JavaScript tool orchestration, build the starter extension, or write your own profile.
 entries:
   - house: House of Habsburg
     status: Built-in default
@@ -13,6 +13,17 @@ entries:
     cta:
       label: Inspect H.Harness.Coding
       url: /docs/architecture/
+  - house: House of Farnese
+    status: Built-in opt-in
+    profile_id: code_mode
+    module: H.Harness.CodeMode
+    artwork: farnese_ngi
+    motto: Script live tool calls in JavaScript
+    tools: discover, code (QuickJS/WASM live bridge)
+    summary: Lets the agent discover authorized tool schemas and run bounded async JavaScript that awaits, loops, filters, and fans out host tool calls with Promise.all in fewer model turns.
+    cta:
+      label: Explore Code Mode
+      url: /features/code-mode/
   - house: House of Bonaparte
     status: Starter template
     profile_id: example.greeting.v1

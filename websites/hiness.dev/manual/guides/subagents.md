@@ -32,8 +32,18 @@ Pass the worktree's absolute path as `cwd` when spawning the child session, and 
 
 Use `mode: "start"` to launch several children asynchronously and record their returned `session_id` and `request_id` values. Join each child later with `mode: "await"`, passing its `session_id` (and optional `request_id`). You can send a follow-up turn to an existing direct child with `mode: "wait"` and `session_id`, deliver steering input to a running child with `mode: "steer"`, or stop a child with `mode: "abort"`. When the children finish, inspect and merge each worktree's commits using normal Git commands.
 
+## Choose a model for a new child
+
+New children inherit the parent conversation's model and thinking setting by default. To pick a different tool-capable model when spawning a new child, pass `model` (exact `provider:model` ID) and optional `thinking` on `mode: "wait"` or `mode: "start"`. The parent can inspect available tool-capable options first with `mode: "models"` and an optional `query` filter without starting a child:
+
+```json
+{"mode":"models","query":"flash"}
+```
+
+Catalog prices and context indicators shown by `mode: "models"` serve as guidance rather than quality benchmarks or billing quotes, and H never downgrades models automatically. Existing children keep their own model and thinking settings across follow-up calls.
+
 ## Find a child's transcript
 
-Run `hi inbox --subsessions` in the terminal or toggle **Show subsessions** in `hiweb` to view child sessions nested beneath their parent session. Inside a child session in `hi`, run `/parent` to jump straight to the parent conversation.
+Run `hi inbox --subsessions` in the terminal or toggle **Show subsessions** in `hiweb` to view child sessions nested beneath their parent session. Subagent cards in `hiweb` show the child's model and thinking setting alongside its status. Inside a child session in `hi`, run `/parent` to jump straight to the parent conversation.
 
 [Subagent tool implementation](https://github.com/parlant/harness/blob/main/lib/h/tools/subagent.ex) · [Subagent settlement and recovery](https://github.com/parlant/harness/blob/main/docs/architecture/subagents.md)

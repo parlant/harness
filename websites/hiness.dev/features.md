@@ -39,17 +39,19 @@ Run `hi` in fullscreen terminal mode, in regular scrollback mode, or as a one-sh
 
 Fork a conversation at an earlier entry to test a second approach while keeping your first path intact. The new branch shares the committed prefix up to the split point and records its own subsequent turns. Both branches operate on the same working directory on disk; prepare a separate Git worktree when two branches need isolated files.
 
-Name, mark read, or archive individual branches from Inbox. An unread failure stays visible while another branch runs or retries. Opening a session selects the unarchived branch with the newest committed entry or fork; explicit branch links keep their target.
+Name, mark read, or archive individual branches from Inbox. An unread failure stays visible while another branch runs or retries. Opening a session selects the unarchived branch with the newest committed entry or fork; explicit branch links and archived-branch navigation keep access to older branches.
+
+For an empty new session in `hiweb`, you can switch the harness profile right in the composer or **Agent settings** before sending the first message without losing your draft. Once work starts, the harness stays fixed for that session.
 
 [Compare two branches in the interactive demo](/demo/) or [learn how sessions and workspaces fit together](/docs/sessions/).
 
 ## Opt into live async Code Mode
 
-Choose **Code Mode** when creating a session, or run `hi --harness code_mode`. The default coding profile stays unchanged. `discover` describes authorized tools without starting the optional WASM runner; `code` runs JavaScript that can await live tool results, branch, and loop with derived arguments.
+Choose **Code Mode** when creating a session, switch to it before the first message in `hiweb`, or run `hi --harness code_mode`. The default coding profile stays unchanged. `discover` describes authorized tools without starting the optional WASM runner; `code` runs JavaScript that can await live tool results, branch, loop, and run independent calls concurrently with `Promise.all`.
 
 Interrupted JavaScript never restarts automatically. Earlier effects can remain after a failure, so inspect external state before retrying unsafe work.
 
-[Set up Code Mode](/docs/setup/#try-code-mode) and [review its authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority).
+[Explore the Code Mode overview](/features/code-mode/), [set up Code Mode](/docs/setup/#try-code-mode), and [review its authority and interruption limits](/docs/security/#run-code-mode-with-delegated-tool-authority).
 
 ## Local or remote execution environments
 
@@ -65,9 +67,17 @@ Open **Review files** in `hiweb` to inspect the working tree or compare a local 
 
 ## Delegate to subagents
 
-Spawn a child session with the `subagent` tool to run a focused task such as a read-only code audit or a test pass in a separate Git worktree. The child starts with a clean conversation context and reports its final answer back to the parent step that launched it. The inbox groups child sessions under their parent so your main attention queue stays clear.
+Spawn a child session with the `subagent` tool to run a focused task such as a read-only code audit or a test pass in a separate Git worktree. New children inherit the parent's model and thinking setting by default, or the parent can query tool-capable choices with `mode: "models"` and select an explicit `provider:model` and `thinking` level for a new child. Subagent cards in `hiweb` display each child's model and thinking setting, and the inbox groups child sessions under their parent so your main attention queue stays clear.
 
 [Delegate a task to a subagent](/docs/guides/subagents/).
+
+## Track usage, cache, and context budgets
+
+Open **Session details** in `hiweb` to inspect conversation-cumulative model-priced cost estimates alongside provider-reported USD costs, cache token counts, and usage coverage (including attempts whose usage could not be reconciled). These cumulative figures inform monitoring; they are separate from a provider invoice or a hard spending cap.
+
+Automatic compaction sizing accounts for images and tool arguments and requires a useful cut when a request is estimated to exceed its context budget. If an oversized request cannot be compacted usefully, H stops with guidance before provider dispatch instead of looping or sending an oversized payload. Supported OpenAI, managed Codex, and OpenRouter requests attach a bounded opaque per-conversation cache identity without exposing local session IDs.
+
+[Inspect provider configuration](/docs/providers/) or [read how sessions manage context](/docs/sessions/).
 
 ## Signal and wake sessions without polling
 

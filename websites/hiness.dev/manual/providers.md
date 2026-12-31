@@ -52,3 +52,9 @@ hi daemon start --check-config
 4. Restart the daemon when idle, then save an API key for the new provider ID in `hi` (for example, `/key set example-router default`) and choose `example-router:<model-id>` in `/model`.
 
 For manual Codex token files and the owner-only `providers.json` schema, read the [provider configuration reference](https://github.com/parlant/harness/blob/main/docs/providers.md).
+
+## Cache identity and usage reporting
+
+For supported OpenAI, managed Codex, and OpenRouter requests, H derives a bounded opaque per-conversation cache key (within OpenAI's 64-character limit) without sending your local session ID or storing a provider cache key on disk. Providers may use this key to improve prefix cache reuse where supported; cache hits and savings depend on the provider.
+
+In `hiweb`, **Session details** separates model-priced cost estimates from provider-reported USD costs and shows cache token counts alongside any turns whose usage could not be reconciled.

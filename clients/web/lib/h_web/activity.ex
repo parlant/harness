@@ -1,6 +1,8 @@
 defmodule HWeb.Activity do
   @moduledoc "Compact transcript activity with references for on-demand tool inspection."
 
+  alias HWeb.SubagentCards
+
   @active_slots ~w(pending running waiting retrying)
 
   @type t :: %__MODULE__{id: String.t() | nil, tools: map(), other: non_neg_integer()}
@@ -31,7 +33,7 @@ defmodule HWeb.Activity do
     tools =
       for {call, index} <- Enum.with_index(List.wrap(data["tool_calls"])),
           is_map(call),
-          call["name"] != "subagent",
+          not SubagentCards.card_call?(call),
           into: %{} do
         {call["id"] || {:call, id, index}, %{tool_ref(call) | call_entry: id, call_index: index}}
       end
@@ -77,15 +79,17 @@ defmodule HWeb.Activity do
   def live_summary(tail, live, message, streaming_text?) do
     slots = live_slots(live["tools"])
     active_slots = Enum.filter(slots, fn {_id, slot} -> slot["status"] in @active_slots end)
-    waiting_subagents? = Enum.any?(active_slots, fn {_id, slot} -> slot["name"] == "subagent" end)
+
+    waiting_subagents? =
+      Enum.any?(active_slots, fn {_id, slot} -> SubagentCards.card_slot?(slot) end)
 
     streaming =
       for %{"id" => id} = call <- List.wrap(message["tool_calls"]),
           is_binary(id),
-          call["name"] != "subagent",
+          not SubagentCards.card_call?(call),
           do: {id, call}
 
-    active = Enum.reject(active_slots, fn {_id, slot} -> slot["name"] == "subagent" end)
+    active = Enum.reject(active_slots, fn {_id, slot} -> SubagentCards.card_slot?(slot) end)
 
     live_tools =
       for {id, call} <- streaming ++ active, into: %{}, do: {id, %{tool_ref(call) | live_id: id}}

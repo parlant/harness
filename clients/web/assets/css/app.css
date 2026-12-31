@@ -1977,20 +1977,57 @@
   }
 
   .composer-harness {
-    @apply flex-none min-w-0;
+    @apply relative inline-flex items-center flex-none min-w-0;
+    border-radius: 6px;
+    color: var(--muted);
   }
 
-  .composer-harness .select {
+  .composer-harness:hover {
+    color: var(--text);
+    background-color: var(--surface-2);
+  }
+
+  .composer-harness:has(.composer-harness-select:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .composer-harness-select {
+    appearance: none;
+    -webkit-appearance: none;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    outline: none;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.25;
     max-width: min(10rem, 27vw);
     min-height: 28px;
     height: 28px;
-    padding-inline: 8px 26px;
-    font-size: 12px;
+    padding: 0 22px 0 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .composer-harness-caret {
+    position: absolute;
+    right: 6px;
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.75;
+    pointer-events: none;
+    color: currentColor;
   }
 
   .composer-harness-name {
     @apply min-w-0 truncate font-medium;
     max-width: min(10rem, 27vw);
+    padding-inline: 6px;
     color: var(--muted);
     font-size: 12px;
   }
@@ -4352,6 +4389,11 @@
       min-width: 36px;
       min-height: 36px;
       padding: 0;
+    }
+
+    .composer-actions .composer-harness-select {
+      min-height: 36px;
+      height: 36px;
     }
 
     .composer-actions .composer-profile {

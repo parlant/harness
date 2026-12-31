@@ -36,9 +36,13 @@ Open a branch row in web **Inbox** to go directly there. Use its pencil control 
 
 In `hi inbox`, press `Tab` to jump between attention sessions, `Space` to toggle whole-session attention, and `a` to switch between **Inbox** and **All**. Press `b` to cycle the selected session's branches, then `Enter` to open that branch. Use uppercase `N` to name it, `R` to mark it read, `M` to toggle attention, or `Z` to archive or restore it.
 
-Opening a session without an explicit branch resumes the unarchived branch with the newest committed entry or fork, falling back to the newest branch when all are archived. Client visits do not change this choice or retarget an already-open branch. Archiving a branch removes it from default resume selection while preserving its history and explicit links. Stop its active work before archiving; a new run on it restores it.
+Opening a session without an explicit branch resumes the unarchived branch with the newest committed entry or fork, falling back to the newest branch when all are archived. Client visits do not change this choice or retarget an already-open branch. Archiving a branch removes it from default resume selection while preserving its history, archived-branch navigation in `hiweb`, and explicit links. Stop its active work before archiving; a new run on it restores it.
 
 Inside a session, run `/abort` to stop the active generation on the current branch, or `/stop` to stop work across **all** branches in the session. Run `/archive` to unload an idle session from the active inbox while keeping its history in **All** (`/archive force` stops active work first). You can resume any native archived session by sending a new prompt, whereas [imported pi archives](/docs/guides/import/) remain read-only for reference.
+
+## Manage context and compaction
+
+Automatic compaction estimates request size across text, images, and tool arguments and requires a useful cut before summarizing older turns. When an oversized request cannot be compacted usefully, H stops with guidance before dispatching to the provider so you can trim context or start a fresh branch instead of looping. Run `/compact` to trigger manual compaction cleanly at a turn boundary.
 
 ## Manage workspace writer leases
 

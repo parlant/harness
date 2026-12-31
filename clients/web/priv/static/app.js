@@ -175,18 +175,45 @@ import {installCopyButtons} from "./clipboard.js";
           }
         };
         reply.addEventListener("toggle", this.onToggle);
-        const key = this.key = draftKey(this.el);
-        if (key && this.el.value === "") {
+        this.preserveBlank = false;
+        const readSaved = (k) => {
+          if (!k) return "";
+          try { return window.localStorage.getItem(k) || ""; } catch (_err) { return ""; }
+        };
+        const writeSaved = (k, value) => {
+          if (!k) return;
           try {
-            const saved = window.localStorage.getItem(key);
-            if (saved) {
-              this.el.value = saved;
-              this.el.dispatchEvent(new Event("input", { bubbles: true }));
-            }
+            if (value) window.localStorage.setItem(k, value);
+            else window.localStorage.removeItem(k);
           } catch (_err) {
-            // Ignore localStorage access errors.
+            // Ignore storage errors.
           }
-        }
+        };
+        this.syncDraftToServer = (text) => {
+          if (typeof this.pushEvent === "function") {
+            const payload = { content: text };
+            const dest = this.el.form?.elements?.destination?.value;
+            if (typeof dest === "string") payload.destination = dest;
+            this.pushEvent("composer_change", payload);
+          } else {
+            this.el.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        };
+        this.restoreSavedDraft = ({ syncServer = false } = {}) => {
+          const k = draftKey(this.el);
+          this.key = k;
+          if (!k || this.el.dataset.forkEdit === "true" || this.preserveBlank) return;
+          const saved = readSaved(k);
+          if (this.el.value === "" && saved) {
+            this.el.value = saved;
+            if (reply && !reply.open) reply.open = true;
+            if (syncServer) this.syncDraftToServer(saved);
+          } else if (this.el.value !== "") {
+            writeSaved(k, this.el.value);
+            if (syncServer) this.syncDraftToServer(this.el.value);
+          }
+        };
+        this.restoreSavedDraft({ syncServer: true });
 
         // Older browsers need a measurement pass instead of CSS field-sizing.
         if (!CSS.supports("field-sizing", "content")) {
@@ -219,14 +246,11 @@ import {installCopyButtons} from "./clipboard.js";
         }
 
         this.onInput = () => {
+          this.preserveBlank = false;
           this.scheduleAutogrow?.();
           const k = draftKey(this.el);
           if (!k || this.el.dataset.forkEdit === "true") return;
-          try {
-            window.localStorage.setItem(k, this.el.value);
-          } catch (_err) {
-            // Ignore storage errors.
-          }
+          writeSaved(k, this.el.value);
         };
 
         this.onKeydown = (event) => {
@@ -256,13 +280,10 @@ import {installCopyButtons} from "./clipboard.js";
 
         this.handleEvent("clear_draft", ({ session_id, conversation_id, preserve_saved }) => {
           if (session_id && conversation_id && !preserve_saved) {
-            try {
-              window.localStorage.removeItem(
-                `hweb:draft:${session_id}:${conversation_id}`
-              );
-            } catch (_err) {
-              // Ignore storage errors.
-            }
+            writeSaved(`hweb:draft:${session_id}:${conversation_id}`, "");
+            this.preserveBlank = false;
+          } else if (preserve_saved) {
+            this.preserveBlank = true;
           }
           this.el.value = "";
           this.completer?.dismiss();
@@ -271,19 +292,13 @@ import {installCopyButtons} from "./clipboard.js";
 
         this.handleEvent("set_draft", ({ session_id, conversation_id, text, open_reply, fork_edit }) => {
           const nextText = typeof text === "string" ? text : "";
+          this.preserveBlank = false;
           if (open_reply && reply && !reply.open) {
             reply.open = true;
           }
           this.el.value = nextText;
           if (session_id && conversation_id && !fork_edit) {
-            try {
-              window.localStorage.setItem(
-                `hweb:draft:${session_id}:${conversation_id}`,
-                nextText
-              );
-            } catch (_err) {
-              // Ignore storage errors.
-            }
+            writeSaved(`hweb:draft:${session_id}:${conversation_id}`, nextText);
           }
           this.completer?.dismiss();
           this.scheduleAutogrow?.();
@@ -313,21 +328,29 @@ import {installCopyButtons} from "./clipboard.js";
       updated() {
         const key = draftKey(this.el);
         if (key !== this.key) {
+          this.preserveBlank = false;
           this.key = key;
           this.el.value = "";
-          try {
-            if (key) this.el.value = window.localStorage.getItem(key) || "";
-          } catch (_err) {
-            // Ignore localStorage access errors.
-          }
+          this.restoreSavedDraft({ syncServer: true });
           this.completer?.dismiss();
+        } else {
+          this.restoreSavedDraft({ syncServer: false });
         }
         this.completer?.refresh();
         this.scheduleAutogrow?.();
       },
 
       disconnected() {
+        const k = draftKey(this.el);
+        if (k && this.el.dataset.forkEdit !== "true" && this.el.value !== "") {
+          try { window.localStorage.setItem(k, this.el.value); } catch (_err) {}
+        }
         this.completer?.dismiss();
+      },
+
+      reconnected() {
+        this.restoreSavedDraft({ syncServer: true });
+        this.scheduleAutogrow?.();
       },
 
       destroyed() {

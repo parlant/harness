@@ -12,7 +12,7 @@ root = Pathname(ARGV.fetch(0, "_site"))
 files = root.glob("**/*.html").to_h do |file|
   ["/#{file.relative_path_from(root)}".sub(/index\.html$/, ""), file.read(encoding: "utf-8")]
 end
-required = %w[/ /features/ /demo/ /docs/ /docs/setup/ /docs/security/ /extensions/ /extensions/editor-host/ /releases/ /releases/v0.4.0/ /legal-notice/ /privacy/ /artwork/]
+required = %w[/ /features/ /features/code-mode/ /demo/ /docs/ /docs/setup/ /docs/security/ /extensions/ /extensions/editor-host/ /releases/ /releases/v0.4.0/ /legal-notice/ /privacy/ /artwork/]
 missing = required - files.keys
 abort "Missing pages: #{missing.join(', ')}" unless missing.empty?
 
@@ -24,7 +24,7 @@ errors = artwork_errors(files) + hiweb_errors(files, root) + footer_errors(files
 files.each do |route, html|
   errors << "#{route}: expected one h1" unless html.scan(/<h1\b/).size == 1
   errors << "#{route}: missing page description" unless html.include?('name="description"') || route == "/404.html"
-  if route == "/features/" || (route.start_with?("/docs/", "/extensions/") && route != "/docs/" && route != "/extensions/")
+  if route.start_with?("/features/") || (route.start_with?("/docs/", "/extensions/") && route != "/docs/" && route != "/extensions/")
     errors << "#{route}: missing section contents" unless html.include?('id="markdown-toc"')
   end
   html.scan(/(?:href|src)="([^"\s]+)"/).flatten.each do |raw|

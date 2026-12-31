@@ -22,6 +22,8 @@ defmodule HWeb.SessionLiveTest do
     |> render_change(%{"harness_id" => "code_mode"})
 
     assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"][selected]))
+    assert has_element?(view, "#composer-harness-select.composer-harness-select")
+    refute has_element?(view, "#composer-harness-select.select")
     assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
     refute has_element?(view, "#settings-harness-select[disabled]")
     assert has_element?(view, "#composer-actions .composer-attach + .composer-harness")

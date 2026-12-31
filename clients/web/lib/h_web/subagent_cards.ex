@@ -1,19 +1,41 @@
 defmodule HWeb.SubagentCards do
   @moduledoc "Compact transcript projection for subagent calls and their subsessions."
 
-  @doc "Extracts `{call, index}` pairs for `subagent` tool calls from an assistant entry."
+  @doc "Returns `true` when `call` is a `subagent` tool call that spawns or coordinates a child."
+  @spec card_call?(map()) :: boolean()
+  def card_call?(%{"name" => "subagent"} = call) do
+    args = call["arguments"] || call["args"] || call["input"]
+    not (is_map(args) and args["mode"] == "models")
+  end
+
+  def card_call?(_), do: false
+
+  @doc "Returns `true` when a live tool slot belongs to a subagent card rather than a model-list call."
+  @spec card_slot?(map()) :: boolean()
+  def card_slot?(%{"name" => "subagent"} = slot) do
+    args = slot["arguments"] || slot["args"] || slot["input"]
+    slot["mode"] != "models" and not (is_map(args) and args["mode"] == "models")
+  end
+
+  def card_slot?(_), do: false
+
+  @doc "Extracts `{call, index}` pairs for child-spawning/coordinating `subagent` tool calls."
   @spec calls(map()) :: [{map(), non_neg_integer()}]
   def calls(%{"kind" => "assistant", "data" => data}) do
-    for {%{"name" => "subagent"} = call, index} <- Enum.with_index(List.wrap(data["tool_calls"])),
+    for {call, index} <- Enum.with_index(List.wrap(data["tool_calls"])),
+        card_call?(call),
         do: {call, index}
   end
 
   def calls(_), do: []
 
-  @doc "Returns `true` when `entry` is a `subagent` tool result."
+  @doc "Returns `true` when `entry` is a child-spawning/coordinating `subagent` tool result."
   @spec result?(map()) :: boolean()
   def result?(%{"kind" => "tool_result", "data" => data}) when is_map(data) do
-    (data["tool_name"] || data["name"]) == "subagent"
+    details = data["details"]
+
+    (data["tool_name"] || data["name"]) == "subagent" and
+      not (is_map(details) and details["mode"] == "models")
   end
 
   def result?(_), do: false
@@ -137,7 +159,7 @@ defmodule HWeb.SubagentCards do
   end
 
   defp subagent_slots(tools) do
-    for {id, %{"name" => "subagent"} = slot} <- tools, is_binary(id), into: %{} do
+    for {id, slot} <- tools, is_binary(id), card_slot?(slot), into: %{} do
       {id,
        %{
          child_id: present(slot["child_session_id"]),
