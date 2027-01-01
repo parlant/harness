@@ -50,6 +50,7 @@ defmodule HWeb.SessionLive do
     cid = Commands.normalize_cid(session["conversation_id"])
     pane_id = State.non_empty(session["pane_id"]) || "chat:" <> session_id
     dom_prefix = "emb-" <> DynamicWorkbench.dom_safe_id(pane_id) <> "-"
+    SessionWorkbench.subscribe_embedded_chat(socket, pane_id)
 
     socket =
       State.init_socket(socket, %{
@@ -122,6 +123,7 @@ defmodule HWeb.SessionLive do
     {socket, _wire} = SessionWorkbench.load_workbench(socket, wb_id)
     url_cid = url_conversation_id(socket, params)
     previous_sid = socket.assigns.session_id
+    previous_cid = socket.assigns.conversation_id
     previous_url_cid = socket.assigns.url_conversation_id
     previous_review_file = socket.assigns.review_file
     previous_inbox_ctx = {socket.assigns.from_inbox?, socket.assigns.inbox_filter}
@@ -142,6 +144,9 @@ defmodule HWeb.SessionLive do
       cond do
         sid != previous_sid ->
           State.reset_for_session_switch(socket, sid, url_cid)
+
+        not is_nil(url_cid) and url_cid != previous_cid ->
+          State.reset_for_conversation_switch(socket, url_cid)
 
         url_cid == previous_url_cid ->
           # Query-only patches and catalog updates must not retarget an open transcript.
@@ -172,6 +177,7 @@ defmodule HWeb.SessionLive do
 
     initial_entry? = not socket.assigns.params_handled? or sid != previous_sid
     prev_for_sync = if sid != previous_sid, do: nil, else: previous_review_file
+    prev_cid_for_bind = if sid == previous_sid, do: previous_cid
 
     socket =
       if socket.redirected do
@@ -180,8 +186,7 @@ defmodule HWeb.SessionLive do
         socket
         |> assign(:params_handled?, true)
         |> bind_and_focus_for_params(
-          socket.assigns.session_id,
-          socket.assigns.conversation_id,
+          prev_cid_for_bind,
           initial_entry?,
           previous_review_file,
           next_review_file
@@ -276,6 +281,18 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_info({:workbench_close_pane, pane_id}, socket) when is_binary(pane_id) do
     SessionWorkbench.handle_event("wb_close_pane", %{"pane_id" => pane_id}, socket)
+  end
+
+  @impl true
+  def handle_info({:embedded_chat_mounted, child_pid, pane_id}, socket) do
+    SessionWorkbench.reply_embedded_chat_target(socket, child_pid, pane_id)
+    {:noreply, socket}
+  end
+
+  @impl true
+  def handle_info({:embedded_chat_target, pane_id, target_sid, target_cid}, socket) do
+    {:noreply,
+     SessionWorkbench.sync_embedded_chat_target(socket, pane_id, target_sid, target_cid)}
   end
 
   @impl true
@@ -675,26 +692,19 @@ defmodule HWeb.SessionLive do
 
   defp resolve_initial_workbench_session(_wb_id, _wire), do: {nil, nil}
 
-  defp bind_and_focus_for_params(socket, sid, cid, _initial?, _prev_review, next_review)
-       when is_binary(sid) and is_binary(next_review) do
-    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
-  end
+  defp bind_and_focus_for_params(socket, prev_cid, initial?, prev_review, next_review) do
+    case socket.assigns.session_id do
+      sid when is_binary(sid) ->
+        preserve? = initial? or is_binary(next_review) or is_binary(prev_review)
+        cid = socket.assigns.conversation_id || "1"
 
-  defp bind_and_focus_for_params(socket, sid, cid, true, _prev_review, nil)
-       when is_binary(sid) do
-    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
-  end
+        SessionWorkbench.bind_url_session(socket, sid, cid,
+          preserve_settings_focus: preserve?,
+          previous_conversation_id: prev_cid
+        )
 
-  defp bind_and_focus_for_params(socket, sid, cid, false, prev_review, nil)
-       when is_binary(sid) and is_binary(prev_review) do
-    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
+      _ ->
+        socket
+    end
   end
-
-  defp bind_and_focus_for_params(socket, sid, cid, false, nil, nil)
-       when is_binary(sid) do
-    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: false)
-  end
-
-  defp bind_and_focus_for_params(socket, _sid, _cid, _initial?, _prev_review, _next_review),
-    do: socket
 end

@@ -10,7 +10,7 @@ defmodule HWeb.SessionLive.Workbench do
   import Phoenix.Component, only: [assign: 2, assign: 3]
 
   alias H.{Schema, WorkspaceLayout, WorkspacePresets}
-  alias HWeb.{Backend, CatalogState, PageTitle, ReviewPath}
+  alias HWeb.{Backend, CatalogState, DynamicWorkbench, PageTitle, ReviewPath}
   alias HWeb.SessionLive.{Commands, State}
   alias HWeb.SessionLive.Workbench.Sync
 
@@ -23,6 +23,9 @@ defmodule HWeb.SessionLive.Workbench do
   defdelegate workbench_path(workbench_id), to: Sync
   defdelegate load_workbench(socket, workbench_id), to: Sync
   defdelegate unsubscribe_workbench(socket), to: Sync
+  defdelegate subscribe_embedded_chat(socket, pane_id), to: Sync
+  defdelegate reply_embedded_chat_target(socket, child_pid, pane_id), to: Sync
+  defdelegate sync_embedded_chat_target(socket, pane_id, target_sid, target_cid), to: Sync
   defdelegate bind_url_session(socket, session_id, conversation_id, opts \\ []), to: Sync
   defdelegate apply_workbench_frame(socket, wb_id, seq, json_bin), to: Sync
 
@@ -47,6 +50,31 @@ defmodule HWeb.SessionLive.Workbench do
   end
 
   def primary_chat_pane_id(_workspace, _sid, _cid), do: nil
+
+  @doc """
+  Returns the DOM ID of the active session/branch's `<.running_context_pane>`
+  (`"running-context-pane"` for the primary `"chat"` pane, `"emb-<safe_id>-running-context-pane"`
+  for an embedded secondary chat pane, or `nil` when no open chat pane matches).
+  """
+  @spec active_running_context_dom_id(map() | nil, String.t() | nil, String.t() | nil) ::
+          String.t() | nil
+  def active_running_context_dom_id(workspace, session_id, conversation_id)
+      when is_map(workspace) and is_binary(session_id) and session_id != "" do
+    primary_id = primary_chat_pane_id(workspace, session_id, conversation_id)
+
+    case find_matching_open_chat_id(workspace, session_id, conversation_id) do
+      nil ->
+        nil
+
+      ^primary_id ->
+        "running-context-pane"
+
+      pane_id ->
+        "emb-" <> DynamicWorkbench.dom_safe_id(pane_id) <> "-running-context-pane"
+    end
+  end
+
+  def active_running_context_dom_id(_workspace, _sid, _cid), do: nil
 
   @doc "Notifies a parent workbench LiveView (when embedded via `live_render/3`) to open a session chat pane."
   @spec notify_parent_open_session(Phoenix.LiveView.Socket.t(), map()) :: :ok
@@ -170,26 +198,34 @@ defmodule HWeb.SessionLive.Workbench do
             Commands.normalize_cid(explicit)
         end
 
-      if sid == socket.assigns.session_id and cid == socket.assigns.conversation_id do
-        {:noreply, focus_primary_chat(socket)}
-      else
-        ws = socket.assigns.workspace
-        panes = ws["panes"] || %{}
-        use_primary_id? = not has_any_chat_pane?(panes) and not Map.has_key?(panes, "chat")
-        position = normalize_open_position(Schema.get_field(params, :position))
+      ws = socket.assigns.workspace
+      existing_id = find_matching_open_chat_id(ws, sid, cid)
 
-        args =
-          %{
-            "action" => "open_pane",
-            "kind" => "chat",
-            "position" => position,
-            "params" => %{"session_id" => sid, "conversation_id" => cid}
-          }
-          |> State.maybe_put("pane_id", if(use_primary_id?, do: "chat"))
-          |> maybe_put_chat_anchor(ws)
-          |> State.maybe_put("title", State.non_empty(Schema.get_field(params, :title)))
+      cond do
+        sid == socket.assigns.session_id and cid == socket.assigns.conversation_id ->
+          {:noreply, focus_primary_chat(socket)}
 
-        execute_workspace_action(socket, args)
+        is_binary(existing_id) ->
+          execute_workspace_action(socket, %{"action" => "focus_pane", "pane_id" => existing_id})
+
+        true ->
+          panes = ws["panes"] || %{}
+          use_primary_id? = not has_any_chat_pane?(panes) and not Map.has_key?(panes, "chat")
+          position = normalize_open_position(Schema.get_field(params, :position))
+
+          args =
+            %{
+              "action" => "open_pane",
+              "kind" => "chat",
+              "new_pane" => not use_primary_id?,
+              "position" => position,
+              "params" => %{"session_id" => sid, "conversation_id" => cid}
+            }
+            |> State.maybe_put("pane_id", if(use_primary_id?, do: "chat"))
+            |> maybe_put_chat_anchor(ws)
+            |> State.maybe_put("title", State.non_empty(Schema.get_field(params, :title)))
+
+          execute_workspace_action(socket, args)
       end
     end
   end
@@ -204,6 +240,11 @@ defmodule HWeb.SessionLive.Workbench do
   def update_chat_pane_branch(socket, pane_id, session_id, conversation_id)
       when is_binary(pane_id) and is_binary(session_id) and is_binary(conversation_id) do
     if Map.has_key?(socket.assigns.workspace["panes"] || %{}, pane_id) do
+      socket =
+        if session_id == socket.assigns.session_id,
+          do: State.refresh_detail(socket),
+          else: socket
+
       execute_workspace_action(socket, %{
         "action" => "update_pane_params",
         "pane_id" => pane_id,
@@ -904,16 +945,33 @@ defmodule HWeb.SessionLive.Workbench do
     Enum.any?(panes, fn {_id, pane} -> pane["kind"] == "chat" end)
   end
 
-  defp find_matching_open_chat_id(%{"panes" => panes}, sid, cid)
+  defp find_matching_open_chat_id(%{"panes" => panes} = workspace, sid, cid)
        when is_map(panes) and is_binary(sid) and sid != "" do
     resolved_cid = cid || "1"
+    active_id = workspace["active_pane_id"]
 
-    if chat_pane_matches?(Map.get(panes, "chat"), sid, resolved_cid) do
-      "chat"
-    else
-      Enum.find_value(panes, fn
-        {id, pane} -> if chat_pane_matches?(pane, sid, resolved_cid), do: id
-      end)
+    cond do
+      is_binary(active_id) and chat_pane_matches?(Map.get(panes, active_id), sid, resolved_cid) ->
+        active_id
+
+      chat_pane_matches?(Map.get(panes, "chat"), sid, resolved_cid) and
+          pane_visible?(workspace, "chat") ->
+        "chat"
+
+      visible_id =
+          Enum.find_value(panes, fn {id, pane} ->
+            if chat_pane_matches?(pane, sid, resolved_cid) and pane_visible?(workspace, id),
+              do: id
+          end) ->
+        visible_id
+
+      chat_pane_matches?(Map.get(panes, "chat"), sid, resolved_cid) ->
+        "chat"
+
+      true ->
+        Enum.find_value(panes, fn
+          {id, pane} -> if chat_pane_matches?(pane, sid, resolved_cid), do: id
+        end)
     end
   end
 

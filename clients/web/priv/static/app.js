@@ -8,7 +8,7 @@ import {
   WorkbenchFloating,
   WorkbenchExtensionPage,
   WorkbenchPresetsDisclosure
-} from "./workbench.js";
+} from "./workbench.js?v=2";
 import {ReviewEditor, FilePanePresentation} from "./review.js";
 import {Inspector} from "./inspector.js";
 import {Completer, DirectoryComplete} from "./completion.js";

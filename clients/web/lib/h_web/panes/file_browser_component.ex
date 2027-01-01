@@ -26,9 +26,13 @@ defmodule HWeb.Panes.FileBrowserComponent do
   }
 
   @doc false
-  def fetch_initial_root_dir(dom_id, session_id, init_key) do
+  def fetch_initial_root_dir(lv_pid, dom_id, session_id, init_key) when is_pid(lv_pid) do
     result = Backend.review_workspace(session_id, %{dir: "", page: 0, changes?: false})
-    Phoenix.LiveView.send_update(__MODULE__, id: dom_id, async_initial_dir: {init_key, result})
+
+    Phoenix.LiveView.send_update(lv_pid, __MODULE__,
+      id: dom_id,
+      async_initial_dir: {init_key, result}
+    )
   end
 
   @impl true
@@ -415,13 +419,14 @@ defmodule HWeb.Panes.FileBrowserComponent do
     if Backend.impl() == HWeb.Backend.HTTP and connected?(socket) and
          not is_nil(Process.whereis(HWeb.TaskSupervisor)) do
       dom_id = socket.assigns.id
+      lv_pid = self()
 
       _ =
         Task.Supervisor.start_child(
           HWeb.TaskSupervisor,
           __MODULE__,
           :fetch_initial_root_dir,
-          [dom_id, session_id, key]
+          [lv_pid, dom_id, session_id, key]
         )
 
       assign(socket,

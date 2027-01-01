@@ -10,8 +10,11 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   import Phoenix.LiveView, only: [connected?: 1, get_connect_params: 1, push_patch: 2]
 
   alias H.Workbench.Store, as: WorkbenchStore
+  alias H.WorkspaceLayout
   alias HWeb.Backend
   alias HWeb.SessionLive.{Commands, State, Workbench}
+
+  @preserved_entry_pane_kinds ~w(settings agent_settings)
 
   @doc """
   Resolves the target `workbench_id` during `mount/3` from URL params,
@@ -86,6 +89,81 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   end
 
   @doc """
+  Subscribes a connected `HWeb.EmbeddedSessionLive` child to live target updates
+  from its parent `HWeb.SessionLive` for `pane_id` and requests an initial sync.
+  """
+  @spec subscribe_embedded_chat(Phoenix.LiveView.Socket.t(), String.t()) :: :ok
+  def subscribe_embedded_chat(socket, pane_id) when is_binary(pane_id) do
+    if connected?(socket) and is_pid(socket.parent_pid) do
+      _ = Phoenix.PubSub.subscribe(HWeb.PubSub, embedded_chat_topic(socket.parent_pid, pane_id))
+      send(socket.parent_pid, {:embedded_chat_mounted, self(), pane_id})
+    end
+
+    :ok
+  end
+
+  @doc """
+  Sends the latest `{session_id, conversation_id}` target for `pane_id` from a
+  parent `HWeb.SessionLive` to a newly mounted `HWeb.EmbeddedSessionLive` child.
+  """
+  @spec reply_embedded_chat_target(Phoenix.LiveView.Socket.t(), pid(), String.t()) :: :ok
+  def reply_embedded_chat_target(socket, child_pid, pane_id)
+      when is_pid(child_pid) and is_binary(pane_id) do
+    pane = get_in(socket.assigns, [:workspace, "panes", pane_id])
+
+    case chat_pane_target(pane, socket.assigns.session_id, socket.assigns.conversation_id) do
+      {target_sid, target_cid} when is_binary(target_sid) and is_binary(target_cid) ->
+        send(child_pid, {:embedded_chat_target, pane_id, target_sid, target_cid})
+
+      _ ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @doc """
+  Synchronizes a mounted `HWeb.EmbeddedSessionLive` child in-place when its
+  workbench `"chat"` pane is retargeted to `{target_sid, target_cid}`.
+  """
+  @spec sync_embedded_chat_target(
+          Phoenix.LiveView.Socket.t(),
+          String.t(),
+          String.t(),
+          String.t()
+        ) :: Phoenix.LiveView.Socket.t()
+  def sync_embedded_chat_target(
+        %{assigns: %{embedded_pane?: true, embedded_pane_id: pane_id}} = socket,
+        pane_id,
+        target_sid,
+        target_cid
+      )
+      when is_binary(target_sid) and is_binary(target_cid) do
+    resolved_cid = Commands.normalize_cid(target_cid)
+
+    cond do
+      target_sid == socket.assigns.session_id and resolved_cid == socket.assigns.conversation_id ->
+        socket
+
+      target_sid == socket.assigns.session_id ->
+        socket
+        |> assign(:url_conversation_id, resolved_cid)
+        |> State.reset_for_conversation_switch(resolved_cid)
+
+      true ->
+        socket
+        |> assign(:url_conversation_id, resolved_cid)
+        |> State.switch_to_workbench_session(target_sid, resolved_cid)
+        |> case do
+          {:ok, switched} -> State.sync_derived_assigns(switched)
+          {:missing_session, cleared} -> State.sync_derived_assigns(cleared)
+        end
+    end
+  end
+
+  def sync_embedded_chat_target(socket, _pane_id, _target_sid, _target_cid), do: socket
+
+  @doc """
   Binds `{session_id, conversation_id}` into the socket's open workbench instance
   when entering or patching `/sessions/:session_id(/conversations/:conversation_id)`.
   """
@@ -99,16 +177,16 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   def bind_url_session(socket, session_id, conversation_id, opts)
       when is_binary(session_id) and is_binary(conversation_id) do
     preserve_settings? = Keyword.get(opts, :preserve_settings_focus, true)
+    prev_cid = Keyword.get(opts, :previous_conversation_id)
     prev_ws = socket.assigns.workspace
 
-    open_params = %{
-      "workbench_id" => socket.assigns.workbench_id,
-      "session_id" => session_id,
-      "conversation_id" => conversation_id,
-      "preserve_settings_focus" => preserve_settings?
-    }
-
-    case Backend.open_workbench(open_params) do
+    case bind_or_retarget_workbench(
+           socket,
+           session_id,
+           conversation_id,
+           prev_cid,
+           preserve_settings?
+         ) do
       {:ok, %{"layout" => %{} = next_ws} = wire} ->
         seq = max(socket.assigns.workbench_seq, wire["seq"] || 0)
         next_sid = State.non_empty(wire["active_session_id"]) || session_id
@@ -118,6 +196,7 @@ defmodule HWeb.SessionLive.Workbench.Sync do
         |> assign(workspace: next_ws, workbench_seq: seq)
         |> sync_active_context_transition(next_sid, next_cid)
         |> State.sync_derived_assigns()
+        |> broadcast_embedded_chat_targets()
         |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
 
       {:error, _reason} ->
@@ -149,6 +228,7 @@ defmodule HWeb.SessionLive.Workbench.Sync do
           |> assign(workspace: next_ws, workbench_seq: seq)
           |> sync_active_context_transition(next_sid, next_cid)
           |> State.sync_derived_assigns()
+          |> broadcast_embedded_chat_targets()
           |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
 
         _ ->
@@ -173,6 +253,7 @@ defmodule HWeb.SessionLive.Workbench.Sync do
     |> persist_workbench_action(persist_args)
     |> sync_active_context_transition(next_sid, next_cid)
     |> State.sync_derived_assigns()
+    |> broadcast_embedded_chat_targets()
     |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
   end
 
@@ -437,5 +518,134 @@ defmodule HWeb.SessionLive.Workbench.Sync do
           []
       end
     end)
+  end
+
+  defp bind_or_retarget_workbench(socket, sid, cid, prev_cid, preserve_settings?) do
+    wb_id = socket.assigns.workbench_id
+    prev_ws = socket.assigns.workspace
+
+    with pane_id when is_binary(pane_id) <-
+           resolve_multi_pane_retarget(prev_ws, sid, cid, prev_cid),
+         {:ok, next_layout} <-
+           build_retargeted_chat_layout(prev_ws, pane_id, sid, cid, preserve_settings?),
+         {:ok, %{"layout" => %{}} = wire} <-
+           Backend.update_workbench(wb_id, %{"action" => "set_layout", "layout" => next_layout}) do
+      {:ok, wire}
+    else
+      _ ->
+        Backend.open_workbench(%{
+          "workbench_id" => wb_id,
+          "session_id" => sid,
+          "conversation_id" => cid,
+          "preserve_settings_focus" => preserve_settings?
+        })
+    end
+  end
+
+  defp resolve_multi_pane_retarget(prev_ws, sid, target_cid, prev_cid) when is_map(prev_ws) do
+    panes = prev_ws["panes"] || %{}
+    active_id = prev_ws["active_pane_id"]
+    tiled_active = H.WorkspaceLayout.Tree.active_tiled_pane_ids(prev_ws["root"])
+    tiled_all = H.WorkspaceLayout.Tree.tiled_pane_ids(prev_ws["root"])
+    floating = Enum.map(prev_ws["floating"] || [], & &1["pane_id"])
+
+    ordered_ids =
+      ([active_id | tiled_active] ++ floating ++ tiled_all ++ Map.keys(panes))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    same_session_panes =
+      Enum.flat_map(ordered_ids, fn id ->
+        case Map.get(panes, id) do
+          %{"kind" => "chat"} = pane ->
+            case chat_pane_target(pane, sid, prev_cid) do
+              {^sid, pane_cid} -> [{id, pane_cid}]
+              _ -> []
+            end
+
+          _ ->
+            []
+        end
+      end)
+
+    cond do
+      length(same_session_panes) < 2 ->
+        nil
+
+      Enum.any?(same_session_panes, fn {_id, pane_cid} -> pane_cid == target_cid end) ->
+        nil
+
+      is_binary(prev_cid) ->
+        case Enum.find(same_session_panes, fn {_id, pane_cid} -> pane_cid == prev_cid end) do
+          {matched_id, _} -> matched_id
+          nil -> elem(hd(same_session_panes), 0)
+        end
+
+      true ->
+        elem(hd(same_session_panes), 0)
+    end
+  end
+
+  defp resolve_multi_pane_retarget(_prev_ws, _sid, _target_cid, _prev_cid), do: nil
+
+  defp build_retargeted_chat_layout(layout, pane_id, sid, cid, preserve_settings?) do
+    panes = layout["panes"] || %{}
+    active_id = layout["active_pane_id"]
+    active_kind = if is_binary(active_id), do: get_in(panes, [active_id, "kind"])
+    focus? = not (preserve_settings? and active_kind in @preserved_entry_pane_kinds)
+
+    update_args = %{
+      "action" => "update_pane_params",
+      "pane_id" => pane_id,
+      "params" => %{"session_id" => sid, "conversation_id" => cid}
+    }
+
+    with {:ok, updated} <- WorkspaceLayout.apply_action(layout, update_args),
+         {:ok, focused} <- maybe_focus_retargeted_pane(updated, pane_id, focus?) do
+      {:ok, preserve_preset_id(focused, layout["preset_id"])}
+    end
+  end
+
+  defp maybe_focus_retargeted_pane(layout, pane_id, true) do
+    WorkspaceLayout.apply_action(layout, %{"action" => "focus_pane", "pane_id" => pane_id})
+  end
+
+  defp maybe_focus_retargeted_pane(layout, _pane_id, false), do: {:ok, layout}
+
+  defp preserve_preset_id(layout, nil), do: layout
+  defp preserve_preset_id(layout, preset_id), do: Map.put(layout, "preset_id", preset_id)
+
+  defp broadcast_embedded_chat_targets(socket) do
+    if connected?(socket) and not Map.get(socket.assigns, :embedded_pane?, false) do
+      panes = get_in(socket.assigns, [:workspace, "panes"]) || %{}
+      primary_id = socket.assigns[:primary_chat_pane_id]
+      active_sid = socket.assigns.session_id
+      active_cid = socket.assigns.conversation_id
+
+      Enum.each(panes, fn
+        {pane_id, %{"kind" => "chat"} = pane} when pane_id != primary_id ->
+          case chat_pane_target(pane, active_sid, active_cid) do
+            {target_sid, target_cid} when is_binary(target_sid) and is_binary(target_cid) ->
+              _ =
+                Phoenix.PubSub.broadcast(
+                  HWeb.PubSub,
+                  embedded_chat_topic(self(), pane_id),
+                  {:embedded_chat_target, pane_id, target_sid, target_cid}
+                )
+
+            _ ->
+              :ok
+          end
+
+        _ ->
+          :ok
+      end)
+    end
+
+    socket
+  end
+
+  defp embedded_chat_topic(parent_pid, pane_id) do
+    "wb_embedded_chat:" <> inspect(parent_pid) <> ":" <> pane_id
   end
 end

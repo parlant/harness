@@ -161,6 +161,7 @@ defmodule HWeb.SessionLive.State do
         workspace_presets: presets,
         extension_panes: ext_panes,
         running_context_md: nil,
+        running_context_dom_id: "running-context-pane",
         show_running_context_pane?: false,
         has_visible_message?: false,
         show_running_context_override: nil,
@@ -848,9 +849,17 @@ defmodule HWeb.SessionLive.State do
         Workbench.primary_chat_pane_id(workspace, a.session_id, a.conversation_id)
       end
 
+    running_context_dom_id =
+      if Map.get(a, :embedded_pane?, false) do
+        Map.get(a, :dom_prefix, "") <> "running-context-pane"
+      else
+        Workbench.active_running_context_dom_id(workspace, a.session_id, a.conversation_id)
+      end
+
     assign(socket,
       profile: profile,
       running_context_md: context_md,
+      running_context_dom_id: running_context_dom_id,
       show_running_context_pane?: show_context_pane?,
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),

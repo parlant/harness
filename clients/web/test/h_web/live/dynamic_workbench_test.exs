@@ -1431,6 +1431,488 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{child_pane_id}"]))
   end
 
+  test "switching branches from Conversations updates chat contents for secondary embedded chat panes and stale url_conversation_id routes",
+       ctx do
+    {:ok, %{session: sess_a}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "diy-dropbox"}, ctx.daemon_opts)
+
+    {:ok, %{session: sess_b}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "diy-harness"}, ctx.daemon_opts)
+
+    submit_note = fn sid, cid, req_id, text ->
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sid,
+                 %{
+                   "version" => 1,
+                   "request_id" => req_id,
+                   "conversation_id" => cid,
+                   "command" => "submit",
+                   "args" => %{"type" => "write", "content" => text}
+                 },
+                 ctx.daemon_opts
+               )
+    end
+
+    fork_branch = fn sid, entry_id, req_id ->
+      {:ok, %{conversation_id: new_cid}} =
+        Daemon.execute_command(
+          sid,
+          %{
+            "version" => 1,
+            "request_id" => req_id,
+            "conversation_id" => 1,
+            "command" => "fork",
+            "args" => %{"at_entry_id" => entry_id}
+          },
+          ctx.daemon_opts
+        )
+
+      new_cid
+    end
+
+    submit_note.(sess_a.session_id, 1, "seed-a1", "Dropbox root note")
+    {:ok, %{items: [a_entry]}} = Daemon.scan_entries(sess_a.session_id, 1, %{}, ctx.daemon_opts)
+    a_b2 = fork_branch.(sess_a.session_id, a_entry.id, "fork-a2")
+    submit_note.(sess_a.session_id, a_b2, "seed-a2", "Dropbox branch two note")
+
+    submit_note.(sess_b.session_id, 1, "seed-b1", "Harness root note")
+    {:ok, %{items: [b_entry]}} = Daemon.scan_entries(sess_b.session_id, 1, %{}, ctx.daemon_opts)
+    b_b2 = fork_branch.(sess_b.session_id, b_entry.id, "fork-b2")
+    submit_note.(sess_b.session_id, b_b2, "seed-b2", "Harness branch two note")
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+
+    # Start on sess_a branch #1 (url_conversation_id == "1"), then open sess_b side by side.
+    {:ok, view, _} =
+      live(conn, ~p"/sessions/#{sess_a.session_id}/conversations/1?wb=multi-branch")
+
+    view
+    |> element(
+      ~s(#session-sidebar-inbox-tree button[phx-click="wb_open_session_pane"][phx-value-session_id="#{sess_b.session_id}"][phx-value-position="right"])
+    )
+    |> render_click()
+
+    sec_pane_id = "chat:#{sess_b.session_id}:#{b_b2}"
+    sec_dom_id = "wb-chat-live-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    sec_prefix = "emb-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    sec_child = find_live_child(view, sec_dom_id)
+    assert sec_child != nil
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Harness branch two note")
+
+    # Click branch #1 of sess_b in Conversations: BOTH pane title AND embedded chat contents must switch!
+    view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{sess_b.session_id}/conversations/1"])
+    )
+    |> render_click()
+
+    assert_patched(view, ~p"/sessions/#{sess_b.session_id}/conversations/1")
+    _ = :sys.get_state(sec_child.pid)
+
+    assert has_element?(
+             view,
+             ~s(.wb-tab.is-active[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-title),
+             "Chat"
+           )
+
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Harness root note")
+    refute has_element?(sec_child, "##{sec_prefix}entries-stream", "Harness branch two note")
+
+    assert has_element?(
+             sec_child,
+             ~s(##{sec_prefix}composer-form input[name="destination"][value="#{sess_b.session_id}:1"])
+           )
+
+    # Switch back to branch #b_b2 from Conversations: embedded chat contents switch back too!
+    view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{sess_b.session_id}/conversations/#{b_b2}"])
+    )
+    |> render_click()
+
+    assert_patched(view, ~p"/sessions/#{sess_b.session_id}/conversations/#{b_b2}")
+    _ = :sys.get_state(sec_child.pid)
+
+    assert has_element?(
+             view,
+             ~s(.wb-tab.is-active[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-title),
+             "##{b_b2}"
+           )
+
+    assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Harness branch two note")
+
+    # Also verify stale url_conversation_id case: mount /conversations/1, switch active context via
+    # focusing another pane on branch #a_b2 without changing URL, then click branch #1 in Conversations!
+    {:ok, stale_url_view, _} =
+      live(conn, ~p"/sessions/#{sess_a.session_id}/conversations/1?wb=stale-url-cid")
+
+    stale_url_view
+    |> element(
+      ~s(#branches-list .wb-row-quick-actions button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{a_b2}"][phx-value-position="tab"])
+    )
+    |> render_click()
+
+    # Now active conversation is a_b2 while url_conversation_id is still "1".
+    # Clicking branch #1 in Conversations must switch back to branch #1 rather than no-oping!
+    stale_url_view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{sess_a.session_id}/conversations/1"])
+    )
+    |> render_click()
+
+    assert has_element?(
+             stale_url_view,
+             ~s(#session-workbench[data-active-conversation-id="1"])
+           )
+
+    assert has_element?(stale_url_view, "#wb-pane-chat #entries-stream", "Dropbox root note")
+
+    refute has_element?(
+             stale_url_view,
+             "#wb-pane-chat #entries-stream",
+             "Dropbox branch two note"
+           )
+  end
+
+  test "switching branches from Conversations updates only the focused pane when multiple branches of the same session or standalone chat:<sid> panes are open",
+       ctx do
+    {:ok, %{session: sess}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "same-session"}, ctx.daemon_opts)
+
+    submit_note = fn cid, req_id, text ->
+      assert {:ok, _} =
+               Daemon.execute_command(
+                 sess.session_id,
+                 %{
+                   "version" => 1,
+                   "request_id" => req_id,
+                   "conversation_id" => cid,
+                   "command" => "submit",
+                   "args" => %{"type" => "write", "content" => text}
+                 },
+                 ctx.daemon_opts
+               )
+    end
+
+    submit_note.(1, "same-b1", "Same-session branch 1")
+    {:ok, %{items: [root_entry]}} = Daemon.scan_entries(sess.session_id, 1, %{}, ctx.daemon_opts)
+
+    {:ok, %{conversation_id: c2}} =
+      Daemon.execute_command(
+        sess.session_id,
+        %{
+          "version" => 1,
+          "request_id" => "fork-c2",
+          "conversation_id" => 1,
+          "command" => "fork",
+          "args" => %{"at_entry_id" => root_entry.id}
+        },
+        ctx.daemon_opts
+      )
+
+    submit_note.(c2, "same-b2", "Same-session branch 2")
+
+    {:ok, %{conversation_id: c3}} =
+      Daemon.execute_command(
+        sess.session_id,
+        %{
+          "version" => 1,
+          "request_id" => "fork-c3",
+          "conversation_id" => 1,
+          "command" => "fork",
+          "args" => %{"at_entry_id" => root_entry.id}
+        },
+        ctx.daemon_opts
+      )
+
+    submit_note.(c3, "same-b3", "Same-session branch 3")
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+
+    # Part A: Single open chat pane with non-"chat" pane_id ("chat:<sid>:<cid>") opened from "/" workbench
+    {:ok, solo_view, _} = live(conn, ~p"/?wb=solo-non-primary")
+    render_hook(solo_view, "wb_open_pane", %{"kind" => "conversations", "position" => "right"})
+
+    render_hook(solo_view, "wb_open_pane", %{
+      "kind" => "chat",
+      "position" => "left",
+      "params" => %{"session_id" => sess.session_id, "conversation_id" => to_string(c2)}
+    })
+
+    solo_pane_id = "chat:#{sess.session_id}:#{c2}"
+    solo_dom_id = "wb-chat-live-" <> String.replace(solo_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    solo_prefix = "emb-" <> String.replace(solo_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    solo_child = find_live_child(solo_view, solo_dom_id)
+    assert solo_child != nil
+    assert has_element?(solo_child, "##{solo_prefix}entries-stream", "Same-session branch 2")
+
+    solo_view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{sess.session_id}/conversations/1"])
+    )
+    |> render_click()
+
+    _ = :sys.get_state(solo_child.pid)
+    assert has_element?(solo_child, "##{solo_prefix}entries-stream", "Same-session branch 1")
+    refute has_element?(solo_child, "##{solo_prefix}entries-stream", "Same-session branch 2")
+
+    # Even though solo_pane_id is named "chat:<sid>:<c2>" (now showing branch #1),
+    # clicking "Open branch #c2 side by side" opens a second side-by-side chat pane
+    # instead of clobbering solo_pane_id!
+    solo_view
+    |> element(
+      ~s(#branches-list .wb-row-quick-actions button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{c2}"][phx-value-position="right"])
+    )
+    |> render_click()
+
+    second_solo_id = "#{solo_pane_id}:2"
+
+    second_solo_dom_id =
+      "wb-chat-live-" <> String.replace(second_solo_id, ~r/[^a-zA-Z0-9_-]/, "-")
+
+    second_solo_prefix = "emb-" <> String.replace(second_solo_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    second_solo_child = find_live_child(solo_view, second_solo_dom_id)
+    assert second_solo_child != nil
+    assert has_element?(solo_child, "##{solo_prefix}entries-stream", "Same-session branch 1")
+
+    assert has_element?(
+             second_solo_child,
+             "##{second_solo_prefix}entries-stream",
+             "Same-session branch 2"
+           )
+
+    # Part B: Two chat panes open side-by-side on different branches (#1 left "chat", #c2 right & focused).
+    # Switching to #c3 from Conversations retargets the focused right pane without clobbering the left #1 pane!
+    {:ok, split_view, _} =
+      live(conn, ~p"/sessions/#{sess.session_id}/conversations/1?wb=same-sess-split")
+
+    render_hook(split_view, "wb_reset_layout", %{})
+
+    split_view
+    |> element(
+      ~s(#branches-list .wb-row-quick-actions button[phx-click="wb_open_session_pane"][phx-value-conversation_id="#{c2}"][phx-value-position="right"])
+    )
+    |> render_click()
+
+    right_pane_id = "chat:#{sess.session_id}:#{c2}"
+    right_dom_id = "wb-chat-live-" <> String.replace(right_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    right_prefix = "emb-" <> String.replace(right_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    left_child = find_live_child(split_view, "wb-chat-live-chat")
+    right_child = find_live_child(split_view, right_dom_id)
+    assert left_child != nil
+    assert right_child != nil
+    assert has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 1")
+    assert has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 2")
+
+    split_view
+    |> element(
+      ~s(#branches-list a.branch-link[href="/sessions/#{sess.session_id}/conversations/#{c3}"])
+    )
+    |> render_click()
+
+    assert_patched(split_view, ~p"/sessions/#{sess.session_id}/conversations/#{c3}")
+    _ = :sys.get_state(right_child.pid)
+    _ = :sys.get_state(left_child.pid)
+
+    assert has_element?(
+             split_view,
+             ~s(.wb-tab.is-active[data-tab-pane-id="#{right_pane_id}"] .wb-tab-title),
+             "##{c3}"
+           )
+
+    assert has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 3")
+    refute has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 2")
+
+    # Left "chat" pane stayed on branch #1 undisturbed!
+    assert has_element?(
+             split_view,
+             ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title),
+             "Chat"
+           )
+
+    assert has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 1")
+    refute has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 3")
+  end
+
+  test "top app-bar session title toggle retargets running-context-pane across active tabs and embedded chat panes",
+       ctx do
+    {:ok, %{session: sess_a}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "alpha-context"}, ctx.daemon_opts)
+
+    {:ok, %{session: sess_b}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "beta-context"}, ctx.daemon_opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_a.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "ask-a",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Alpha current ask"}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_b.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "ask-b",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Beta current ask"}
+               },
+               ctx.daemon_opts
+             )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sess_a.session_id}/conversations/1?wb=ctx-toggle")
+    render_hook(view, "wb_reset_layout", %{})
+
+    # 1. Primary "chat" tab active -> title button targets "#running-context-pane".
+    assert has_element?(
+             view,
+             ~s(#app-bar-title-toggle[aria-controls="running-context-pane"][phx-click*="#running-context-pane"]),
+             "alpha-context"
+           )
+
+    assert has_element?(view, "#running-context-pane", "Alpha current ask")
+
+    # 2. Open sess_b as a second chat tab -> title button retargets to embedded "#emb-...-running-context-pane"!
+    view
+    |> element(
+      ~s(#session-sidebar-inbox-tree button[phx-click="wb_open_session_pane"][phx-value-session_id="#{sess_b.session_id}"][phx-value-position="tab"])
+    )
+    |> render_click()
+
+    sec_pane_id = "chat:#{sess_b.session_id}"
+    safe_sec = String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
+    sec_ctx_dom_id = "emb-#{safe_sec}-running-context-pane"
+    sec_child = find_live_child(view, "wb-chat-live-#{safe_sec}")
+    assert sec_child != nil
+
+    assert has_element?(
+             view,
+             ~s(#app-bar-title-toggle[aria-controls="#{sec_ctx_dom_id}"][phx-click*="##{sec_ctx_dom_id}"]),
+             "beta-context"
+           )
+
+    assert has_element?(sec_child, "##{sec_ctx_dom_id}", "Beta current ask")
+
+    # 3. Focusing a contextual pane ("conversations") while secondary chat tab remains the visible chat tab
+    #    preserves the embedded running-context-pane target.
+    render_hook(view, "wb_focus_pane", %{"pane_id" => "conversations"})
+
+    assert has_element?(
+             view,
+             ~s(#app-bar-title-toggle[aria-controls="#{sec_ctx_dom_id}"][phx-click*="##{sec_ctx_dom_id}"]),
+             "beta-context"
+           )
+
+    # 4. Switching back to primary "chat" tab restores "#running-context-pane" as the toggle target!
+    view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#app-bar-title-toggle[aria-controls="running-context-pane"][phx-click*="#running-context-pane"]),
+             "alpha-context"
+           )
+  end
+
+  test "Files pane (FileBrowserComponent) finishes async root directory loading under HWeb.Backend.HTTP instead of staying stuck on Loading files",
+       ctx do
+    {:ok, _} = Application.ensure_all_started(:bandit)
+    {:ok, _} = Application.ensure_all_started(:req)
+
+    File.mkdir_p!(Path.join(ctx.projects_dir, "lib"))
+    File.write!(Path.join(ctx.projects_dir, "README.md"), "# HTTP Files Pane\n")
+    File.write!(Path.join([ctx.projects_dir, "lib", "demo.ex"]), "defmodule Demo, do: nil\n")
+
+    {:ok, %{session: sess}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "http-files-sess"}, ctx.daemon_opts)
+
+    if is_nil(Process.whereis(HWeb.TaskSupervisor)) do
+      start_supervised!({Task.Supervisor, name: HWeb.TaskSupervisor})
+    end
+
+    if is_nil(Process.whereis(HWeb.Backend.Finch)) do
+      start_supervised!({Finch, name: HWeb.Backend.Finch, pools: %{default: [size: 8, count: 1]}})
+    end
+
+    sse_reg = :"HWeb.Test.HTTP.SSEReg.#{System.unique_integer([:positive])}"
+    sse_sup = :"HWeb.Test.HTTP.SSESup.#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: sse_reg})
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: sse_sup})
+
+    router_opts = [
+      auth_server: ctx.daemon_opts[:auth_server],
+      auth_table: ctx.daemon_opts[:auth_table],
+      daemon: Daemon,
+      daemon_opts: ctx.daemon_opts,
+      sse_keepalive_ms: 100
+    ]
+
+    bandit =
+      start_supervised!(
+        {Bandit,
+         plug: {H.HTTP.Router, router_opts},
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false,
+         thousand_island_options: [shutdown_timeout: 100]}
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
+    daemon_url = "http://127.0.0.1:#{port}"
+
+    prev_backend = Application.get_env(:harness_web, :backend)
+    prev_http = Application.get_env(:harness_web, :http_backend)
+
+    Application.put_env(:harness_web, :backend, HWeb.Backend.HTTP)
+
+    Application.put_env(:harness_web, :http_backend,
+      daemon_url: daemon_url,
+      token: ctx.owner_token,
+      sse_sup: sse_sup,
+      sse_registry: sse_reg
+    )
+
+    on_exit(fn ->
+      if is_nil(prev_backend),
+        do: Application.delete_env(:harness_web, :backend),
+        else: Application.put_env(:harness_web, :backend, prev_backend)
+
+      if is_nil(prev_http),
+        do: Application.delete_env(:harness_web, :http_backend),
+        else: Application.put_env(:harness_web, :http_backend, prev_http)
+    end)
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sess.session_id}?wb=http-files-wb")
+
+    render_hook(view, "wb_open_pane", %{"kind" => "file_browser", "position" => "left"})
+
+    # Synchronize deterministically on supervised tasks without Process.sleep/1.
+    for child <- Task.Supervisor.children(HWeb.TaskSupervisor) do
+      ref = Process.monitor(child)
+      assert_receive {:DOWN, ^ref, :process, ^child, _reason}, 2_000
+    end
+
+    _ = :sys.get_state(view.pid)
+
+    refute has_element?(view, "#wb-fb-files-files", "Loading files…")
+    assert has_element?(view, "#wb-fb-files-files", "README.md")
+    assert has_element?(view, "#wb-fb-files-files", "lib")
+  end
+
   defp await_commit_containing(substring) when is_binary(substring) do
     assert_receive {:commit_frame, _seq, json}, 2_000
 

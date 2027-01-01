@@ -478,14 +478,29 @@ export const WorkbenchSplitter = {
   }
 };
 
+const PANE_DRAG_MIME = "application/x-hweb-pane";
+const VALID_PANE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$/;
+let activeDraggedPaneId = null;
+
 // HTML5 drag-to-dock & drag-to-tab for tiled panes and internal pane tabs.
 export const WorkbenchPaneDock = {
   mounted() {
     const el = this.el;
-    const MIME = "application/x-hweb-pane";
 
     const clearDropZone = () => {
       delete el.dataset.dropZone;
+    };
+
+    const hasPaneDragPayload = (dataTransfer) => {
+      if (activeDraggedPaneId && VALID_PANE_ID_RE.test(activeDraggedPaneId)) return true;
+      const types = Array.from(dataTransfer?.types || []);
+      return types.includes(PANE_DRAG_MIME);
+    };
+
+    const readDraggedPaneId = (dataTransfer) => {
+      const fromTransfer = dataTransfer?.getData?.(PANE_DRAG_MIME);
+      const candidate = fromTransfer || activeDraggedPaneId || "";
+      return VALID_PANE_ID_RE.test(candidate) ? candidate : null;
     };
 
     const resolveZone = (e) => {
@@ -497,7 +512,12 @@ export const WorkbenchPaneDock = {
     };
 
     const resolveTabIndex = (e) => {
-      const tabEl = e.target?.closest?.(".wb-tab[data-tab-pane-id]");
+      const rawTarget = e.target;
+      const targetEl =
+        typeof Element !== "undefined" && rawTarget && !(rawTarget instanceof Element)
+          ? rawTarget.parentElement
+          : rawTarget;
+      const tabEl = targetEl?.closest?.(".wb-tab[data-tab-pane-id]");
       if (!tabEl || !el.contains?.(tabEl)) return null;
       const tabs = Array.from(el.querySelectorAll?.(".wb-pane-tabs .wb-tab[data-tab-pane-id]") || []);
       const idx = tabs.indexOf(tabEl);
@@ -511,24 +531,35 @@ export const WorkbenchPaneDock = {
     };
 
     this.onDragStart = (e) => {
-      const handle = e.target?.closest?.(".wb-tab[data-drag-pane-id], .wb-pane-drag-handle");
-      if (!handle || !el.contains(handle)) return;
+      const rawTarget = e.target;
+      const targetEl =
+        typeof Element !== "undefined" && rawTarget && !(rawTarget instanceof Element)
+          ? rawTarget.parentElement
+          : rawTarget;
+      const handle = targetEl?.closest?.(".wb-tab[data-drag-pane-id], .wb-pane-drag-handle");
+      if (!handle || !el.contains(handle)) {
+        activeDraggedPaneId = null;
+        return;
+      }
       const paneId = handle.dataset?.dragPaneId || el.dataset.paneId;
-      if (!paneId) return;
-      e.dataTransfer?.setData?.(MIME, paneId);
-      e.dataTransfer?.setData?.("text/plain", paneId);
+      if (!paneId || !VALID_PANE_ID_RE.test(paneId)) return;
+      activeDraggedPaneId = paneId;
+      e.dataTransfer?.setData?.(PANE_DRAG_MIME, paneId);
       if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
       el.dataset.dragging = "true";
     };
 
     this.onDragEnd = () => {
+      activeDraggedPaneId = null;
       delete el.dataset.dragging;
       clearDropZone();
     };
 
     this.onDragOver = (e) => {
-      const types = Array.from(e.dataTransfer?.types || []);
-      if (types.length > 0 && !types.includes(MIME) && !types.includes("text/plain")) return;
+      if (!hasPaneDragPayload(e.dataTransfer)) {
+        clearDropZone();
+        return;
+      }
       e.preventDefault?.();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
       el.dataset.dropZone = resolveZone(e);
@@ -540,9 +571,11 @@ export const WorkbenchPaneDock = {
     };
 
     this.onDrop = (e) => {
+      const hasPayload = hasPaneDragPayload(e.dataTransfer);
       const zone = el.dataset.dropZone || resolveZone(e);
       clearDropZone();
-      const draggedId = e.dataTransfer?.getData?.(MIME) || e.dataTransfer?.getData?.("text/plain");
+      const draggedId = hasPayload ? readDraggedPaneId(e.dataTransfer) : null;
+      activeDraggedPaneId = null;
       const targetId = el.dataset.paneId;
       if (!draggedId || !targetId) return;
       const tabCount = currentTabCount();
@@ -582,6 +615,9 @@ export const WorkbenchPaneDock = {
 
   destroyed() {
     const el = this.el;
+    if (el.dataset?.dragging === "true") {
+      activeDraggedPaneId = null;
+    }
     el.removeEventListener("pointerdown", this.onPointerDown);
     el.removeEventListener("dragstart", this.onDragStart);
     el.removeEventListener("dragend", this.onDragEnd);

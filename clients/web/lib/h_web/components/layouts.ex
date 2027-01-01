@@ -26,7 +26,8 @@ defmodule HWeb.Layouts do
         ext_scripts_json: ext_scripts_json,
         ext_stylesheets: HWeb.Extensions.stylesheets(),
         app_css_href: static_href(~p"/assets/app.css", "app.css"),
-        file_pane_css_href: static_href(~p"/assets/file-pane.css", "file-pane.css")
+        file_pane_css_href: static_href(~p"/assets/file-pane.css", "file-pane.css"),
+        app_js_src: static_href(~p"/assets/app.js", "app.js")
       )
 
     ~H"""
@@ -46,7 +47,7 @@ defmodule HWeb.Layouts do
         </script>
         <script defer src={~p"/assets/vendor/phoenix_live_view.min.js"}>
         </script>
-        <script type="module" src={~p"/assets/app.js"}>
+        <script type="module" src={@app_js_src}>
         </script>
       </head>
       <body>
@@ -141,7 +142,6 @@ defmodule HWeb.Layouts do
             phx-click={@title_click}
             aria-expanded={if(is_boolean(@title_expanded), do: to_string(@title_expanded))}
             aria-controls={@title_controls}
-            phx-mounted={JS.ignore_attributes(["aria-expanded"])}
           >
             <span class="app-bar-title-text">{@title}</span>
           </button>

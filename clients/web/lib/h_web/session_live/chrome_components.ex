@@ -13,6 +13,7 @@ defmodule HWeb.SessionLive.ChromeComponents do
   attr :inbox_filter, InboxFilter, required: true
   attr :inbox_neighbors, :map, default: nil
   attr :running_context_md, :string, default: nil
+  attr :running_context_dom_id, :string, default: "running-context-pane"
   attr :show_running_context_pane?, :boolean, default: false
   attr :workspace, :map, default: nil
   attr :workspace_presets, :map, default: nil
@@ -26,7 +27,11 @@ defmodule HWeb.SessionLive.ChromeComponents do
         do: PageTitle.session(assigns.session, assigns.session_id),
         else: "Workbench"
 
-    has_context? = has_session? and not is_nil(assigns.running_context_md)
+    target_dom_id = assigns.running_context_dom_id
+
+    has_context? =
+      has_session? and not is_nil(assigns.running_context_md) and
+        is_binary(target_dom_id) and target_dom_id != ""
 
     title_hint =
       if has_context? do
@@ -40,9 +45,9 @@ defmodule HWeb.SessionLive.ChromeComponents do
         has_session?: has_session?,
         title: title,
         inbox_path: InboxFilter.inbox_path(assigns.inbox_filter),
-        title_click: if(has_context?, do: toggle_running_context_js()),
+        title_click: if(has_context?, do: toggle_running_context_js(target_dom_id)),
         title_expanded: if(has_context?, do: assigns.show_running_context_pane?),
-        title_controls: if(has_context?, do: "running-context-pane"),
+        title_controls: if(has_context?, do: target_dom_id),
         title_hint: title_hint
       )
 
@@ -200,9 +205,9 @@ defmodule HWeb.SessionLive.ChromeComponents do
     """
   end
 
-  defp toggle_running_context_js do
+  defp toggle_running_context_js(dom_id) when is_binary(dom_id) do
     %JS{}
-    |> JS.toggle_attribute({"hidden", ""}, to: "#running-context-pane")
+    |> JS.toggle_attribute({"hidden", ""}, to: "#" <> dom_id)
     |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#app-bar-title-toggle")
   end
 end

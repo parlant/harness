@@ -386,6 +386,35 @@ test("WorkbenchPaneDock detects tab/edge drop zones, emits wb_tab_pane with tab 
     payload: { pane_id: "sidebar", target_pane_id: "sidebar", side: "right" }
   });
 
+  // Dragging selected text (text/plain / text/html without application/x-hweb-pane) must NOT trigger pane drag mode!
+  const beforeCount = pushed.length;
+  let prevented = false;
+  const textTransfer = {
+    types: ["text/plain", "text/html"],
+    getData: (mime) => (mime === "text/plain" ? "immich-server container) to http://192.168.178.21:3003/ping" : "")
+  };
+  listeners.get("dragstart")({
+    target: { closest: () => null },
+    dataTransfer: textTransfer,
+    preventDefault() { prevented = true; }
+  });
+  listeners.get("dragover")({
+    clientX: 200,
+    clientY: 200,
+    dataTransfer: textTransfer,
+    preventDefault() { prevented = true; }
+  });
+  assert.equal(el.dataset.dropZone, undefined);
+  assert.equal(prevented, false);
+  listeners.get("drop")({
+    clientX: 200,
+    clientY: 200,
+    dataTransfer: textTransfer,
+    preventDefault() { prevented = true; }
+  });
+  assert.equal(prevented, false);
+  assert.equal(pushed.length, beforeCount);
+
   hook.destroyed();
 });
 
