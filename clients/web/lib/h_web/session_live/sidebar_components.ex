@@ -50,8 +50,8 @@ defmodule HWeb.SessionLive.SidebarComponents do
 
   attr :sidebar_items, :list, required: true
   attr :sidebar_context, :map, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :session, :map, default: nil
   attr :session_parent, :map, default: nil
   attr :session_tags, :list, default: []
@@ -69,7 +69,11 @@ defmodule HWeb.SessionLive.SidebarComponents do
         item[:kind] == :builtin and item[:id] in @excluded_sidebar_ids
       end)
 
-    assigns = assign(assigns, :visible_items, visible_items)
+    assigns =
+      assign(assigns,
+        visible_items: visible_items,
+        has_active_session?: is_binary(assigns.session_id) and assigns.session_id != ""
+      )
 
     ~H"""
     <aside
@@ -78,52 +82,71 @@ defmodule HWeb.SessionLive.SidebarComponents do
       data-pane-docked="true"
       aria-label="Session details"
     >
-      <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
-        {@error_banner}
-      </p>
-      <.sidebar_item
-        :for={item <- @visible_items}
-        item={item}
-        sidebar_context={if(item[:kind] != :builtin, do: @sidebar_context)}
-        session_id={@session_id}
-        conversation_id={@conversation_id}
-        session={@session}
-        session_parent={@session_parent}
-        session_tags={@session_tags}
-        tag_error={@tag_error}
-        profile={@profile}
-        cursor_seq={@cursor_seq}
-        usage_summary={@usage_summary}
-        usage_details={@usage_details}
-        extension_status_summary={@extension_status_summary}
-      />
+      <%= if @has_active_session? do %>
+        <p :if={@error_banner} class="flash-banner flash-error session-sidebar-error" role="alert">
+          {@error_banner}
+        </p>
+        <.sidebar_item
+          :for={item <- @visible_items}
+          item={item}
+          sidebar_context={if(item[:kind] != :builtin, do: @sidebar_context)}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          session={@session}
+          session_parent={@session_parent}
+          session_tags={@session_tags}
+          tag_error={@tag_error}
+          profile={@profile}
+          cursor_seq={@cursor_seq}
+          usage_summary={@usage_summary}
+          usage_details={@usage_details}
+          extension_status_summary={@extension_status_summary}
+        />
+      <% else %>
+        <div class="wb-pane-empty" data-contextual-empty="sidebar">
+          <p class="muted">No active session selected — open or focus a session pane.</p>
+        </div>
+      <% end %>
     </aside>
     """
   end
 
   attr :conversations, :list, default: []
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
   attr :open_pane_event, :string, default: nil
 
   def conversations_pane(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :has_active_session?,
+        is_binary(assigns.session_id) and assigns.session_id != ""
+      )
+
     ~H"""
     <div id="session-conversations-pane" class="wb-sidebar-pane">
-      <ul id="branches-list" class="branch-list">
-        <.conversation_branch_item
-          :for={conv <- @conversations}
-          conv={conv}
-          session_id={@session_id}
-          current_conversation_id={@conversation_id}
-          session={@session}
-          inbox_filter={@inbox_filter}
-          from_inbox?={@from_inbox?}
-          open_pane_event={@open_pane_event}
-        />
-      </ul>
+      <%= if @has_active_session? do %>
+        <ul id="branches-list" class="branch-list">
+          <.conversation_branch_item
+            :for={conv <- @conversations}
+            conv={conv}
+            session_id={@session_id}
+            current_conversation_id={@conversation_id}
+            session={@session}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            open_pane_event={@open_pane_event}
+          />
+        </ul>
+      <% else %>
+        <div class="wb-pane-empty" data-contextual-empty="conversations">
+          <p class="muted">No active session selected — open or focus a session pane.</p>
+        </div>
+      <% end %>
     </div>
     """
   end

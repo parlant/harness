@@ -135,6 +135,7 @@
       extension_panes={@extension_panes}
     />
     <.session_actions_menu
+      :if={@session_id}
       session={@session}
       cwd_missing?={@cwd_missing?}
       run_active?={@run_active?}
@@ -142,6 +143,7 @@
 
     <DynamicWorkbench.workspace
       id="session-workbench"
+      workbench_id={@workbench_id}
       workspace={@workspace}
       pane_titles={@pane_titles}
       session_id={@session_id}
@@ -152,7 +154,7 @@
       <:pane :let={pane}>
         <%= case pane["kind"] do %>
           <% "chat" -> %>
-            <%= if primary_chat_pane?(pane, @session_id, @conversation_id) do %>
+            <%= if pane["id"] == @primary_chat_pane_id and @session_id do %>
               <main id="session-main" aria-label="Conversation" class="session-main">
                 <.running_context_pane
                   session_id={@session_id}
@@ -279,6 +281,7 @@
               socket={@socket}
               session_id={@session_id}
               conversation_id={@conversation_id}
+              workbench_id={@workbench_id}
             />
           <% "agent_settings" -> %>
             <.agent_settings_pane
@@ -293,6 +296,15 @@
               thinking_levels={@thinking_levels}
               error_banner={@error_banner}
             />
+            <div
+              :if={is_nil(@session)}
+              class="wb-pane-empty"
+              data-contextual-empty="agent_settings"
+            >
+              <p class="muted">
+                No active session selected — open or focus a session pane to configure agent settings.
+              </p>
+            </div>
           <% "tool_inspection" -> %>
             <.tool_inspection_pane tool_inspection={@tool_inspection} />
           <% "session_tree" -> %>

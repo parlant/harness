@@ -4,12 +4,12 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
   import Plug.Conn
   import Plug.Test
 
-  alias H.{Auth, Catalog, Daemon, Transcript, WorkspaceLayout, WorkspaceLease}
+  alias H.{Auth, Catalog, Daemon, Transcript, Workbench, WorkspaceLayout, WorkspaceLease}
   alias H.CodeMode.{Catalogue, Contracts, Result}
   alias H.Extensions.Web
   alias H.HTTP.Router
   alias H.Provider.Fake
-  alias H.Session.Supervisor
+  alias H.Storage.File.{Migration, Wal}
   alias H.Tools.Workspace
 
   defmodule DemoPaneComponent do
@@ -43,6 +43,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
     catalog = :"H.WsInt.Catalog.#{id}"
     table = :"h_ws_int_catalog_#{id}"
     lease = :"H.WsInt.Lease.#{id}"
+    workbench = :"H.WsInt.Workbench.#{id}"
     runtime_sup = :"H.WsInt.RuntimeSup.#{id}"
     auth_server = :"H.WsInt.Auth.#{id}"
     auth_table = :"h_ws_int_auth_#{id}"
@@ -52,6 +53,11 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
     start_supervised!({Registry, keys: :duplicate, name: pubsub})
     start_supervised!({Catalog, data_dir: data_dir, name: catalog, table: table})
     start_supervised!({WorkspaceLease, name: lease})
+
+    start_supervised!({Workbench, [name: workbench, data_dir: data_dir, pubsub: pubsub]},
+      id: workbench
+    )
+
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
     start_supervised!({Auth, data_dir: data_dir, name: auth_server, table: auth_table})
 
@@ -63,6 +69,7 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
           catalog: catalog,
           catalog_table: table,
           workspace_lease: lease,
+          workbench: workbench,
           runtime_sup: runtime_sup,
           data_dir: data_dir,
           provider: Fake,
@@ -83,21 +90,12 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
       registry: registry,
       pubsub: pubsub,
       lease: lease,
+      workbench: workbench,
       runtime_sup: runtime_sup,
       auth_server: auth_server,
       auth_table: auth_table,
       token: Auth.owner_token(auth_table),
       fake: fake
-    }
-  end
-
-  defp ws_cmd(req_id, cid, args) do
-    %{
-      "version" => 1,
-      "request_id" => req_id,
-      "conversation_id" => cid,
-      "command" => "workspace",
-      "args" => args
     }
   end
 
@@ -111,158 +109,310 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
     |> put_req_header("authorization", "Bearer #{token}")
   end
 
-  describe "workspace command idempotency, multi-branch SSE sync, cold snapshot, and VM restart" do
-    test "broadcasts workspace doc_ops to every conversation branch, deduplicates retries, and survives unload/restart" do
+  describe "standalone H.Workbench and storage migration" do
+    test "manages multi-tab instances, persists workbench.json, and omits workspace from session snapshots" do
       env = start_stack([])
-      sid = "ws-sync-#{env.id}"
-      assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
+      sid_a = "wb-sess-a-#{env.id}"
+      sid_b = "wb-sess-b-#{env.id}"
 
-      # Seed an entry and fork branch 2 so we have 2 conversations
-      assert {:ok, %{status: "done"}} =
+      assert {:ok, _} =
+               Daemon.create_session(%{"session_id" => sid_a, "cwd" => env.cwd}, env.opts)
+
+      assert {:ok, _} =
+               Daemon.create_session(%{"session_id" => sid_b, "cwd" => env.cwd}, env.opts)
+
+      # Session snapshots (both live and cold/archived) no longer contain docs["workspace"],
+      # and legacy "workspace" session commands are rejected at validation boundary.
+      assert {:ok, {:snapshot, _seq, live_snap_bin}} =
+               Daemon.subscribe_conversation(sid_a, "1", self(), nil, env.opts)
+
+      live_snap = JSON.decode!(live_snap_bin)
+      refute Map.has_key?(live_snap["docs"], "workspace")
+      {:ok, t0} = Transcript.apply_snapshot(Transcript.new(), live_snap)
+      refute Map.has_key?(t0.docs, "workspace")
+
+      assert {:error, {:bad_request, msg}} =
                Daemon.execute_command(
-                 sid,
+                 sid_a,
                  %{
                    "version" => 1,
-                   "request_id" => "seed-user",
+                   "request_id" => "legacy-ws-cmd",
                    "conversation_id" => 1,
-                   "command" => "submit",
-                   "args" => %{"type" => "write", "kind" => "user", "content" => "hi"}
+                   "command" => "workspace",
+                   "args" => %{"action" => "reset"}
                  },
                  env.opts
                )
 
-      assert {:ok, %{items: [first_entry]}} =
-               Daemon.scan_entries(sid, "1", %{"order" => "asc"}, env.opts)
+      assert msg =~ "command"
 
-      assert {:ok, %{conversation_id: branch_cid_str}} =
-               Daemon.execute_command(
-                 sid,
+      # Fresh unpersisted workbench starts in session-independent empty_workbench layout
+      assert {:ok, wb0} = Daemon.get_workbench("default", env.opts)
+      assert wb0["active_session_id"] == nil
+      assert wb0["active_conversation_id"] == nil
+      assert wb0["layout"] == WorkspaceLayout.empty_workbench()
+
+      # Tab 1 subscribes to "default" and binds sid_a
+      assert {:ok, {:snapshot, 1, _}} = Daemon.subscribe_workbench("default", self(), env.opts)
+
+      assert {:ok, tab1} =
+               Daemon.open_workbench(
+                 %{"workbench_id" => "default", "session_id" => sid_a, "conversation_id" => "1"},
+                 env.opts
+               )
+
+      assert tab1["active_session_id"] == sid_a
+      assert tab1["active_conversation_id"] == "1"
+
+      assert tab1["layout"]["panes"]["chat"]["params"] == %{
+               "session_id" => sid_a,
+               "conversation_id" => "1"
+             }
+
+      assert_receive {:workbench_frame, "default", seq1, frame1_bin}
+      assert JSON.decode!(frame1_bin)["seq"] == seq1
+
+      # Tab 2 opens an independent concurrent workbench instance bound to sid_b without clobbering Tab 1!
+      assert {:ok, tab2} =
+               Daemon.open_workbench(
+                 %{"workbench_id" => "wb-tab-2", "session_id" => sid_b, "conversation_id" => "1"},
+                 env.opts
+               )
+
+      assert tab2["workbench_id"] == "wb-tab-2"
+      assert tab2["active_session_id"] == sid_b
+
+      assert {:ok, tab2_updated} =
+               Daemon.update_workbench(
+                 "wb-tab-2",
                  %{
-                   "version" => 1,
-                   "request_id" => "fork-b2",
-                   "conversation_id" => 1,
-                   "command" => "fork",
-                   "args" => %{"at_entry_id" => first_entry.id}
+                   "action" => "open_pane",
+                   "kind" => "file_preview",
+                   "position" => "right",
+                   "params" => %{"path" => "README.md"}
                  },
                  env.opts
                )
 
-      # Subscribe separate processes to root branch 1 and forked branch 2
-      parent = self()
+      assert tab2_updated["layout"]["active_pane_id"] == "preview"
+      refute_receive {:workbench_frame, "default", _, _}
 
-      {sub1, ref1} =
-        spawn_monitor(fn ->
-          {:ok, {:snapshot, _seq, snap}} =
-            Daemon.subscribe_conversation(sid, "1", self(), nil, env.opts)
+      # Tab 1 still holds sid_a without preview pane!
+      assert {:ok, tab1_still} = Daemon.get_workbench("default", env.opts)
+      assert tab1_still["active_session_id"] == sid_a
+      refute Map.has_key?(tab1_still["layout"]["panes"], "preview")
 
-          send(parent, {:snap, 1, JSON.decode!(snap)})
-
-          receive do
-            {:commit_frame, seq, bin} -> send(parent, {:commit, 1, seq, JSON.decode!(bin)})
-          end
-        end)
-
-      {sub2, ref2} =
-        spawn_monitor(fn ->
-          {:ok, {:snapshot, _seq, snap}} =
-            Daemon.subscribe_conversation(sid, branch_cid_str, self(), nil, env.opts)
-
-          send(parent, {:snap, 2, JSON.decode!(snap)})
-
-          receive do
-            {:commit_frame, seq, bin} -> send(parent, {:commit, 2, seq, JSON.decode!(bin)})
-          end
-        end)
-
-      assert_receive {:snap, 1, snap1}
-      assert_receive {:snap, 2, snap2}
-      assert snap1["docs"]["workspace"] == WorkspaceLayout.default()
-      assert snap2["docs"]["workspace"] == WorkspaceLayout.default()
-
-      # Apply a workspace command on branch 1
-      open_cmd =
-        ws_cmd("ws-open-1", 1, %{
-          "action" => "open_pane",
-          "kind" => "file_preview",
-          "position" => "right",
-          "params" => %{"path" => "README.md"}
-        })
-
-      assert {:ok, %{status: "done", request_id: "ws-open-1", seq: commit_seq}} =
-               Daemon.execute_command(sid, open_cmd, env.opts)
-
-      # Both branch 1 and branch 2 subscribers receive the workspace doc_ops commit frame!
-      assert_receive {:commit, 1, ^commit_seq, frame1}
-      assert_receive {:commit, 2, ^commit_seq, frame2}
-
-      assert [["replace", ws_from_frame1]] = frame1["doc_ops"]["workspace"]
-      assert [["replace", ws_from_frame2]] = frame2["doc_ops"]["workspace"]
-      assert ws_from_frame1 == ws_from_frame2
-      assert ws_from_frame1["active_pane_id"] == "preview"
-      assert ws_from_frame1["panes"]["preview"]["params"]["path"] == "README.md"
-
-      # Transcript reducer applies both snapshot and workspace commit cleanly
-      {:ok, t0} = Transcript.apply_snapshot(Transcript.new(), snap1)
-      assert t0.docs["workspace"] == WorkspaceLayout.default()
-      {:ok, t1, _} = Transcript.apply_commit(t0, frame1)
-      assert t1.docs["workspace"] == ws_from_frame1
-
-      # Wait for subscribers to exit normally
-      assert_receive {:DOWN, ^ref1, :process, ^sub1, :normal}
-      assert_receive {:DOWN, ^ref2, :process, ^sub2, :normal}
-
-      # Idempotent retry with same request_id + payload returns same receipt
-      assert {:ok, %{status: "done", request_id: "ws-open-1", seq: ^commit_seq}} =
-               Daemon.execute_command(sid, open_cmd, env.opts)
-
-      # Conflicting payload with same request_id is rejected
-      conflict_cmd =
-        ws_cmd("ws-open-1", 1, %{"action" => "open_pane", "kind" => "sidebar"})
-
-      assert {:error, {:conflict, _}} = Daemon.execute_command(sid, conflict_cmd, env.opts)
-
-      # Apply preset via workspace command
-      assert {:ok, %{status: "done"}} =
-               Daemon.execute_command(
-                 sid,
-                 ws_cmd("ws-preset-1", 1, %{
-                   "action" => "apply_preset",
-                   "preset_id" => "review-workbench"
-                 }),
+      # Closing the chat pane in Tab 1 transitions cleanly to zero chat panes (active_session_id: nil)
+      assert {:ok, tab1_no_chat} =
+               Daemon.update_workbench(
+                 "default",
+                 %{"action" => "close_pane", "pane_id" => "chat"},
                  env.opts
                )
 
-      # Archive (unload from RAM) and verify ColdSession snapshot preserves workspace layout!
-      assert {:ok, _} = Daemon.archive_session(sid, %{"archived" => true}, env.opts)
-      assert Registry.lookup(env.registry, {:session, sid}) == []
+      assert tab1_no_chat["active_session_id"] == nil
+      assert tab1_no_chat["active_conversation_id"] == nil
+      refute Map.has_key?(tab1_no_chat["layout"]["panes"], "chat")
+      assert Map.has_key?(tab1_no_chat["layout"]["panes"], "sidebar")
+
+      # Persisted in <data_dir>/workbench.json across H.Workbench restart
+      wb_file = Path.join(env.data_dir, "workbench.json")
+      assert File.regular?(wb_file)
+
+      stop_supervised!(env.workbench)
+
+      restarted_wb = :"H.WsInt.WorkbenchRestarted.#{env.id}"
+
+      start_supervised!(
+        {Workbench, [name: restarted_wb, data_dir: env.data_dir, pubsub: env.pubsub]},
+        id: restarted_wb
+      )
+
+      restarted_opts = Keyword.put(env.opts, :workbench, restarted_wb)
+      assert {:ok, reloaded} = Daemon.get_workbench("default", restarted_opts)
+      assert reloaded["active_session_id"] == nil
+      refute Map.has_key?(reloaded["layout"]["panes"], "chat")
+      assert Map.has_key?(reloaded["layout"]["panes"], "sidebar")
+
+      # ColdSession snapshot also omits docs["workspace"]
+      assert {:ok, _} = Daemon.archive_session(sid_b, %{"archived" => true}, restarted_opts)
 
       assert {:ok, {:snapshot, _cold_seq, cold_bin}} =
-               Daemon.subscribe_conversation(sid, "1", self(), nil, env.opts)
+               Daemon.subscribe_conversation(sid_b, "1", self(), nil, restarted_opts)
 
-      cold_snap = JSON.decode!(cold_bin)
-      assert cold_snap["docs"]["workspace"]["preset_id"] == "review-workbench"
+      refute Map.has_key?(JSON.decode!(cold_bin)["docs"], "workspace")
+    end
 
-      assert Enum.sort(Map.keys(cold_snap["docs"]["workspace"]["panes"])) == [
-               "chat",
-               "files",
-               "preview"
-             ]
+    test "Migration.purge_legacy_workspace_docs scrubs dirty snapshots and WALs while leaving clean stores untouched" do
+      base = if File.dir?("/private/tmp"), do: "/private/tmp", else: System.tmp_dir!()
+      id = System.unique_integer([:positive, :monotonic])
+      data_dir = Path.join(base, "h-wb-mig-#{id}")
+      dirty_dir = Path.join([data_dir, "sessions", "dirty-sess"])
+      clean_dir = Path.join([data_dir, "sessions", "clean-sess"])
+      File.mkdir_p!(dirty_dir)
+      File.mkdir_p!(clean_dir)
+      on_exit(fn -> File.rm_rf!(data_dir) end)
 
-      # Session-specific preview path was preserved across preset application!
-      assert cold_snap["docs"]["workspace"]["panes"]["preview"]["params"]["path"] == "README.md"
+      {:ok, custom_legacy_ws} =
+        WorkspaceLayout.apply_action(WorkspaceLayout.focused_chat(), %{
+          "action" => "open_pane",
+          "kind" => "file_browser",
+          "position" => "left"
+        })
 
-      # Unarchive + stop + restart coordinator -> persisted layout still intact
-      assert {:ok, _} = Daemon.archive_session(sid, %{"archived" => false}, env.opts)
-      assert :ok = Supervisor.stop_session(env.registry, env.runtime_sup, sid)
+      # Write a clean session snapshot + empty WAL and record its exact bytes/inode
+      clean_snap_path = Path.join(clean_dir, "snapshot.2.json")
 
-      assert {:ok, {:snapshot, _reopened_seq, reopened_bin}} =
-               Daemon.subscribe_conversation(sid, "1", self(), nil, env.opts)
+      clean_snap = %{
+        "v" => 1,
+        "seq" => 2,
+        "next_id" => 4,
+        "session_meta" => %{"session_id" => "clean-sess", "cwd" => "/tmp"},
+        "conversations" => [
+          %{"id" => 1, "parent" => nil, "owner" => "ownerless", "entry_ids" => [3]}
+        ],
+        "entries" => [
+          %{
+            "id" => 3,
+            "conversation_id" => 1,
+            "seq" => 2,
+            "kind" => "message",
+            "data" => %{"role" => "user", "content" => "Keep me untouched"},
+            "created_at" => 1_700_000_000_000
+          }
+        ],
+        "submissions" => [],
+        "tasks" => [],
+        "docs" => [
+          %{
+            "address" => %{"scope" => "conversation", "id" => 1, "kind" => "agent"},
+            "revisions" => [
+              %{
+                "seq" => 1,
+                "value" => %{
+                  "kind" => "agent",
+                  "version" => 1,
+                  "value" => %{"model" => "fake:coder"}
+                }
+              }
+            ]
+          }
+        ]
+      }
 
-      reopened_snap = JSON.decode!(reopened_bin)
-      assert reopened_snap["docs"]["workspace"]["preset_id"] == "review-workbench"
+      File.write!(clean_snap_path, JSON.encode!(clean_snap))
+      clean_bytes_before = File.read!(clean_snap_path)
+      clean_inode_before = File.stat!(clean_snap_path).inode
 
-      assert reopened_snap["docs"]["workspace"]["panes"]["preview"]["params"]["path"] ==
-               "README.md"
+      # Write a dirty session snapshot (with {:session, "workspace"} + workspace submission)
+      # PLUS a WAL frame at seq 3 updating {:session, "workspace"} and appending entry 5!
+      dirty_snap = %{
+        "v" => 1,
+        "seq" => 2,
+        "next_id" => 5,
+        "session_meta" => %{"session_id" => "dirty-sess", "cwd" => "/tmp"},
+        "conversations" => [
+          %{"id" => 1, "parent" => nil, "owner" => "ownerless", "entry_ids" => []}
+        ],
+        "entries" => [],
+        "submissions" => [
+          %{
+            "id" => 2,
+            "request_id" => "ws-req-1",
+            "fingerprint" => "fp1",
+            "kind" => "workspace",
+            "status" => "done",
+            "conversation_id" => 1,
+            "seq" => 2
+          },
+          %{
+            "id" => 4,
+            "request_id" => "user-req-1",
+            "fingerprint" => "fp2",
+            "kind" => "input",
+            "status" => "done",
+            "conversation_id" => 1,
+            "seq" => 2
+          }
+        ],
+        "tasks" => [],
+        "docs" => [
+          %{
+            "address" => %{"scope" => "session", "kind" => "workspace"},
+            "revisions" => [
+              %{
+                "seq" => 2,
+                "value" => %{
+                  "kind" => "workspace",
+                  "version" => 1,
+                  "value" => WorkspaceLayout.default()
+                }
+              }
+            ]
+          },
+          %{
+            "address" => %{"scope" => "conversation", "id" => 1, "kind" => "agent"},
+            "revisions" => [
+              %{
+                "seq" => 1,
+                "value" => %{
+                  "kind" => "agent",
+                  "version" => 1,
+                  "value" => %{"model" => "fake:coder"}
+                }
+              }
+            ]
+          }
+        ]
+      }
+
+      File.write!(Path.join(dirty_dir, "snapshot.2.json"), JSON.encode!(dirty_snap))
+
+      wal_frame =
+        Wal.encode_frame(6, [
+          {3,
+           [
+             {:append_entry,
+              %{
+                id: 5,
+                conversation_id: 1,
+                seq: 3,
+                kind: "message",
+                data: %{"role" => "user", "content" => "Preserved WAL message"},
+                created_at: 1_700_000_000_100
+              }},
+             {:put_doc, {:session, "workspace"},
+              %{"kind" => "workspace", "version" => 1, "value" => custom_legacy_ws}}
+           ]}
+        ])
+
+      File.write!(Path.join(dirty_dir, "commit.log"), wal_frame)
+
+      # Boot H.Workbench on data_dir -> runs Migration, scrubs dirty-sess, seeds workbench.json, leaves clean-sess untouched!
+      wb_name = :"H.WbMig.#{id}"
+      start_supervised!({Workbench, name: wb_name, data_dir: data_dir, pubsub: nil})
+
+      # Clean directory was NOT rewritten on disk
+      assert File.read!(clean_snap_path) == clean_bytes_before
+      assert File.stat!(clean_snap_path).inode == clean_inode_before
+
+      # Dirty directory was compacted to snapshot.3.json with zero workspace docs/submissions and truncated WAL
+      refute File.exists?(Path.join(dirty_dir, "snapshot.2.json"))
+      compacted_raw = Path.join(dirty_dir, "snapshot.3.json") |> File.read!()
+      refute compacted_raw =~ ~s("kind":"workspace")
+      compacted = JSON.decode!(compacted_raw)
+      assert compacted["seq"] == 3
+      assert [%{"request_id" => "user-req-1"}] = compacted["submissions"]
+      assert [%{"id" => 5}] = compacted["entries"]
+      assert File.stat!(Path.join(dirty_dir, "commit.log")).size == 0
+
+      # Second migration pass is a pure no-op (migrated_count == 0)
+      assert {:ok, %{migrated_count: 0}} = Migration.purge_legacy_workspace_docs(data_dir)
+
+      # And workbench.json was seeded from the custom legacy layout!
+      assert {:ok, seeded_wb} = Workbench.get_workbench("default", workbench: wb_name)
+      assert Map.has_key?(seeded_wb["layout"]["panes"], "files")
+      assert Map.has_key?(seeded_wb["layout"]["panes"], "chat")
     end
   end
 
@@ -347,6 +497,38 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert del_conn.status == 200
       assert JSON.decode!(del_conn.resp_body)["deleted_id"] == "my-split"
+
+      # POST /api/v1/workbenches, GET /api/v1/workbenches/:id, and POST /api/v1/workbenches/:id
+      open_wb_conn =
+        authed_conn(
+          :post,
+          "/api/v1/workbenches",
+          JSON.encode!(%{"workbench_id" => "wb-http-1"}),
+          env.token
+        )
+        |> Router.call(router_opts)
+
+      assert open_wb_conn.status == 200
+      assert JSON.decode!(open_wb_conn.resp_body)["workbench_id"] == "wb-http-1"
+
+      upd_wb_conn =
+        authed_conn(
+          :post,
+          "/api/v1/workbenches/wb-http-1",
+          JSON.encode!(%{"action" => "open_pane", "kind" => "settings", "position" => "tab"}),
+          env.token
+        )
+        |> Router.call(router_opts)
+
+      assert upd_wb_conn.status == 200
+      assert JSON.decode!(upd_wb_conn.resp_body)["layout"]["active_pane_id"] == "settings"
+
+      get_wb_conn =
+        authed_conn(:get, "/api/v1/workbenches/wb-http-1", nil, env.token)
+        |> Router.call(router_opts)
+
+      assert get_wb_conn.status == 200
+      assert JSON.decode!(get_wb_conn.resp_body)["layout"]["active_pane_id"] == "settings"
     end
   end
 
@@ -389,6 +571,17 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
       sid = "ws-tool-#{env.id}"
       assert {:ok, _} = Daemon.create_session(%{"session_id" => sid, "cwd" => env.cwd}, env.opts)
 
+      # Open a browser-tab workbench instance tracking sid ("wb-active-tab") so the tool targets it!
+      assert {:ok, _} =
+               Daemon.open_workbench(
+                 %{
+                   "workbench_id" => "wb-active-tab",
+                   "session_id" => sid,
+                   "conversation_id" => "1"
+                 },
+                 env.opts
+               )
+
       # Hold the filesystem WorkspaceLease from an external owner; workspace tool must NOT block!
       {:ok, canonical_cwd} =
         H.ExecutionEnv.resolve_path(H.ExecutionEnv.Host.new(env.cwd), env.cwd)
@@ -416,10 +609,8 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
 
       assert_receive {:second_request, _req}, 3_000
 
-      assert {:ok, {:snapshot, _seq, snap_bin}} =
-               Daemon.subscribe_conversation(sid, "1", self(), nil, env.opts)
-
-      ws = JSON.decode!(snap_bin)["docs"]["workspace"]
+      assert {:ok, wb_after_tool} = Daemon.get_workbench("wb-active-tab", env.opts)
+      ws = wb_after_tool["layout"]
       assert ws["active_pane_id"] == "preview"
       assert ws["panes"]["preview"]["params"]["path"] == "README.md"
 
@@ -694,6 +885,12 @@ defmodule H.WorkspaceSessionAndCodeModeTest do
       assert {:ok, _} =
                Daemon.create_session(
                  %{"session_id" => sid, "cwd" => env.cwd, "harness_id" => "code_mode"},
+                 env.opts
+               )
+
+      assert {:ok, _} =
+               Daemon.open_workbench(
+                 %{"workbench_id" => "default", "session_id" => sid, "conversation_id" => "1"},
                  env.opts
                )
 

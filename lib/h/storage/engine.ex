@@ -439,7 +439,7 @@ defmodule H.Storage.Engine do
     {:ok, %{state | doc_histories: Map.put(state.doc_histories, address, revisions)}}
   end
 
-  defp latest_only_doc?({:session, kind}) when kind in ["workspace", "artifacts"], do: true
+  defp latest_only_doc?({:session, "artifacts"}), do: true
 
   defp latest_only_doc?({:conversation, _cid, kind})
        when kind in ["live", "inbox", "usage", "summary"],

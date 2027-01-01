@@ -36,7 +36,7 @@ defmodule HWeb.WorkspaceLiveTest do
     {:ok, %{session: nested}} = Daemon.create_session(%{"cwd" => nested_dir}, daemon_opts)
 
     conn = log_in_owner(conn, owner_token)
-    {:ok, view, _html} = live(conn, "/")
+    {:ok, view, _html} = live(conn, "/workspaces")
     html = render_async(view, 2_000)
 
     assert has_element?(view, "#workspace-sessions #all-sessions-list")
@@ -374,7 +374,7 @@ defmodule HWeb.WorkspaceLiveTest do
       })
 
     conn = log_in_owner(conn, owner_token)
-    {:ok, view, _html} = live(conn, "/")
+    {:ok, view, _html} = live(conn, "/workspaces")
 
     assert has_element?(view, ~s(#all-sessions-list a[data-session-id="ws-root"]))
     refute has_element?(view, ~s(#all-sessions-list a[data-session-id="ws-child"]))

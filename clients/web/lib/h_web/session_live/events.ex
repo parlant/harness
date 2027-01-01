@@ -12,6 +12,7 @@ defmodule HWeb.SessionLive.Events do
     AgentSettings,
     Backend,
     BranchTriage,
+    CatalogActions,
     CatalogState,
     PageTitle,
     PathCompletion,
@@ -34,6 +35,9 @@ defmodule HWeb.SessionLive.Events do
           map(),
           String.t() | nil
         ) :: {:noreply, Phoenix.LiveView.Socket.t()}
+  def execute_conversation_command(%{assigns: %{session_id: nil}} = socket, _cmd, _args, _req),
+    do: {:noreply, socket}
+
   def execute_conversation_command(socket, command, args, request_id) do
     envelope = Commands.build_envelope(socket, command, args, request_id)
 
@@ -72,6 +76,9 @@ defmodule HWeb.SessionLive.Events do
   def handle_event("new_session", _params, socket),
     do: Commands.new_session(socket, :keep_draft)
 
+  def handle_event("add_session_tags", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("add_session_tags", %{"tags" => raw_tags}, socket) when is_binary(raw_tags) do
     new_tags =
       raw_tags
@@ -89,6 +96,9 @@ defmodule HWeb.SessionLive.Events do
 
     {:noreply, socket}
   end
+
+  def handle_event("remove_session_tag", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
 
   def handle_event("remove_session_tag", %{"tag" => tag}, socket) when is_binary(tag) do
     {_result, socket} =
@@ -108,14 +118,18 @@ defmodule HWeb.SessionLive.Events do
           {:ok, %{session: session}} ->
             normalized = CatalogState.normalize_session(session)
 
-            {:noreply,
-             socket
-             |> assign(
-               session: normalized,
-               page_title: PageTitle.session(normalized, socket.assigns.session_id),
-               error_banner: nil
-             )
-             |> State.apply_session_to_catalog(normalized)}
+            socket =
+              if sid == socket.assigns.session_id do
+                assign(socket,
+                  session: normalized,
+                  page_title: PageTitle.session(normalized, sid),
+                  error_banner: nil
+                )
+              else
+                assign(socket, :error_banner, nil)
+              end
+
+            {:noreply, State.apply_session_to_catalog(socket, normalized)}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -129,17 +143,48 @@ defmodule HWeb.SessionLive.Events do
   def handle_event("rename_session", _params, socket), do: {:noreply, socket}
 
   def handle_event("triage_branch", %{"cid" => cid} = params, socket) do
-    case Backend.triage_branch(socket.assigns.session_id, cid, BranchTriage.params(params)) do
-      {:ok, %{session: updated}} ->
-        normalized = CatalogState.normalize_session(updated)
+    target_sid = State.non_empty(params["sid"]) || socket.assigns.session_id
 
-        {:noreply,
-         socket
-         |> assign(session: normalized, error_banner: nil)
-         |> State.apply_session_to_catalog(normalized)}
+    if is_nil(target_sid) do
+      {:noreply, socket}
+    else
+      case Backend.triage_branch(target_sid, cid, BranchTriage.params(params)) do
+        {:ok, %{session: updated}} ->
+          {:noreply, apply_catalog_session_update(socket, updated)}
+
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+      end
+    end
+  end
+
+  def handle_event(event, params, socket)
+      when event in ["toggle_attention", "stop_session", "archive_session", "unarchive_session"] do
+    outcome =
+      case event do
+        "toggle_attention" -> CatalogActions.toggle_attention(socket.assigns.catalog, params)
+        "stop_session" -> CatalogActions.stop_session(socket.assigns.catalog, params)
+        "archive_session" -> CatalogActions.archive_session(socket.assigns.catalog, params)
+        "unarchive_session" -> CatalogActions.unarchive_session(socket.assigns.catalog, params)
+      end
+
+    case outcome do
+      {:ok, next_catalog} ->
+        sid = params["sid"]
+        updated = if is_binary(sid), do: next_catalog.by_id[sid]
+
+        socket =
+          if updated,
+            do: apply_catalog_session_update(socket, updated),
+            else: socket |> assign(:catalog, next_catalog) |> State.recompute_catalog_assigns()
+
+        {:noreply, socket}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
+
+      :noop ->
+        {:noreply, socket}
     end
   end
 
@@ -376,7 +421,9 @@ defmodule HWeb.SessionLive.Events do
           PathCompletion.complete_directories(env_id, fallback_cwd, prefix)
 
         "workspace_file" ->
-          PathCompletion.complete_session_files(socket.assigns.session_id, prefix)
+          if is_binary(socket.assigns.session_id),
+            do: PathCompletion.complete_session_files(socket.assigns.session_id, prefix),
+            else: {:ok, []}
 
         _ ->
           PathCompletion.complete_paths(env_id, fallback_cwd, prefix,
@@ -483,5 +530,22 @@ defmodule HWeb.SessionLive.Events do
       true ->
         "/"
     end
+  end
+
+  defp apply_catalog_session_update(socket, updated) do
+    normalized = CatalogState.normalize_session(updated)
+
+    socket =
+      if normalized.session_id == socket.assigns.session_id do
+        assign(socket,
+          session: normalized,
+          page_title: PageTitle.session(normalized, normalized.session_id),
+          error_banner: nil
+        )
+      else
+        assign(socket, :error_banner, nil)
+      end
+
+    State.apply_session_to_catalog(socket, normalized)
   end
 end

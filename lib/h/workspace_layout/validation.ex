@@ -71,7 +71,7 @@ defmodule H.WorkspaceLayout.Validation do
       "preset_id" => "default",
       "active_pane_id" => "chat",
       "panes" => %{
-        "chat" => default_pane("chat", "chat", "Chat", closable: false),
+        "chat" => default_pane("chat", "chat", "Chat"),
         "sidebar" => default_pane("sidebar", "sidebar", "Session details"),
         "conversations" => default_pane("conversations", "conversations", "Conversations"),
         "inbox" =>
@@ -111,8 +111,31 @@ defmodule H.WorkspaceLayout.Validation do
       "version" => @version,
       "preset_id" => "focused-chat",
       "active_pane_id" => "chat",
-      "panes" => %{"chat" => default_pane("chat", "chat", "Chat", closable: false)},
+      "panes" => %{"chat" => default_pane("chat", "chat", "Chat")},
       "root" => default_leaf("chat"),
+      "floating" => []
+    }
+  end
+
+  @spec empty_workbench() :: map()
+  def empty_workbench do
+    %{
+      "version" => @version,
+      "preset_id" => "empty-workbench",
+      "active_pane_id" => "workspaces",
+      "panes" => %{
+        "workspaces" => default_pane("workspaces", "workspaces", "Workspaces"),
+        "inbox" =>
+          default_pane("inbox", "inbox", "Sessions", params: %{"scope" => "all", "mode" => "all"})
+      },
+      "root" => %{
+        "type" => "split",
+        "id" => "split-root",
+        "direction" => "row",
+        "ratio" => 0.68,
+        "first" => default_leaf("workspaces"),
+        "second" => default_leaf("inbox")
+      },
       "floating" => []
     }
   end
@@ -126,7 +149,7 @@ defmodule H.WorkspaceLayout.Validation do
               {:string,
                pattern: @preset_id_regex, pattern_message: "must be a valid preset identifier"},
               nullable: true, default: nil},
-             {:active_pane_id, {:string, pattern: @pane_id_regex}, required: true},
+             {:active_pane_id, {:string, pattern: @pane_id_regex}, nullable: true, default: nil},
              {:panes, :map, required: true},
              {:root, :map, nullable: true, default: nil},
              {:floating, {:list, :map, max_length: @max_floating}, default: []}
@@ -134,8 +157,7 @@ defmodule H.WorkspaceLayout.Validation do
          {:ok, panes} <- validate_panes(top.panes),
          {:ok, root, tiled_ids} <- validate_root(top.root, panes),
          {:ok, floating, floating_ids} <- validate_floating(top.floating, panes, tiled_ids),
-         :ok <-
-           ensure_open_and_chat_invariants(panes, tiled_ids, floating_ids, top.active_pane_id) do
+         :ok <- ensure_open_invariants(panes, tiled_ids, floating_ids, top.active_pane_id) do
       {:ok,
        %{
          "version" => @version,
@@ -173,24 +195,10 @@ defmodule H.WorkspaceLayout.Validation do
 
   @spec normalize_chat_closable(map()) :: map()
   def normalize_chat_closable(panes) do
-    chat_ids =
-      panes
-      |> Enum.filter(fn {_id, pane} -> pane["kind"] == "chat" end)
-      |> Enum.map(&elem(&1, 0))
-
-    case chat_ids do
-      [only_chat_id] ->
-        Map.update!(panes, only_chat_id, &Map.put(&1, "closable", false))
-
-      many when is_list(many) and many != [] ->
-        Enum.reduce(many, panes, fn id, acc ->
-          closable? = id != "chat"
-          Map.update!(acc, id, &Map.put(&1, "closable", closable?))
-        end)
-
-      _ ->
-        panes
-    end
+    Map.new(panes, fn
+      {id, %{"kind" => "chat"} = pane} -> {id, Map.put(pane, "closable", true)}
+      other -> other
+    end)
   end
 
   @spec to_preset_template(term()) :: {:ok, map()} | {:error, String.t()}
@@ -244,22 +252,17 @@ defmodule H.WorkspaceLayout.Validation do
   # Pane & JSON validation helpers
 
   defp validate_panes(raw_panes) when is_map(raw_panes) and not is_struct(raw_panes) do
-    cond do
-      map_size(raw_panes) == 0 ->
-        {:error, "panes must contain at least one chat pane"}
-
-      map_size(raw_panes) > @max_panes ->
-        {:error, "panes cannot exceed #{@max_panes} panes"}
-
-      true ->
-        Enum.reduce_while(raw_panes, {:ok, %{}}, fn {raw_key, raw_pane}, {:ok, acc} ->
-          with {:ok, pane_id} <- normalize_pane_key(raw_key),
-               {:ok, pane} <- validate_pane(pane_id, raw_pane) do
-            {:cont, {:ok, Map.put(acc, pane_id, pane)}}
-          else
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
+    if map_size(raw_panes) > @max_panes do
+      {:error, "panes cannot exceed #{@max_panes} panes"}
+    else
+      Enum.reduce_while(raw_panes, {:ok, %{}}, fn {raw_key, raw_pane}, {:ok, acc} ->
+        with {:ok, pane_id} <- normalize_pane_key(raw_key),
+             {:ok, pane} <- validate_pane(pane_id, raw_pane) do
+          {:cont, {:ok, Map.put(acc, pane_id, pane)}}
+        else
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     end
   end
 
@@ -562,23 +565,18 @@ defmodule H.WorkspaceLayout.Validation do
       else: :ok
   end
 
-  defp ensure_open_and_chat_invariants(panes, tiled_ids, floating_ids, active_pane_id) do
+  defp ensure_open_invariants(panes, tiled_ids, floating_ids, active_pane_id) do
     open_ids = MapSet.union(tiled_ids, floating_ids)
     declared_ids = MapSet.new(Map.keys(panes))
 
-    has_open_chat? =
-      Enum.any?(panes, fn {id, pane} ->
-        pane["kind"] == "chat" and MapSet.member?(open_ids, id)
-      end)
-
     cond do
-      not has_open_chat? ->
-        {:error, "layout must include at least one open chat pane"}
-
       not MapSet.equal?(open_ids, declared_ids) ->
         {:error, "every declared pane must be placed in root or floating"}
 
-      not MapSet.member?(open_ids, active_pane_id) ->
+      MapSet.size(open_ids) == 0 and not is_nil(active_pane_id) ->
+        {:error, "active_pane_id must be nil when no panes are open"}
+
+      MapSet.size(open_ids) > 0 and not MapSet.member?(open_ids, active_pane_id) ->
         {:error, "active_pane_id must reference an open pane"}
 
       true ->

@@ -69,6 +69,9 @@ defmodule HWeb.SessionLive do
   def mount(%{"session_id" => session_id} = params, _session, socket) do
     url_cid = url_conversation_id(socket, params)
     cid = url_cid || "1"
+    wb_id = SessionWorkbench.resolve_mount_workbench_id(socket, params)
+    {socket, wire} = SessionWorkbench.load_workbench(socket, wb_id)
+    initial_ws = if is_map(wire), do: wire["layout"]
 
     socket =
       State.init_socket(socket, %{
@@ -76,6 +79,35 @@ defmodule HWeb.SessionLive do
         url_cid: url_cid,
         cid: cid,
         params: params,
+        workbench_id: wb_id,
+        initial_workspace: initial_ws,
+        route_mode: :session,
+        embedded_pane?: false,
+        embedded_pane_id: nil,
+        dom_prefix: ""
+      })
+
+    {:ok, socket}
+  end
+
+  def mount(params, _session, socket) do
+    raw_params = if is_map(params), do: params, else: %{}
+    wb_id = SessionWorkbench.resolve_mount_workbench_id(socket, raw_params)
+    {socket, wire} = SessionWorkbench.load_workbench(socket, wb_id)
+    initial_ws = if is_map(wire), do: wire["layout"]
+
+    {active_sid, active_cid} =
+      resolve_initial_workbench_session(wb_id, wire)
+
+    socket =
+      State.init_socket(socket, %{
+        session_id: active_sid,
+        url_cid: active_cid,
+        cid: active_cid || "1",
+        params: raw_params,
+        workbench_id: wb_id,
+        initial_workspace: initial_ws,
+        route_mode: :workbench,
         embedded_pane?: false,
         embedded_pane_id: nil,
         dom_prefix: ""
@@ -86,6 +118,8 @@ defmodule HWeb.SessionLive do
 
   @impl true
   def handle_params(%{"session_id" => sid} = params, _uri, socket) do
+    wb_id = SessionWorkbench.resolve_params_workbench_id(socket, params)
+    {socket, _wire} = SessionWorkbench.load_workbench(socket, wb_id)
     url_cid = url_conversation_id(socket, params)
     previous_sid = socket.assigns.session_id
     previous_url_cid = socket.assigns.url_conversation_id
@@ -97,6 +131,7 @@ defmodule HWeb.SessionLive do
 
     socket =
       assign(socket,
+        route_mode: :session,
         from_inbox?: from_inbox?,
         inbox_filter: inbox_filter,
         url_conversation_id: url_cid,
@@ -139,10 +174,54 @@ defmodule HWeb.SessionLive do
     prev_for_sync = if sid != previous_sid, do: nil, else: previous_review_file
 
     socket =
-      socket
-      |> assign(:params_handled?, true)
-      |> SessionWorkbench.sync_url_review_file(prev_for_sync, next_review_file)
-      |> maybe_focus_chat_for_params(initial_entry?, previous_review_file, next_review_file)
+      if socket.redirected do
+        socket
+      else
+        socket
+        |> assign(:params_handled?, true)
+        |> bind_and_focus_for_params(
+          socket.assigns.session_id,
+          socket.assigns.conversation_id,
+          initial_entry?,
+          previous_review_file,
+          next_review_file
+        )
+        |> SessionWorkbench.sync_url_review_file(prev_for_sync, next_review_file)
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_params(params, _uri, socket) do
+    raw_params = if is_map(params), do: params, else: %{}
+    wb_id = SessionWorkbench.resolve_params_workbench_id(socket, raw_params)
+    wb_changed? = wb_id != socket.assigns.workbench_id
+    {socket, wire} = SessionWorkbench.load_workbench(socket, wb_id)
+
+    socket =
+      assign(socket,
+        route_mode: :workbench,
+        params_handled?: true,
+        url_conversation_id: nil,
+        review_file: nil
+      )
+
+    socket =
+      if wb_changed? and is_map(wire) do
+        target_sid = State.non_empty(wire["active_session_id"])
+        target_cid = State.non_empty(wire["active_conversation_id"])
+
+        case State.switch_to_workbench_session(socket, target_sid, target_cid) do
+          {:ok, next_socket} ->
+            State.sync_derived_assigns(next_socket)
+
+          {:missing_session, cleared} ->
+            _ = Backend.update_workbench(wb_id, %{"action" => "clear_session"})
+            State.sync_derived_assigns(cleared)
+        end
+      else
+        State.recompute_catalog_assigns(socket)
+      end
 
     {:noreply, socket}
   end
@@ -150,12 +229,18 @@ defmodule HWeb.SessionLive do
   @impl true
   def terminate(_reason, socket) do
     State.unsubscribe_current(socket)
+    SessionWorkbench.unsubscribe_workbench(socket)
 
     if socket.assigns[:catalog_subscribed?] do
       Backend.unsubscribe_sessions()
     end
 
     :ok
+  end
+
+  @impl true
+  def handle_info({:workbench_frame, wb_id, seq, json_bin}, socket) do
+    {:noreply, SessionWorkbench.apply_workbench_frame(socket, wb_id, seq, json_bin)}
   end
 
   @impl true
@@ -263,6 +348,10 @@ defmodule HWeb.SessionLive do
     do: {:noreply, State.load_session_tree(socket)}
 
   @impl true
+  def handle_event("tree_switch_conversation", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
+
+  @impl true
   def handle_event("tree_switch_conversation", %{"cid" => raw_cid}, socket) do
     target_cid = Commands.normalize_cid(raw_cid)
 
@@ -297,6 +386,10 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_event("tree_branch_at", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
+
+  @impl true
   def handle_event("tree_branch_at", %{"entry_id" => entry_id_str} = params, socket) do
     source_cid = Commands.normalize_cid(params["source_cid"] || socket.assigns.conversation_id)
 
@@ -306,6 +399,10 @@ defmodule HWeb.SessionLive do
       close_tree?: true
     )
   end
+
+  @impl true
+  def handle_event("tree_edit_user_step", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
 
   @impl true
   def handle_event("tree_edit_user_step", %{"entry_id" => entry_id_str} = params, socket) do
@@ -345,6 +442,10 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_event("archive_current_session", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
+
+  @impl true
   def handle_event("archive_current_session", _params, socket) do
     case Backend.archive_session(socket.assigns.session_id, %{
            "archived" => true,
@@ -365,6 +466,10 @@ defmodule HWeb.SessionLive do
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
     end
   end
+
+  @impl true
+  def handle_event("unarchive_current_session", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
 
   @impl true
   def handle_event("unarchive_current_session", _params, socket) do
@@ -429,6 +534,10 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_event("fork_entry", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
+
+  @impl true
   def handle_event("fork_entry", %{"entry_id" => entry_id_str} = params, socket) do
     fork_at_entry(socket, socket.assigns.conversation_id, entry_id_str, params["request_id"],
       error_target: :banner,
@@ -436,6 +545,10 @@ defmodule HWeb.SessionLive do
       close_tree?: false
     )
   end
+
+  @impl true
+  def handle_event("inspect_tool", _params, %{assigns: %{session_id: nil}} = socket),
+    do: {:noreply, socket}
 
   @impl true
   def handle_event("inspect_tool", params, socket) do
@@ -542,17 +655,46 @@ defmodule HWeb.SessionLive do
     SessionWorkbench.focus_primary_chat(socket)
   end
 
-  defp maybe_focus_chat_for_params(socket, _initial_entry?, _prev_review, next_review)
-       when is_binary(next_review),
-       do: socket
+  defp resolve_initial_workbench_session(wb_id, wire) when is_map(wire) do
+    sid = State.non_empty(wire["active_session_id"])
+    cid = State.non_empty(wire["active_conversation_id"])
 
-  defp maybe_focus_chat_for_params(socket, true, _prev_review, nil),
-    do: SessionWorkbench.focus_primary_chat_on_entry(socket)
+    if is_binary(sid) do
+      case Backend.get_session_detail(sid) do
+        {:ok, _detail} ->
+          {sid, cid}
 
-  defp maybe_focus_chat_for_params(socket, false, prev_review, nil)
-       when is_binary(prev_review),
-       do: socket
+        {:error, _reason} ->
+          _ = Backend.update_workbench(wb_id, %{"action" => "clear_session"})
+          {nil, nil}
+      end
+    else
+      {nil, nil}
+    end
+  end
 
-  defp maybe_focus_chat_for_params(socket, false, nil, nil),
-    do: SessionWorkbench.focus_primary_chat(socket)
+  defp resolve_initial_workbench_session(_wb_id, _wire), do: {nil, nil}
+
+  defp bind_and_focus_for_params(socket, sid, cid, _initial?, _prev_review, next_review)
+       when is_binary(sid) and is_binary(next_review) do
+    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
+  end
+
+  defp bind_and_focus_for_params(socket, sid, cid, true, _prev_review, nil)
+       when is_binary(sid) do
+    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
+  end
+
+  defp bind_and_focus_for_params(socket, sid, cid, false, prev_review, nil)
+       when is_binary(sid) and is_binary(prev_review) do
+    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: true)
+  end
+
+  defp bind_and_focus_for_params(socket, sid, cid, false, nil, nil)
+       when is_binary(sid) do
+    SessionWorkbench.bind_url_session(socket, sid, cid || "1", preserve_settings_focus: false)
+  end
+
+  defp bind_and_focus_for_params(socket, _sid, _cid, _initial?, _prev_review, _next_review),
+    do: socket
 end

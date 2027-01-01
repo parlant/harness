@@ -106,8 +106,7 @@ defmodule HWeb.Layouts do
   def app_bar(assigns) do
     session_workbench_menu? =
       assigns.section == :session and is_map(assigns.workspace) and
-        is_map(assigns.workspace_presets) and is_binary(assigns.session_id) and
-        is_binary(assigns.conversation_id)
+        is_map(assigns.workspace_presets)
 
     assigns =
       assign(assigns,

@@ -12,8 +12,7 @@ defmodule H.Daemon.Sessions do
     Harness,
     Schema,
     Session.Server,
-    Session.Supervisor,
-    WorkspacePresets
+    Session.Supervisor
   }
 
   @default_registry H.Registry
@@ -125,10 +124,9 @@ defmodule H.Daemon.Sessions do
     end
   end
 
-  def session_result(entry, opts, initial_agent, initial_workspace \\ nil) do
+  def session_result(entry, opts, initial_agent) do
     call_opts =
-      [initial_agent: initial_agent, initial_workspace: initial_workspace]
-      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      if is_nil(initial_agent), do: [], else: [initial_agent: initial_agent]
 
     with {:ok, seq} <-
            Coordinator.call_session(entry, opts, &Server.get_seq/1, call_opts) do
@@ -410,11 +408,8 @@ defmodule H.Daemon.Sessions do
         |> maybe_put(:role, resolved_role)
         |> maybe_put(:tags, Map.get(params, :tags))
 
-      initial_workspace =
-        if is_nil(resolved_parent), do: WorkspacePresets.initial_layout(opts), else: nil
-
       case Catalog.insert_session(catalog, attrs) do
-        {:ok, entry} -> session_result(entry, opts, bootstrapped, initial_workspace)
+        {:ok, entry} -> session_result(entry, opts, bootstrapped)
         {:existing, entry} -> attach_session(entry, params, opts)
         {:error, _} = error -> error
       end

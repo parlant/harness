@@ -128,6 +128,11 @@ defmodule HWeb.DynamicWorkbenchTest do
     defdelegate subscribe_sessions(pid, opts \\ []), to: InVM
     defdelegate unsubscribe_sessions(opts \\ []), to: InVM
     defdelegate unsubscribe_conversation(session_id, cid, opts \\ []), to: InVM
+    defdelegate get_workbench(workbench_id \\ "default", opts \\ []), to: InVM
+    defdelegate open_workbench(params \\ %{}, opts \\ []), to: InVM
+    defdelegate update_workbench(workbench_id, action_args, opts \\ []), to: InVM
+    defdelegate subscribe_workbench(workbench_id, subscriber_pid, opts \\ []), to: InVM
+    defdelegate unsubscribe_workbench(workbench_id, opts \\ []), to: InVM
 
     def list_workspace_presets(_opts \\ []), do: {:error, :not_found}
     def save_workspace_preset(_params, _opts \\ []), do: {:error, :not_found}
@@ -511,23 +516,17 @@ defmodule HWeb.DynamicWorkbenchTest do
     sid = session.session_id
     conn = log_in_owner(ctx.conn, ctx.owner_token)
 
-    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}")
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sid}?wb=default")
     refute has_element?(view, "#wb-pane-preview")
 
-    # External workspace command (as from another client or coordinator).
-    assert {:ok, _receipt} =
-             Daemon.execute_command(
-               sid,
+    # External workbench update (as from another client or coordinator).
+    assert {:ok, _wire} =
+             Daemon.update_workbench(
+               "default",
                %{
-                 "version" => 1,
-                 "request_id" => "open-xyz-cmd",
-                 "conversation_id" => 1,
-                 "command" => "workspace",
-                 "args" => %{
-                   "action" => "open_pane",
-                   "kind" => "file_preview",
-                   "params" => %{"path" => "XYZ.md"}
-                 }
+                 "action" => "open_pane",
+                 "kind" => "file_preview",
+                 "params" => %{"path" => "XYZ.md"}
                },
                ctx.daemon_opts
              )
@@ -782,6 +781,24 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary transcript message")
     assert has_element?(sec_child, "##{sec_prefix}composer-form")
 
+    # Contextual indicator and panes now track the focused secondary chat tab!
+    assert has_element?(
+             view,
+             ~s(#wb-active-context-indicator[data-tracking-session-id="#{secondary.session_id}"]),
+             "billing-refactor · #1"
+           )
+
+    # Switch focus back to the primary "chat" tab so contextual panes track primary ("artifacts").
+    view
+    |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn))
+    |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#wb-active-context-indicator[data-tracking-session-id="#{primary.session_id}"]),
+             "artifacts · #1"
+           )
+
     # Open primary's forked branch side-by-side via conversations pane quick-action button
     # (and verify the action is also exposed inside the branch overflow popover menu).
     assert has_element?(
@@ -806,7 +823,12 @@ defmodule HWeb.DynamicWorkbenchTest do
              "artifacts · ##{branch_cid}"
            )
 
-    # Switch the left tab back to primary so primary AND side-by-side branch are visible simultaneously!
+    assert has_element?(
+             view,
+             ~s(#wb-active-context-indicator[data-tracking-session-id="#{primary.session_id}"][data-tracking-conversation-id="#{branch_cid}"])
+           )
+
+    # Switch focus back to primary branch #1 so primary #1 AND side-by-side branch #branch_cid are visible simultaneously!
     view
     |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn))
     |> render_click()
@@ -1105,33 +1127,27 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     # Persist "inbox" as active_pane_id AND tab "conversations" over "chat" so "chat" is hidden!
     assert {:ok, _} =
-             Daemon.execute_command(
-               artifacts.session_id,
+             Daemon.open_workbench(
+               %{"workbench_id" => "default", "session_id" => artifacts.session_id},
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.update_workbench(
+               "default",
                %{
-                 "version" => 1,
-                 "request_id" => "tab-conv-over-chat",
-                 "conversation_id" => 1,
-                 "command" => "workspace",
-                 "args" => %{
-                   "action" => "tab_pane",
-                   "pane_id" => "conversations",
-                   "target_pane_id" => "chat",
-                   "focus" => true
-                 }
+                 "action" => "tab_pane",
+                 "pane_id" => "conversations",
+                 "target_pane_id" => "chat",
+                 "focus" => true
                },
                ctx.daemon_opts
              )
 
     assert {:ok, _} =
-             Daemon.execute_command(
-               artifacts.session_id,
-               %{
-                 "version" => 1,
-                 "request_id" => "focus-inbox-before-leave",
-                 "conversation_id" => 1,
-                 "command" => "workspace",
-                 "args" => %{"action" => "focus_pane", "pane_id" => "inbox"}
-               },
+             Daemon.update_workbench(
+               "default",
+               %{"action" => "focus_pane", "pane_id" => "inbox"},
                ctx.daemon_opts
              )
 

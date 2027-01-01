@@ -27,6 +27,18 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     unsubscribe({:catalog, bridge_key(cfg)}, cfg.sse_registry, subscriber_pid)
   end
 
+  @doc "Subscribes `subscriber_pid` to a workbench SSE bridge and returns the initial snapshot."
+  def subscribe_workbench(cfg, workbench_id, subscriber_pid)
+      when is_binary(workbench_id) and is_pid(subscriber_pid) do
+    subscribe({:workbench, workbench_id}, cfg, subscriber_pid, nil)
+  end
+
+  @doc "Unsubscribes `subscriber_pid` from a workbench SSE bridge."
+  def unsubscribe_workbench(cfg, workbench_id, subscriber_pid)
+      when is_binary(workbench_id) and is_pid(subscriber_pid) do
+    unsubscribe({:workbench, workbench_id, bridge_key(cfg)}, cfg.sse_registry, subscriber_pid)
+  end
+
   @doc "Subscribes `subscriber_pid` to a conversation SSE bridge and returns snapshot or replay."
   def subscribe_conversation(cfg, session_id, conversation_id, subscriber_pid, last_event_id)
       when is_pid(subscriber_pid) do
@@ -281,6 +293,7 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
     reg_key =
       case topic do
         :catalog -> {:catalog, bridge_key(cfg)}
+        {:workbench, wb_id} -> {:workbench, wb_id, bridge_key(cfg)}
         {:conversation, sid, cid} -> {:conversation, sid, cid, bridge_key(cfg)}
       end
 
@@ -447,6 +460,14 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
         broadcast(state, {:catalog_frame, seq, bin})
         %{state | last_seq: seq}
 
+      %{event: "workbench", id: id_str, data: bin}
+      when is_tuple(state.topic) and elem(state.topic, 0) == :workbench and is_binary(bin) and
+             bin != "" ->
+        {:workbench, wb_id} = state.topic
+        seq = parse_int(id_str) || (state.last_seq || 0) + 1
+        broadcast(state, {:workbench_frame, wb_id, seq, bin})
+        %{state | snapshot: bin, snapshot_seq: seq, last_seq: seq}
+
       %{event: "commit", id: id_str, data: bin} when is_binary(bin) and bin != "" ->
         seq = parse_int(id_str) || (state.last_seq || 0) + 1
         {kept, evicted} = Enum.split(state.ring, 63)
@@ -572,6 +593,13 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   defp send_current_subagent_waits(_, _pid, _initial, _cursor), do: :ok
 
   defp initial_payload(%{snapshot: nil}, _last_event_id), do: :wait
+
+  defp initial_payload(
+         %{topic: {:workbench, _wb_id}, snapshot: bin, snapshot_seq: seq},
+         _last_event_id
+       ) do
+    {:ready, {:snapshot, seq, bin}}
+  end
 
   defp initial_payload(
          %{topic: :catalog, snapshot: bin, snapshot_seq: seq} = state,
@@ -778,6 +806,10 @@ defmodule HWeb.Backend.HTTP.SSEBridge do
   end
 
   defp stream_path(:catalog), do: "/api/v1/sessions/events"
+
+  defp stream_path({:workbench, wb_id}) do
+    "/api/v1/workbenches/#{URI.encode(wb_id)}/events"
+  end
 
   defp stream_path({:conversation, sid, cid}) do
     "/api/v1/sessions/#{URI.encode(sid)}/conversations/#{URI.encode(to_string(cid))}/events"

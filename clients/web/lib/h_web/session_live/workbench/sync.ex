@@ -1,0 +1,441 @@
+defmodule HWeb.SessionLive.Workbench.Sync do
+  @moduledoc """
+  Workbench instance resolution, PubSub/SSE subscription lifecycle, active
+  session context recomputation, and daemon persistence for `HWeb.SessionLive`.
+  """
+
+  use HWeb, :verified_routes
+
+  import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.LiveView, only: [connected?: 1, get_connect_params: 1, push_patch: 2]
+
+  alias H.Workbench.Store, as: WorkbenchStore
+  alias HWeb.Backend
+  alias HWeb.SessionLive.{Commands, State, Workbench}
+
+  @doc """
+  Resolves the target `workbench_id` during `mount/3` from URL params,
+  LiveSocket `sessionStorage` connect params, or a freshly minted per-tab ID
+  when connected (`"default"` during disconnected static render).
+  """
+  @spec resolve_mount_workbench_id(Phoenix.LiveView.Socket.t(), map()) :: String.t()
+  def resolve_mount_workbench_id(socket, params) when is_map(params) do
+    url_wb = params["workbench_id"] || params["wb"]
+
+    connect_wb =
+      if connected?(socket) do
+        case get_connect_params(socket) do
+          %{"workbench_id" => id} -> id
+          _ -> nil
+        end
+      end
+
+    cond do
+      WorkbenchStore.valid_id?(url_wb) -> url_wb
+      WorkbenchStore.valid_id?(connect_wb) -> connect_wb
+      connected?(socket) -> mint_tab_workbench_id()
+      true -> "default"
+    end
+  end
+
+  @doc """
+  Resolves the target `workbench_id` during `handle_params/3` from URL params
+  or the socket's already-mounted `:workbench_id` assign.
+  """
+  @spec resolve_params_workbench_id(Phoenix.LiveView.Socket.t(), map()) :: String.t()
+  def resolve_params_workbench_id(socket, params) when is_map(params) do
+    url_wb = params["workbench_id"] || params["wb"]
+
+    cond do
+      WorkbenchStore.valid_id?(url_wb) -> url_wb
+      WorkbenchStore.valid_id?(socket.assigns[:workbench_id]) -> socket.assigns.workbench_id
+      true -> "default"
+    end
+  end
+
+  @doc "Returns the canonical session-free workbench URL path for `workbench_id`."
+  @spec workbench_path(String.t()) :: String.t()
+  def workbench_path("default"), do: ~p"/workbench"
+
+  def workbench_path(workbench_id) when is_binary(workbench_id),
+    do: ~p"/workbench/#{workbench_id}"
+
+  @doc """
+  Loads and (when connected) subscribes to `workbench_id`, returning
+  `{updated_socket, wire_workbench_map | nil}`.
+  """
+  @spec load_workbench(Phoenix.LiveView.Socket.t(), String.t()) ::
+          {Phoenix.LiveView.Socket.t(), map() | nil}
+  def load_workbench(socket, workbench_id) when is_binary(workbench_id) do
+    if connected?(socket) do
+      subscribe_workbench_snapshot(socket, workbench_id)
+    else
+      fetch_workbench_disconnected(socket, workbench_id)
+    end
+  end
+
+  @doc "Unsubscribes from the socket's current workbench topic when subscribed."
+  @spec unsubscribe_workbench(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def unsubscribe_workbench(socket) do
+    if socket.assigns[:workbench_subscribed?] == true and is_binary(socket.assigns[:workbench_id]) do
+      Backend.unsubscribe_workbench(socket.assigns.workbench_id)
+      assign(socket, :workbench_subscribed?, false)
+    else
+      socket
+    end
+  end
+
+  @doc """
+  Binds `{session_id, conversation_id}` into the socket's open workbench instance
+  when entering or patching `/sessions/:session_id(/conversations/:conversation_id)`.
+  """
+  @spec bind_url_session(Phoenix.LiveView.Socket.t(), String.t(), String.t(), keyword()) ::
+          Phoenix.LiveView.Socket.t()
+  def bind_url_session(socket, session_id, conversation_id, opts \\ [])
+
+  def bind_url_session(%{assigns: %{embedded_pane?: true}} = socket, _sid, _cid, _opts),
+    do: socket
+
+  def bind_url_session(socket, session_id, conversation_id, opts)
+      when is_binary(session_id) and is_binary(conversation_id) do
+    preserve_settings? = Keyword.get(opts, :preserve_settings_focus, true)
+    prev_ws = socket.assigns.workspace
+
+    open_params = %{
+      "workbench_id" => socket.assigns.workbench_id,
+      "session_id" => session_id,
+      "conversation_id" => conversation_id,
+      "preserve_settings_focus" => preserve_settings?
+    }
+
+    case Backend.open_workbench(open_params) do
+      {:ok, %{"layout" => %{} = next_ws} = wire} ->
+        seq = max(socket.assigns.workbench_seq, wire["seq"] || 0)
+        next_sid = State.non_empty(wire["active_session_id"]) || session_id
+        next_cid = State.non_empty(wire["active_conversation_id"]) || conversation_id
+
+        socket
+        |> assign(workspace: next_ws, workbench_seq: seq)
+        |> sync_active_context_transition(next_sid, next_cid)
+        |> State.sync_derived_assigns()
+        |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
+
+      {:error, _reason} ->
+        if preserve_settings?,
+          do: Workbench.focus_primary_chat_on_entry(socket),
+          else: Workbench.focus_primary_chat(socket)
+    end
+  end
+
+  @doc "Applies a live `{:workbench_frame, workbench_id, seq, json_bin}` event."
+  @spec apply_workbench_frame(
+          Phoenix.LiveView.Socket.t(),
+          String.t(),
+          non_neg_integer(),
+          binary()
+        ) :: Phoenix.LiveView.Socket.t()
+  def apply_workbench_frame(socket, wb_id, seq, json_bin)
+      when is_binary(wb_id) and is_integer(seq) and is_binary(json_bin) do
+    if wb_id != socket.assigns.workbench_id or seq <= socket.assigns.workbench_seq do
+      socket
+    else
+      case JSON.decode(json_bin) do
+        {:ok, %{"layout" => %{} = next_ws} = decoded} ->
+          prev_ws = socket.assigns.workspace
+          next_sid = State.non_empty(decoded["active_session_id"])
+          next_cid = State.non_empty(decoded["active_conversation_id"])
+
+          socket
+          |> assign(workspace: next_ws, workbench_seq: seq)
+          |> sync_active_context_transition(next_sid, next_cid)
+          |> State.sync_derived_assigns()
+          |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
+
+        _ ->
+          socket
+      end
+    end
+  end
+
+  @doc "Commits a local layout mutation, updates active session context, and persists to `H.Workbench`."
+  @spec commit_local_and_persist(Phoenix.LiveView.Socket.t(), map(), map(), map()) ::
+          Phoenix.LiveView.Socket.t()
+  def commit_local_and_persist(socket, prev_ws, next_ws, persist_args) do
+    {next_sid, next_cid} =
+      recompute_active_session(
+        next_ws,
+        socket.assigns.session_id,
+        socket.assigns.conversation_id
+      )
+
+    socket
+    |> assign(workspace: next_ws, error_banner: nil)
+    |> persist_workbench_action(persist_args)
+    |> sync_active_context_transition(next_sid, next_cid)
+    |> State.sync_derived_assigns()
+    |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
+  end
+
+  @doc "Resolves `{session_id, conversation_id}` for a `\"chat\"` pane given current active context."
+  @spec chat_pane_target(map(), String.t() | nil, String.t() | nil) ::
+          {String.t() | nil, String.t() | nil}
+  def chat_pane_target(%{"kind" => "chat"} = pane, prev_sid, prev_cid) do
+    params = pane["params"] || %{}
+
+    sid =
+      State.non_empty(params["session_id"]) ||
+        if(pane["id"] == "chat", do: prev_sid)
+
+    if is_binary(sid) do
+      cid =
+        case State.non_empty(params["conversation_id"]) do
+          nil -> if(sid == prev_sid, do: prev_cid || "1", else: "1")
+          explicit -> Commands.normalize_cid(explicit)
+        end
+
+      {sid, cid}
+    else
+      {nil, nil}
+    end
+  end
+
+  def chat_pane_target(_pane, _prev_sid, _prev_cid), do: {nil, nil}
+
+  @doc "Stamps active `{session_id, conversation_id}` onto `\"chat\"` if its params omit `session_id`."
+  @spec rehydrate_chat_params(map(), String.t() | nil, String.t() | nil) :: map()
+  def rehydrate_chat_params(layout, sid, cid) when is_binary(sid) and sid != "" do
+    resolved_cid = cid || "1"
+
+    case get_in(layout, ["panes", "chat"]) do
+      %{"kind" => "chat", "params" => params} = chat_pane ->
+        if is_nil(State.non_empty(params["session_id"])) do
+          next_params =
+            Map.merge(params, %{"session_id" => sid, "conversation_id" => resolved_cid})
+
+          put_in(layout, ["panes", "chat"], %{chat_pane | "params" => next_params})
+        else
+          layout
+        end
+
+      _ ->
+        layout
+    end
+  end
+
+  def rehydrate_chat_params(layout, _sid, _cid), do: layout
+
+  @doc """
+  Synchronizes the root socket's active session/conversation state to
+  `{next_sid, next_cid}` (clearing and patching to `/workbench` if all chat panes closed).
+  """
+  @spec sync_active_context_transition(
+          Phoenix.LiveView.Socket.t(),
+          String.t() | nil,
+          String.t() | nil
+        ) :: Phoenix.LiveView.Socket.t()
+  def sync_active_context_transition(%{assigns: %{embedded_pane?: true}} = socket, _sid, _cid),
+    do: socket
+
+  def sync_active_context_transition(socket, next_sid, next_cid) do
+    prev_sid = socket.assigns.session_id
+    prev_cid = socket.assigns.conversation_id
+
+    cond do
+      is_nil(next_sid) and is_nil(prev_sid) ->
+        socket
+
+      is_nil(next_sid) and is_binary(prev_sid) ->
+        socket = State.clear_active_session(socket)
+
+        if socket.assigns[:route_mode] == :session and connected?(socket) do
+          socket
+          |> assign(:route_mode, :workbench)
+          |> push_patch(to: workbench_path(socket.assigns.workbench_id))
+        else
+          socket
+        end
+
+      next_sid == prev_sid and (next_cid || "1") == prev_cid ->
+        socket
+
+      true ->
+        case State.switch_to_workbench_session(socket, next_sid, next_cid) do
+          {:ok, switched} ->
+            switched
+
+          {:missing_session, cleared} ->
+            _ =
+              Backend.update_workbench(cleared.assigns.workbench_id, %{
+                "action" => "clear_session"
+              })
+
+            cleared
+        end
+    end
+  end
+
+  @doc false
+  def persist_workbench_async(workbench_id, args, lv_pid) do
+    case Backend.update_workbench(workbench_id, args) do
+      {:ok, _wire} -> :ok
+      {:error, :not_found} -> :ok
+      {:error, reason} -> send(lv_pid, {:workspace_persist_error, reason})
+    end
+  end
+
+  # Private helpers
+
+  defp subscribe_workbench_snapshot(socket, workbench_id) do
+    subscribed? = socket.assigns[:workbench_subscribed?] == true
+
+    socket =
+      if subscribed? and socket.assigns[:workbench_id] != workbench_id do
+        unsubscribe_workbench(socket)
+      else
+        socket
+      end
+
+    if socket.assigns[:workbench_subscribed?] == true and
+         socket.assigns[:workbench_id] == workbench_id do
+      {socket, nil}
+    else
+      case Backend.subscribe_workbench(workbench_id, self()) do
+        {:ok, {:snapshot, seq, json_bin}} ->
+          case JSON.decode(json_bin) do
+            {:ok, %{"layout" => %{} = layout} = decoded} ->
+              next_socket =
+                assign(socket,
+                  workbench_id: workbench_id,
+                  workbench_seq: seq,
+                  workbench_subscribed?: true,
+                  workspace: layout
+                )
+
+              {next_socket, decoded}
+
+            _ ->
+              {assign(socket, workbench_id: workbench_id, workbench_subscribed?: true), nil}
+          end
+
+        {:error, _reason} ->
+          {assign(socket, workbench_id: workbench_id, workbench_subscribed?: false), nil}
+      end
+    end
+  end
+
+  defp fetch_workbench_disconnected(socket, workbench_id) do
+    case Backend.get_workbench(workbench_id) do
+      {:ok, %{"layout" => %{} = layout} = wire} ->
+        next_socket =
+          assign(socket,
+            workbench_id: workbench_id,
+            workbench_seq: wire["seq"] || 0,
+            workspace: layout
+          )
+
+        {next_socket, wire}
+
+      {:error, _reason} ->
+        {assign(socket, :workbench_id, workbench_id), nil}
+    end
+  end
+
+  defp persist_workbench_action(socket, args) do
+    if connected?(socket) and not Map.get(socket.assigns, :embedded_pane?, false) do
+      wb_id = socket.assigns.workbench_id
+
+      if async_persist?() do
+        _ =
+          Task.Supervisor.start_child(
+            HWeb.TaskSupervisor,
+            __MODULE__,
+            :persist_workbench_async,
+            [wb_id, args, self()]
+          )
+
+        socket
+      else
+        case Backend.update_workbench(wb_id, args) do
+          {:ok, %{"seq" => seq, "layout" => %{} = server_ws}} ->
+            assign(socket,
+              workspace: server_ws,
+              workbench_seq: max(socket.assigns.workbench_seq, seq)
+            )
+
+          {:error, :not_found} ->
+            socket
+
+          {:error, reason} ->
+            send(self(), {:workspace_persist_error, reason})
+            socket
+        end
+      end
+    else
+      socket
+    end
+  end
+
+  defp async_persist? do
+    not is_nil(Process.whereis(HWeb.TaskSupervisor)) and Backend.impl() == HWeb.Backend.HTTP
+  end
+
+  defp mint_tab_workbench_id do
+    "wb-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+  end
+
+  defp recompute_active_session(next_ws, prev_sid, prev_cid) do
+    panes = next_ws["panes"] || %{}
+    active_id = next_ws["active_pane_id"]
+    active_pane = if is_binary(active_id), do: Map.get(panes, active_id)
+    chat_targets = collect_chat_targets(next_ws, prev_sid, prev_cid)
+
+    cond do
+      chat_targets == [] ->
+        {nil, nil}
+
+      match?(%{"kind" => "chat"}, active_pane) ->
+        case chat_pane_target(active_pane, prev_sid, prev_cid) do
+          {sid, cid} when is_binary(sid) -> {sid, cid}
+          _ -> hd(chat_targets)
+        end
+
+      is_binary(prev_sid) ->
+        resolved_prev_cid = prev_cid || "1"
+
+        cond do
+          {prev_sid, resolved_prev_cid} in chat_targets ->
+            {prev_sid, resolved_prev_cid}
+
+          match = Enum.find(chat_targets, fn {sid, _} -> sid == prev_sid end) ->
+            match
+
+          true ->
+            hd(chat_targets)
+        end
+
+      true ->
+        hd(chat_targets)
+    end
+  end
+
+  defp collect_chat_targets(layout, prev_sid, prev_cid) do
+    panes = layout["panes"] || %{}
+    tiled_active = H.WorkspaceLayout.Tree.active_tiled_pane_ids(layout["root"])
+    tiled_all = H.WorkspaceLayout.Tree.tiled_pane_ids(layout["root"])
+    floating = Enum.map(layout["floating"] || [], & &1["pane_id"])
+    ordered_ids = Enum.uniq(tiled_active ++ floating ++ tiled_all ++ Map.keys(panes))
+
+    Enum.flat_map(ordered_ids, fn id ->
+      case Map.get(panes, id) do
+        %{"kind" => "chat"} = pane ->
+          case chat_pane_target(pane, prev_sid, prev_cid) do
+            {sid, cid} when is_binary(sid) -> [{sid, cid}]
+            _ -> []
+          end
+
+        _ ->
+          []
+      end
+    end)
+  end
+end

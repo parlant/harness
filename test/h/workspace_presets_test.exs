@@ -1,7 +1,7 @@
 defmodule H.WorkspacePresetsTest do
   use ExUnit.Case, async: true
 
-  alias H.{Catalog, Daemon, WorkspaceLayout, WorkspacePresets}
+  alias H.{Catalog, Daemon, Workbench, WorkspaceLayout, WorkspacePresets}
   alias H.Provider.Fake
 
   setup do
@@ -148,16 +148,18 @@ defmodule H.WorkspacePresetsTest do
       assert fetched["layout"] == saved["layout"]
     end
 
-    test "newly created root sessions inherit the configured default preset layout", %{
-      data_dir: data_dir,
-      cwd: cwd,
-      id: id
-    } do
+    test "fresh unpersisted workbench binds sessions using the configured default preset and session snapshots omit workspace docs",
+         %{
+           data_dir: data_dir,
+           cwd: cwd,
+           id: id
+         } do
       registry = :"H.WsPreset.Registry.#{id}"
       pubsub = :"H.WsPreset.PubSub.#{id}"
       catalog = :"H.WsPreset.Catalog.#{id}"
       table = :"h_ws_preset_catalog_#{id}"
       lease = :"H.WsPreset.Lease.#{id}"
+      workbench = :"H.WsPreset.Workbench.#{id}"
       runtime_sup = :"H.WsPreset.RuntimeSup.#{id}"
       fake = start_supervised!({Fake, script: []})
 
@@ -165,6 +167,7 @@ defmodule H.WorkspacePresetsTest do
       start_supervised!({Registry, keys: :duplicate, name: pubsub})
       start_supervised!({Catalog, data_dir: data_dir, name: catalog, table: table})
       start_supervised!({H.WorkspaceLease, name: lease})
+      start_supervised!({Workbench, name: workbench, data_dir: data_dir, pubsub: pubsub})
       start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
 
       opts = [
@@ -173,6 +176,7 @@ defmodule H.WorkspacePresetsTest do
         catalog: catalog,
         catalog_table: table,
         workspace_lease: lease,
+        workbench: workbench,
         runtime_sup: runtime_sup,
         data_dir: data_dir,
         provider: Fake,
@@ -192,9 +196,18 @@ defmodule H.WorkspacePresetsTest do
                Daemon.subscribe_conversation(sid, "1", self(), nil, opts)
 
       snap = JSON.decode!(snap_bin)
-      ws = snap["docs"]["workspace"]
-      assert ws["preset_id"] == "review-workbench"
-      assert Enum.sort(Map.keys(ws["panes"])) == ["chat", "files", "preview"]
+      refute Map.has_key?(snap["docs"], "workspace")
+
+      assert {:ok, wb} =
+               Daemon.open_workbench(
+                 %{"workbench_id" => "default", "session_id" => sid, "conversation_id" => "1"},
+                 opts
+               )
+
+      assert wb["active_session_id"] == sid
+      assert wb["active_conversation_id"] == "1"
+      assert wb["layout"]["preset_id"] == "review-workbench"
+      assert Enum.sort(Map.keys(wb["layout"]["panes"])) == ["chat", "files", "preview"]
     end
   end
 end

@@ -46,6 +46,39 @@ defmodule H.Storage.File.Snapshot do
     end
   end
 
+  @doc false
+  def encode(state) do
+    %{
+      "v" => @snapshot_version,
+      "seq" => state.seq,
+      "next_id" => state.next_id,
+      "session_meta" => state.session_meta,
+      "conversations" =>
+        state.conversations
+        |> Map.values()
+        |> Enum.map(&Engine.encode_conversation/1),
+      "entries" =>
+        state.entries
+        |> Map.values()
+        |> Enum.map(&Engine.encode_entry/1),
+      "submissions" =>
+        state.submissions
+        |> Map.values()
+        |> Enum.map(&Engine.encode_submission/1),
+      "tasks" =>
+        state.tasks
+        |> Map.values()
+        |> Enum.map(&Engine.encode_task/1),
+      "docs" =>
+        Enum.map(state.doc_histories, fn {address, revisions} ->
+          %{
+            "address" => Engine.encode_doc_address(address),
+            "revisions" => Enum.map(revisions, &encode_revision/1)
+          }
+        end)
+    }
+  end
+
   # Internal helpers
 
   defp find_valid([], empty_state), do: {:ok, empty_state, 0}
@@ -83,38 +116,6 @@ defmodule H.Storage.File.Snapshot do
     end
   end
 
-  defp encode(state) do
-    %{
-      "v" => @snapshot_version,
-      "seq" => state.seq,
-      "next_id" => state.next_id,
-      "session_meta" => state.session_meta,
-      "conversations" =>
-        state.conversations
-        |> Map.values()
-        |> Enum.map(&Engine.encode_conversation/1),
-      "entries" =>
-        state.entries
-        |> Map.values()
-        |> Enum.map(&Engine.encode_entry/1),
-      "submissions" =>
-        state.submissions
-        |> Map.values()
-        |> Enum.map(&Engine.encode_submission/1),
-      "tasks" =>
-        state.tasks
-        |> Map.values()
-        |> Enum.map(&Engine.encode_task/1),
-      "docs" =>
-        Enum.map(state.doc_histories, fn {address, revisions} ->
-          %{
-            "address" => Engine.encode_doc_address(address),
-            "revisions" => Enum.map(revisions, &encode_revision/1)
-          }
-        end)
-    }
-  end
-
   defp decode(
          %{
            "v" => @snapshot_version,
@@ -147,10 +148,10 @@ defmodule H.Storage.File.Snapshot do
         end)
 
       submissions =
-        Map.new(raw_subs, fn raw_s ->
-          sub = Engine.normalize_submission(raw_s)
-          {sub.request_id, sub}
-        end)
+        raw_subs
+        |> Enum.map(&Engine.normalize_submission/1)
+        |> Enum.reject(&(&1.kind == "workspace"))
+        |> Map.new(&{&1.request_id, &1})
 
       tasks =
         Map.new(raw_tasks, fn raw_t ->
@@ -184,7 +185,12 @@ defmodule H.Storage.File.Snapshot do
        when is_list(raw_revs) do
     with {:ok, addr} <- Engine.decode_doc_address(raw_addr),
          {:ok, revs} <- decode_revisions(raw_revs, []) do
-      decode_doc_histories(rest, Map.put(acc, addr, revs))
+      next_acc =
+        if addr == {:session, "workspace"},
+          do: acc,
+          else: Map.put(acc, addr, revs)
+
+      decode_doc_histories(rest, next_acc)
     else
       _ -> :error
     end

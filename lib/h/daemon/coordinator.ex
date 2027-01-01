@@ -96,7 +96,7 @@ defmodule H.Daemon.Coordinator do
   # Retry only a coordinator's explicit idle retirement. A call that timed out
   # or lost its server to a crash may have committed (or already run an effect).
   def call_session(entry, opts, fun, call_opts \\ [], retries \\ 2) do
-    init_opts = Keyword.take(call_opts, [:initial_agent, :initial_workspace])
+    init_opts = Keyword.take(call_opts, [:initial_agent])
 
     started =
       if call_opts[:preserve_archive] do
@@ -416,7 +416,7 @@ defmodule H.Daemon.Coordinator do
         ]
         |> maybe_put_kw(:explicit_tools, explicit_tools)
         |> maybe_put_kw(:initial_agent, Keyword.get(init_opts, :initial_agent))
-        |> maybe_put_kw(:initial_workspace, Keyword.get(init_opts, :initial_workspace))
+        |> maybe_copy_kw(opts, :workbench)
         |> maybe_copy_kw(opts, :environments)
         |> maybe_copy_kw(opts, :harnesses)
         |> maybe_copy_kw(opts, :observers_server)

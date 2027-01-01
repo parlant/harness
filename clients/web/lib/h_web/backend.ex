@@ -27,6 +27,12 @@ defmodule HWeb.Backend do
   @callback save_workspace_preset(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback set_default_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback delete_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback get_workbench(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback open_workbench(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback update_workbench(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  @callback subscribe_workbench(String.t(), pid(), keyword()) ::
+              {:ok, {:snapshot, non_neg_integer(), binary()}} | {:error, term()}
+  @callback unsubscribe_workbench(String.t(), keyword()) :: :ok
   @callback review_workspace(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback read_review_file(String.t(), String.t(), :working | :head | String.t(), keyword()) ::
               {:ok, map()} | {:error, term()}
@@ -86,7 +92,12 @@ defmodule HWeb.Backend do
     create_browser_session: 2,
     redeem_sign_in_code: 2,
     verify_browser_session: 2,
-    stream_workspace: 3
+    stream_workspace: 3,
+    get_workbench: 2,
+    open_workbench: 2,
+    update_workbench: 3,
+    subscribe_workbench: 3,
+    unsubscribe_workbench: 2
   ]
 
   @doc "Returns the configured backend adapter module."
@@ -145,6 +156,56 @@ defmodule HWeb.Backend do
 
   def delete_workspace_preset(preset_id, opts \\ []),
     do: impl().delete_workspace_preset(preset_id, opts)
+
+  def get_workbench(workbench_id \\ "default", opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :get_workbench, 2) do
+      backend.get_workbench(workbench_id, opts)
+    else
+      {:error, :workbench_unavailable}
+    end
+  end
+
+  def open_workbench(params \\ %{}, opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :open_workbench, 2) do
+      backend.open_workbench(params, opts)
+    else
+      {:error, :workbench_unavailable}
+    end
+  end
+
+  def update_workbench(workbench_id, action_args, opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :update_workbench, 3) do
+      backend.update_workbench(workbench_id, action_args, opts)
+    else
+      {:error, :workbench_unavailable}
+    end
+  end
+
+  def subscribe_workbench(workbench_id, subscriber_pid, opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :subscribe_workbench, 3) do
+      backend.subscribe_workbench(workbench_id, subscriber_pid, opts)
+    else
+      {:error, :workbench_unavailable}
+    end
+  end
+
+  def unsubscribe_workbench(workbench_id, opts \\ []) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :unsubscribe_workbench, 2) do
+      backend.unsubscribe_workbench(workbench_id, opts)
+    else
+      :ok
+    end
+  end
 
   def review_workspace(sid, params, opts \\ []), do: impl().review_workspace(sid, params, opts)
 

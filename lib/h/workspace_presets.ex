@@ -54,7 +54,7 @@ defmodule H.WorkspacePresets do
               "id" => "chat",
               "kind" => "chat",
               "title" => "Chat",
-              "closable" => false,
+              "closable" => true,
               "params" => %{}
             }
           },
@@ -99,7 +99,7 @@ defmodule H.WorkspacePresets do
               "id" => "chat",
               "kind" => "chat",
               "title" => "Chat",
-              "closable" => false,
+              "closable" => true,
               "params" => %{}
             },
             "preview" => %{

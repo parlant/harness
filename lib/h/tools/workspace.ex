@@ -1,17 +1,17 @@
 defmodule H.Tools.Workspace do
   @moduledoc """
-  Coordinator-backed tool (`name: "workspace"`) for inspecting and arranging
-  the active session's 2D workspace layout (tiled splits, floating panes, and
+  Workbench-backed tool (`name: "workspace"`) for inspecting and arranging
+  the dynamic 2D workbench UI layout (tiled splits, floating panes, and
   reusable presets).
 
-  `mutating?/0` returns `false` because workspace layout changes mutate only
-  the session's `{:session, "workspace"}` document and never contend on a
-  filesystem `H.WorkspaceLease`.
+  `mutating?/0` returns `false` because workbench layout changes target the
+  standalone `H.Workbench` service and never contend on a filesystem
+  `H.WorkspaceLease`.
   """
 
   @behaviour H.Tool
 
-  alias H.{Schema, Session.Server}
+  alias H.{Schema, Workbench}
 
   @pane_id_pattern "^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$"
   @preset_id_pattern "^[a-z0-9][a-z0-9._-]{0,63}$"
@@ -68,7 +68,7 @@ defmodule H.Tools.Workspace do
   @impl true
   def execute(args, context) when is_map(args) and is_map(context) do
     with {:ok, request} <- build_request(args),
-         {:ok, result} <- dispatch_to_coordinator(request, context) do
+         {:ok, result} <- dispatch_to_workbench(request, context) do
       format_success(request.op, result)
     else
       {:error, diagnostic, message} ->
@@ -211,28 +211,35 @@ defmodule H.Tools.Workspace do
   defp strip_leading_dot_slash("./" <> rest), do: strip_leading_dot_slash(rest)
   defp strip_leading_dot_slash(other), do: other
 
-  defp dispatch_to_coordinator(request, context) do
+  defp dispatch_to_workbench(request, context) do
+    server = Map.get(context, :workbench_server)
+
     cond do
       is_function(Map.get(context, :workspace_call), 1) ->
         context.workspace_call.(request)
 
-      not is_nil(Map.get(context, :workspace_server)) ->
+      workbench_available?(server) ->
         req =
-          case Map.fetch(context, :workspace_incarnation) do
-            {:ok, inc} when is_integer(inc) -> Map.put(request, :incarnation, inc)
-            _ -> request
-          end
+          request
+          |> maybe_put(:session_id, Map.get(context, :session_id))
+          |> maybe_put(:conversation_id, Map.get(context, :conversation_id))
+          |> maybe_put(:workbench_id, Map.get(context, :workbench_id))
 
-        Server.workspace_tool(context.workspace_server, req)
+        Workbench.execute_tool(server, req)
 
       true ->
         {:error, "workspace_unavailable",
-         "Workspace layout tool requires an active session coordinator context."}
+         "Workspace layout tool requires a running workbench service."}
     end
   catch
     :exit, _ ->
-      {:error, "workspace_unavailable", "Session coordinator is no longer available."}
+      {:error, "workspace_unavailable", "Workbench service is no longer available."}
   end
+
+  defp workbench_available?(nil), do: false
+  defp workbench_available?(pid) when is_pid(pid), do: Process.alive?(pid)
+  defp workbench_available?(name) when is_atom(name), do: not is_nil(Process.whereis(name))
+  defp workbench_available?(_other), do: true
 
   defp format_success(op, %{"workspace" => ws} = result) do
     floating_ids = MapSet.new(ws["floating"] || [], & &1["pane_id"])

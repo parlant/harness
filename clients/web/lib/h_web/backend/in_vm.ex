@@ -134,6 +134,21 @@ defmodule HWeb.Backend.InVM do
   end
 
   @impl HWeb.Backend
+  def get_workbench(workbench_id \\ "default", opts \\ []) do
+    H.Daemon.get_workbench(workbench_id, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def open_workbench(params \\ %{}, opts \\ []) do
+    H.Daemon.open_workbench(params, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def update_workbench(workbench_id, action_args, opts \\ []) do
+    H.Daemon.update_workbench(workbench_id, action_args, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
   def review_workspace(sid, params, opts \\ []),
     do: H.Daemon.review_workspace(sid, params, daemon_opts(opts))
 
@@ -366,6 +381,16 @@ defmodule HWeb.Backend.InVM do
   @impl HWeb.Backend
   def unsubscribe_sessions(opts \\ []) do
     H.Daemon.unsubscribe_sessions(daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def subscribe_workbench(workbench_id, subscriber_pid, opts \\ []) do
+    H.Daemon.subscribe_workbench(workbench_id, subscriber_pid, daemon_opts(opts))
+  end
+
+  @impl HWeb.Backend
+  def unsubscribe_workbench(workbench_id, opts \\ []) do
+    H.Daemon.unsubscribe_workbench(workbench_id, daemon_opts(opts))
   end
 
   @impl HWeb.Backend

@@ -82,6 +82,7 @@ defmodule H.MixProject do
           H.Context,
           H.Archive,
           H.Schema,
+          H.Workbench,
           H.WorkspaceLayout,
           H.WorkspacePresets
         ],
@@ -157,6 +158,7 @@ defmodule H.MixProject do
           H.Storage,
           H.Storage.Engine,
           H.Storage.File,
+          H.Storage.File.Migration,
           H.Storage.File.Wal,
           H.Storage.File.Snapshot,
           H.Storage.Memory

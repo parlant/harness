@@ -23,6 +23,7 @@ defmodule H.Daemon do
     Daemon.WorkspaceScan,
     EnvRegistry,
     Harness,
+    Workbench,
     WorkspacePresets
   }
 
@@ -189,6 +190,39 @@ defmodule H.Daemon do
   @spec set_default_workspace_preset(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def set_default_workspace_preset(preset_id, opts \\ []) when is_list(opts) do
     Maintenance.admit(opts, fn -> WorkspacePresets.set_default_preset(preset_id, opts) end)
+  end
+
+  @doc "Fetches the wire snapshot of a standalone workbench instance (`\"default\"` or per-tab ID)."
+  @spec get_workbench(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_workbench(workbench_id \\ "default", opts \\ []) when is_list(opts) do
+    Workbench.get_workbench(workbench_id, opts)
+  end
+
+  @doc "Opens or clones a live workbench instance, optionally binding `{session_id, conversation_id}`."
+  @spec open_workbench(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def open_workbench(params \\ %{}, opts \\ []) when is_map(params) and is_list(opts) do
+    Maintenance.admit(opts, fn -> Workbench.open_workbench(params, opts) end)
+  end
+
+  @doc "Applies a layout, preset, or session-binding action to `workbench_id`."
+  @spec update_workbench(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def update_workbench(workbench_id, action_args, opts \\ [])
+      when is_map(action_args) and is_list(opts) do
+    Maintenance.admit(opts, fn -> Workbench.apply_action(workbench_id, action_args, opts) end)
+  end
+
+  @doc "Subscribes `subscriber_pid` to `{:workbench, workbench_id}` and returns `{:ok, {:snapshot, seq, json_bin}}`."
+  @spec subscribe_workbench(String.t(), pid(), keyword()) ::
+          {:ok, {:snapshot, non_neg_integer(), binary()}} | {:error, term()}
+  def subscribe_workbench(workbench_id, subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    Workbench.subscribe(workbench_id, subscriber_pid, opts)
+  end
+
+  @doc "Unregisters `self()` from `H.PubSub` topic `{:workbench, workbench_id}`."
+  @spec unsubscribe_workbench(String.t(), keyword()) :: :ok
+  def unsubscribe_workbench(workbench_id, opts \\ []) when is_list(opts) do
+    Workbench.unsubscribe(workbench_id, opts)
   end
 
   @doc "Lists models from the configured `H.Provider`."

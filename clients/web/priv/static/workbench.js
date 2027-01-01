@@ -563,6 +563,16 @@ export const WorkbenchPaneDock = {
       }
     };
 
+    this.onPointerDown = (e) => {
+      if (e.button !== 0 || el.dataset.active === "true") return;
+      if (e.target?.closest?.(".wb-pane-header, button, a")) return;
+      const paneId = el.dataset.paneId;
+      if (paneId && typeof this.pushEvent === "function") {
+        this.pushEvent("wb_focus_pane", { pane_id: paneId });
+      }
+    };
+
+    el.addEventListener("pointerdown", this.onPointerDown);
     el.addEventListener("dragstart", this.onDragStart);
     el.addEventListener("dragend", this.onDragEnd);
     el.addEventListener("dragover", this.onDragOver);
@@ -572,6 +582,7 @@ export const WorkbenchPaneDock = {
 
   destroyed() {
     const el = this.el;
+    el.removeEventListener("pointerdown", this.onPointerDown);
     el.removeEventListener("dragstart", this.onDragStart);
     el.removeEventListener("dragend", this.onDragEnd);
     el.removeEventListener("dragover", this.onDragOver);

@@ -85,6 +85,16 @@ defmodule HWeb.SessionLive.State do
     embedded_pane_id = Map.get(cfg, :embedded_pane_id)
     dom_prefix = Map.get(cfg, :dom_prefix, "")
     load_workbench_chrome? = Map.get(cfg, :load_workbench_chrome?, not embedded_pane?)
+    workbench_id = Map.get(cfg, :workbench_id, "default")
+    route_mode = Map.get(cfg, :route_mode, :session)
+    effective_cid = cid || "1"
+
+    initial_workspace =
+      Map.get(cfg, :initial_workspace) ||
+        if(is_nil(session_id),
+          do: H.WorkspaceLayout.empty_workbench(),
+          else: H.WorkspaceLayout.default()
+        )
 
     models = if connected?(socket), do: Backend.list_models(), else: []
 
@@ -95,78 +105,94 @@ defmodule HWeb.SessionLive.State do
 
     ext_panes = if load_workbench_chrome?, do: Extensions.panes(), else: []
 
-    socket
-    |> assign(
-      embedded_pane?: embedded_pane?,
-      embedded_pane_id: embedded_pane_id,
-      embedded_panel: nil,
-      params_handled?: false,
-      dom_prefix: dom_prefix,
-      session_id: session_id,
-      conversation_id: cid,
-      url_conversation_id: url_cid,
-      from_inbox?: params["from"] == "inbox",
-      review_file: nil,
-      inbox_filter: InboxFilter.from_params(params),
-      subscribed_cid: nil,
-      catalog: CatalogState.new(),
-      catalog_subscribed?: false,
-      sidebar_items: SidebarComponents.ordered_items(),
-      folder_nav: %FolderNav{},
-      agent_modal: %AgentModal{},
-      picker: %DirectoryPicker{},
-      tree: TreeState.new(cid),
-      fork_edit: nil,
-      harnesses: Backend.list_harnesses(),
-      session_tags: [],
-      tag_error: nil,
-      open_reply_by_default?: false,
-      session: nil,
-      session_parent: nil,
-      conversations: [],
-      tasks: [],
-      profile: nil,
-      thinking_levels: AgentSettings.thinking_levels(),
-      transcript: Transcript.new(session_id: session_id, conversation_id: cid),
-      cursor_seq: nil,
-      ephemeral_live: %{},
-      tail_activity: nil,
-      tool_inspection: nil,
-      inbox: [],
-      agent: %{},
-      usage: %{},
-      usage_summary: nil,
-      usage_details: UsageDisplay.details(nil),
-      running_context: %{},
-      workspace: H.WorkspaceLayout.default(),
-      pane_titles: %{},
-      artifacts: %{},
-      workspace_presets: presets,
-      extension_panes: ext_panes,
-      running_context_md: nil,
-      show_running_context_pane?: false,
-      has_visible_message?: false,
-      show_running_context_override: nil,
-      turn_metrics: [],
-      before_entry_id: nil,
-      has_more: false,
-      run_active?: false,
-      extension_status: nil,
-      extension_status_loaded?: false,
-      extension_status_summary: "",
-      composer_text: "",
-      composer_destination: Composer.composer_destination(session_id, cid, nil),
-      attachment_error: nil,
-      cwd_missing?: false,
-      error_banner: nil,
-      info_banner: nil
-    )
-    |> assign_model_groups(models)
-    |> sync_derived_assigns()
-    |> allow_upload(:attachment, ComposerAttachment.upload_options())
-    |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
-    |> load_catalog()
-    |> load_initial(session_id, url_cid)
+    socket =
+      socket
+      |> assign(
+        embedded_pane?: embedded_pane?,
+        embedded_pane_id: embedded_pane_id,
+        embedded_panel: nil,
+        route_mode: route_mode,
+        workbench_id: workbench_id,
+        workbench_seq: Map.get(socket.assigns, :workbench_seq, 0),
+        workbench_subscribed?: Map.get(socket.assigns, :workbench_subscribed?, false),
+        params_handled?: false,
+        dom_prefix: dom_prefix,
+        page_title:
+          if(is_nil(session_id), do: "Workbench", else: PageTitle.session(nil, session_id)),
+        session_id: session_id,
+        conversation_id: effective_cid,
+        url_conversation_id: url_cid,
+        from_inbox?: params["from"] == "inbox",
+        review_file: nil,
+        inbox_filter: InboxFilter.from_params(params),
+        subscribed_cid: nil,
+        catalog: CatalogState.new(),
+        catalog_subscribed?: false,
+        sidebar_items: SidebarComponents.ordered_items(),
+        folder_nav: %FolderNav{},
+        agent_modal: %AgentModal{},
+        picker: %DirectoryPicker{},
+        tree: TreeState.new(effective_cid),
+        fork_edit: nil,
+        harnesses: Backend.list_harnesses(),
+        session_tags: [],
+        tag_error: nil,
+        open_reply_by_default?: false,
+        session: nil,
+        session_parent: nil,
+        conversations: [],
+        tasks: [],
+        profile: nil,
+        thinking_levels: AgentSettings.thinking_levels(),
+        transcript: Transcript.new(session_id: session_id, conversation_id: effective_cid),
+        cursor_seq: nil,
+        ephemeral_live: %{},
+        tail_activity: nil,
+        tool_inspection: nil,
+        inbox: [],
+        agent: %{},
+        usage: %{},
+        usage_summary: nil,
+        usage_details: UsageDisplay.details(nil),
+        running_context: %{},
+        workspace: initial_workspace,
+        pane_titles: %{},
+        artifacts: %{},
+        workspace_presets: presets,
+        extension_panes: ext_panes,
+        running_context_md: nil,
+        show_running_context_pane?: false,
+        has_visible_message?: false,
+        show_running_context_override: nil,
+        turn_metrics: [],
+        before_entry_id: nil,
+        has_more: false,
+        run_active?: false,
+        extension_status: nil,
+        extension_status_loaded?: false,
+        extension_status_summary: "",
+        composer_text: "",
+        composer_destination:
+          if(is_binary(session_id),
+            do: Composer.composer_destination(session_id, effective_cid, nil),
+            else: ""
+          ),
+        attachment_error: nil,
+        cwd_missing?: false,
+        error_banner: nil,
+        info_banner: nil
+      )
+      |> assign_model_groups(models)
+      |> sync_derived_assigns()
+      |> allow_upload(:attachment, ComposerAttachment.upload_options())
+      |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
+      |> load_catalog()
+
+    if is_binary(session_id) and session_id != "" do
+      load_initial(socket, session_id, url_cid)
+    else
+      stream(socket, :entries, [], reset: true)
+    end
   end
 
   @doc """
@@ -190,6 +216,144 @@ defmodule HWeb.SessionLive.State do
       restream_subagent_rows(socket)
     else
       socket
+    end
+  end
+
+  @doc """
+  Clears all active session and conversation state when the workbench transitions
+  to zero open `"chat"` panes, keeping the workbench layout and catalog live.
+  """
+  @spec clear_active_session(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def clear_active_session(%{assigns: %{session_id: nil}} = socket) do
+    recompute_catalog_assigns(socket)
+  end
+
+  def clear_active_session(socket) do
+    socket
+    |> unsubscribe_current()
+    |> Composer.reset_composer()
+    |> assign(
+      session_id: nil,
+      conversation_id: "1",
+      url_conversation_id: nil,
+      session: nil,
+      session_parent: nil,
+      conversations: [],
+      tasks: [],
+      folder_nav: %FolderNav{},
+      agent_modal: %AgentModal{},
+      picker: %DirectoryPicker{},
+      tree: TreeState.new("1"),
+      fork_edit: nil,
+      error_banner: nil,
+      info_banner: nil,
+      tag_error: nil,
+      cwd_missing?: false,
+      running_context: %{},
+      artifacts: %{},
+      tool_inspection: nil,
+      has_visible_message?: false,
+      show_running_context_override: nil,
+      extension_status: nil,
+      extension_status_loaded?: false,
+      transcript: Transcript.new(),
+      cursor_seq: nil,
+      ephemeral_live: %{},
+      tail_activity: nil,
+      inbox: [],
+      agent: %{},
+      usage: %{},
+      turn_metrics: [],
+      before_entry_id: nil,
+      has_more: false,
+      run_active?: false
+    )
+    |> stream(:entries, [], reset: true)
+    |> recompute_catalog_assigns()
+  end
+
+  @doc """
+  Switches the active session/conversation context in-place to match the
+  workbench's `{active_session_id, active_conversation_id}` without redirecting
+  on missing/deleted sessions (falling back to session-free state instead).
+  """
+  @spec switch_to_workbench_session(
+          Phoenix.LiveView.Socket.t(),
+          String.t() | nil,
+          String.t() | nil
+        ) :: {:ok, Phoenix.LiveView.Socket.t()} | {:missing_session, Phoenix.LiveView.Socket.t()}
+  def switch_to_workbench_session(socket, nil, _cid) do
+    {:ok, clear_active_session(socket)}
+  end
+
+  def switch_to_workbench_session(socket, "", _cid) do
+    {:ok, clear_active_session(socket)}
+  end
+
+  def switch_to_workbench_session(
+        %{assigns: %{session_id: sid, conversation_id: cid}} = socket,
+        sid,
+        target_cid
+      ) do
+    resolved_cid = target_cid || "1"
+
+    if resolved_cid == cid do
+      {:ok, recompute_catalog_assigns(socket)}
+    else
+      {:ok, reset_for_conversation_switch(socket, resolved_cid)}
+    end
+  end
+
+  def switch_to_workbench_session(socket, sid, target_cid) when is_binary(sid) do
+    case Backend.get_session_detail(sid) do
+      {:ok, detail} ->
+        cid = target_cid || "1"
+
+        next_socket =
+          socket
+          |> unsubscribe_current()
+          |> Composer.reset_composer()
+          |> assign(
+            session_id: sid,
+            conversation_id: cid,
+            session: nil,
+            session_parent: nil,
+            conversations: [],
+            tasks: [],
+            folder_nav: %FolderNav{},
+            agent_modal: %AgentModal{},
+            picker: %DirectoryPicker{},
+            tree: TreeState.new(cid),
+            fork_edit: nil,
+            error_banner: nil,
+            info_banner: nil,
+            tag_error: nil,
+            cwd_missing?: false,
+            running_context: %{},
+            artifacts: %{},
+            tool_inspection: nil,
+            has_visible_message?: false,
+            show_running_context_override: nil,
+            extension_status: nil,
+            extension_status_loaded?: false,
+            transcript: Transcript.new(session_id: sid, conversation_id: cid),
+            cursor_seq: nil,
+            ephemeral_live: %{},
+            tail_activity: nil,
+            inbox: [],
+            agent: %{},
+            usage: %{},
+            turn_metrics: [],
+            before_entry_id: nil,
+            has_more: false,
+            run_active?: false
+          )
+          |> apply_loaded_detail(sid, target_cid, detail)
+
+        {:ok, next_socket}
+
+      {:error, _reason} ->
+        {:missing_session, clear_active_session(socket)}
     end
   end
 
@@ -222,7 +386,6 @@ defmodule HWeb.SessionLive.State do
       tag_error: nil,
       cwd_missing?: false,
       running_context: %{},
-      workspace: H.WorkspaceLayout.default(),
       artifacts: %{},
       has_visible_message?: false,
       show_running_context_override: nil,
@@ -283,6 +446,8 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Re-streams the active transcript entries (for example when Inbox query params change)."
   @spec restream_entries(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def restream_entries(%{assigns: %{session_id: nil}} = socket), do: socket
+
   def restream_entries(socket) do
     if connected?(socket) do
       resnapshot(socket)
@@ -369,28 +534,7 @@ defmodule HWeb.SessionLive.State do
   def load_initial(socket, session_id, cid) do
     case Backend.get_session_detail(session_id) do
       {:ok, detail} ->
-        session = CatalogState.normalize_session(detail.session)
-        cid = cid || CatalogState.resume_conversation_id(session)
-        cwd_missing? = session.status != "archived" and not session.cwd_exists
-
-        socket =
-          socket
-          |> assign_session_detail(%{detail | session: session})
-          |> assign(
-            conversation_id: cid,
-            cwd_missing?: cwd_missing?,
-            picker: %DirectoryPicker{}
-          )
-          |> recompute_tree_view()
-          |> load_conversation(session_id, cid)
-          |> recompute_catalog_assigns()
-          |> sync_open_reply_default()
-
-        if cwd_missing? do
-          DirectoryPicker.init_directory_picker(socket, session)
-        else
-          socket
-        end
+        apply_loaded_detail(socket, session_id, cid, detail)
 
       {:error, :not_found} ->
         redirect_with_error(socket, "Session not found.")
@@ -411,6 +555,8 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Reloads session detail (`session`, `conversations`, `tasks`) from the backend."
   @spec refresh_detail(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_detail(%{assigns: %{session_id: nil}} = socket), do: socket
+
   def refresh_detail(socket) do
     case Backend.get_session_detail(socket.assigns.session_id) do
       {:ok, detail} -> assign_session_detail(socket, detail)
@@ -437,6 +583,8 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Fetches the current conversation's extension status map from the backend."
   @spec refresh_extension_status(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_extension_status(%{assigns: %{session_id: nil}} = socket), do: socket
+
   def refresh_extension_status(socket) do
     status =
       case Backend.get_extension_status(socket.assigns.session_id, socket.assigns.conversation_id) do
@@ -464,6 +612,8 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Re-subscribes and resets transcript state after a commit sequence gap."
   @spec resnapshot(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def resnapshot(%{assigns: %{session_id: nil}} = socket), do: socket
+
   def resnapshot(socket) do
     subscribe_and_apply(socket, socket.assigns.session_id, socket.assigns.conversation_id)
   end
@@ -577,6 +727,8 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Fetches the turn-step session tree from the backend and updates `tree`."
   @spec load_session_tree(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def load_session_tree(%{assigns: %{session_id: nil}} = socket), do: socket
+
   def load_session_tree(socket) do
     %TreeState{} = tree = socket.assigns.tree
 
@@ -626,9 +778,14 @@ defmodule HWeb.SessionLive.State do
         from_inbox?: socket.assigns.from_inbox?
       })
 
+    page_title =
+      if is_binary(sid) and sid != "",
+        do: PageTitle.session(socket.assigns.session, sid),
+        else: "Workbench"
+
     socket
     |> assign(
-      page_title: PageTitle.session(socket.assigns.session, sid),
+      page_title: page_title,
       folder_nav: next_folder_nav,
       session_parent: FolderNav.resolve_parent(socket.assigns.session, catalog, sid)
     )
@@ -639,19 +796,22 @@ defmodule HWeb.SessionLive.State do
   @spec sync_derived_assigns(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def sync_derived_assigns(socket) do
     a = socket.assigns
+    has_session? = is_binary(a.session_id) and a.session_id != ""
 
     profile =
-      AgentSettings.profile(
-        a.session,
-        AgentSettings.cwd_status(a.cwd_missing?),
-        a.model_groups,
-        a.agent_modal.provider_filter,
-        a.agent
-      )
+      if has_session? do
+        AgentSettings.profile(
+          a.session,
+          AgentSettings.cwd_status(a.cwd_missing?),
+          a.model_groups,
+          a.agent_modal.provider_filter,
+          a.agent
+        )
+      end
 
     context_md =
       case a.running_context do
-        %{"markdown" => md} when is_binary(md) and md != "" -> md
+        %{"markdown" => md} when has_session? and is_binary(md) and md != "" -> md
         _ -> nil
       end
 
@@ -662,7 +822,11 @@ defmodule HWeb.SessionLive.State do
         true -> not a.has_visible_message?
       end
 
-    tags = Map.get(a.catalog.by_id[a.session_id] || a.session || %{}, :tags, [])
+    tags =
+      if has_session?,
+        do: Map.get(a.catalog.by_id[a.session_id] || a.session || %{}, :tags, []),
+        else: []
+
     workspace = Map.get(a, :workspace) || H.WorkspaceLayout.default()
 
     pane_titles =
@@ -677,6 +841,13 @@ defmodule HWeb.SessionLive.State do
         )
       end
 
+    primary_chat_pane_id =
+      if Map.get(a, :embedded_pane?, false) do
+        nil
+      else
+        Workbench.primary_chat_pane_id(workspace, a.session_id, a.conversation_id)
+      end
+
     assign(socket,
       profile: profile,
       running_context_md: context_md,
@@ -684,29 +855,36 @@ defmodule HWeb.SessionLive.State do
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
       pane_titles: pane_titles,
+      primary_chat_pane_id: primary_chat_pane_id,
       selected_preview_path: Workbench.selected_preview_path(workspace, a.review_file),
       usage_summary: UsageDisplay.summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
       extension_status_summary:
         SidebarComponents.format_extension_status_summary(a.extension_status),
       composer_destination:
-        Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),
-      empty_root_session?: Composer.empty_root_session?(socket),
+        if(has_session?,
+          do: Composer.composer_destination(a.session_id, a.conversation_id, a.fork_edit),
+          else: ""
+        ),
+      empty_root_session?: has_session? and Composer.empty_root_session?(socket),
       close_review_path:
-        InboxFilter.session_path(
-          a.session_id,
-          a.inbox_filter,
-          a.from_inbox?,
-          a.conversation_id,
-          nil
+        if(has_session?,
+          do:
+            InboxFilter.session_path(
+              a.session_id,
+              a.inbox_filter,
+              a.from_inbox?,
+              a.conversation_id,
+              nil
+            )
         ),
       review_link_fn:
-        if(Map.get(a, :embedded_pane?, false),
+        if(not has_session? or Map.get(a, :embedded_pane?, false),
           do: nil,
           else:
             build_review_link_fn(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id)
         ),
-      can_fork_entries?: not is_nil(a.session) and a.session.status != "archived"
+      can_fork_entries?: has_session? and not is_nil(a.session) and a.session.status != "archived"
     )
   end
 
@@ -826,8 +1004,8 @@ defmodule HWeb.SessionLive.State do
     sid = socket.assigns.session_id
 
     socket =
-      case {socket.assigns.session, catalog.by_id[sid]} do
-        {%{status: status} = session, %{title: title}} when status != "archived" ->
+      case {is_binary(sid), socket.assigns.session, sid && catalog.by_id[sid]} do
+        {true, %{status: status} = session, %{title: title}} when status != "archived" ->
           # Don't overwrite a fresher detail read on unrelated catalog updates.
           if title != get_in(previous, [sid, :title]),
             do:
@@ -874,10 +1052,10 @@ defmodule HWeb.SessionLive.State do
   end
 
   defp apply_empty_rows_commit(socket, next_t) do
-    compact = compact_transcript_assigns(next_t, Map.get(socket.assigns, :workspace))
+    compact = Transcript.compact_assigns(next_t)
     subagent_changed? = socket.assigns.transcript.subagent_rows != next_t.subagent_rows
 
-    if not subagent_changed? and workspace_echo_only?(socket.assigns, compact) do
+    if not subagent_changed? and unchanged_compact_assigns?(socket.assigns, compact) do
       assign(socket, transcript: next_t, cursor_seq: compact.cursor_seq)
     else
       socket
@@ -886,29 +1064,15 @@ defmodule HWeb.SessionLive.State do
     end
   end
 
-  defp workspace_echo_only?(current, compact) do
+  defp unchanged_compact_assigns?(current, compact) do
     Enum.all?(compact, fn
       {:cursor_seq, _seq} -> true
       {key, val} -> Map.get(current, key) == val
     end)
   end
 
-  defp compact_transcript_assigns(transcript, prev_ws) do
-    {committed, compact} =
-      transcript
-      |> Transcript.compact_assigns()
-      |> Map.pop(:committed_docs, %{})
-
-    if not Map.has_key?(committed, "workspace") and is_map(prev_ws) do
-      Map.put(compact, :workspace, prev_ws)
-    else
-      compact
-    end
-  end
-
   defp apply_transcript(socket, transcript) do
-    prev_ws = Map.get(socket.assigns, :workspace)
-    assigns = compact_transcript_assigns(transcript, prev_ws)
+    assigns = Transcript.compact_assigns(transcript)
 
     model_changed? = socket.assigns.agent["model"] != assigns.agent["model"]
 
@@ -926,11 +1090,35 @@ defmodule HWeb.SessionLive.State do
       |> assign(assigns)
       |> sync_derived_assigns()
       |> sync_open_reply_default()
-      |> Workbench.maybe_restream_primary_chat(prev_ws, assigns[:workspace])
 
     if connected?(socket) and
          (model_changed? or not Map.get(socket.assigns, :extension_status_loaded?, false)) do
       refresh_extension_status(socket)
+    else
+      socket
+    end
+  end
+
+  defp apply_loaded_detail(socket, session_id, cid, detail) do
+    session = CatalogState.normalize_session(detail.session)
+    resolved_cid = cid || CatalogState.resume_conversation_id(session)
+    cwd_missing? = session.status != "archived" and not session.cwd_exists
+
+    socket =
+      socket
+      |> assign_session_detail(%{detail | session: session})
+      |> assign(
+        conversation_id: resolved_cid,
+        cwd_missing?: cwd_missing?,
+        picker: %DirectoryPicker{}
+      )
+      |> recompute_tree_view()
+      |> load_conversation(session_id, resolved_cid)
+      |> recompute_catalog_assigns()
+      |> sync_open_reply_default()
+
+    if cwd_missing? do
+      DirectoryPicker.init_directory_picker(socket, session)
     else
       socket
     end
@@ -977,6 +1165,7 @@ defmodule HWeb.SessionLive.State do
   end
 
   defp maybe_hydrate_open_utility_panes(%{assigns: %{embedded_pane?: true}} = socket), do: socket
+  defp maybe_hydrate_open_utility_panes(%{assigns: %{session_id: nil}} = socket), do: socket
 
   defp maybe_hydrate_open_utility_panes(socket) do
     panes = get_in(socket.assigns, [:workspace, "panes"]) || %{}

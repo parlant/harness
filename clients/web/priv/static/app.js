@@ -339,17 +339,37 @@ import {installCopyButtons} from "./clipboard.js";
   window.HWebExtensionHooks = window.HWebExtensionHooks || {};
   window.registerHWebHooks = (hooks) => Object.assign(window.HWebExtensionHooks, hooks);
 
+  function tabWorkbenchId() {
+    const storageKey = "hweb:workbench_id";
+    try {
+      const existing = window.sessionStorage.getItem(storageKey);
+      if (existing && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(existing)) return existing;
+      const bytes = new Uint8Array(8);
+      window.crypto.getRandomValues(bytes);
+      const minted = "wb-" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      window.sessionStorage.setItem(storageKey, minted);
+      return minted;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function connectLiveSocket(hooks) {
     if (window.Phoenix && window.LiveView) {
+      const wbId = tabWorkbenchId();
       const liveSocket = new window.LiveView.LiveSocket(
         "/live",
         window.Phoenix.Socket,
         {
           // Re-evaluate on every mount/reconnect, including after live patches.
-          params: () => ({
-            _csrf_token: csrfToken,
-            return_to: window.location.pathname + window.location.search + window.location.hash
-          }),
+          params: () => {
+            const p = {
+              _csrf_token: csrfToken,
+              return_to: window.location.pathname + window.location.search + window.location.hash
+            };
+            if (wbId) p.workbench_id = wbId;
+            return p;
+          },
           hooks
         }
       );

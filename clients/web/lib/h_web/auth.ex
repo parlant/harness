@@ -61,11 +61,14 @@ defmodule HWeb.Auth do
     end
   end
 
-  @doc "Accepts local `/sessions/...` return paths only; unsafe or non-session paths fall back to `fallback`."
+  @doc "Accepts local `/sessions/...` and `/workbench...` return paths only; unsafe or other paths fall back to `fallback`."
   @spec session_return_to(term(), String.t()) :: String.t()
   def session_return_to(target, fallback) when is_binary(fallback) do
     case return_to(target) do
       "/sessions/" <> _ = safe -> safe
+      "/workbench" = safe -> safe
+      "/workbench?" <> _ = safe -> safe
+      "/workbench/" <> _ = safe -> safe
       _ -> fallback
     end
   end

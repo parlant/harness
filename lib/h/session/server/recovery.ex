@@ -7,7 +7,7 @@ defmodule H.Session.Server.Recovery do
 
   require Logger
 
-  alias H.{Document, Storage, Submission, Task, WorkspaceLayout}
+  alias H.{Document, Storage, Submission, Task}
   alias H.Session.{Bootstrap, CodeMode, Signals, UserShell}
 
   alias H.Session.Server.{
@@ -124,6 +124,7 @@ defmodule H.Session.Server.Recovery do
           :catalog,
           :catalog_table,
           :workspace_lease,
+          :workbench,
           :runtime_sup,
           :storage_mod,
           :storage_opts,
@@ -176,11 +177,6 @@ defmodule H.Session.Server.Recovery do
           default_model
         )
 
-      {workspace_doc, workspace_init_writes} =
-        resolve_initial_workspace(raw_docs, Keyword.get(opts, :initial_workspace))
-
-      init_doc_writes = init_doc_writes ++ workspace_init_writes
-
       recent_subs =
         Map.new(bootstrap.submissions || %{}, fn {rid, s} -> {rid, Submission.from_storage(s)} end)
 
@@ -224,7 +220,6 @@ defmodule H.Session.Server.Recovery do
         conversations: conversations,
         tasks: tasks,
         docs: docs,
-        workspace: workspace_doc,
         signals: signals_doc,
         code_signal_waiters: %{},
         signal_wait_order: 0,
@@ -249,6 +244,7 @@ defmodule H.Session.Server.Recovery do
         runtime_sup: Keyword.get(opts, :runtime_sup, H.Session.RuntimeSupervisor),
         task_sup: Keyword.fetch!(opts, :task_sup),
         workspace_lease: Keyword.get(opts, :workspace_lease, H.WorkspaceLease),
+        workbench: Keyword.get(opts, :workbench, H.Workbench),
         provider_mod: provider_mod,
         provider_config: provider_config,
         execution_env: execution_env,
@@ -864,25 +860,4 @@ defmodule H.Session.Server.Recovery do
   end
 
   defp task_resume_effect(_, _now), do: []
-
-  defp resolve_initial_workspace(raw_docs, initial_workspace) do
-    new_session? = not Map.has_key?(raw_docs, {:conversation, 1, "agent"})
-
-    cond do
-      Map.has_key?(raw_docs, {:session, "workspace"}) ->
-        {WorkspaceLayout.from_doc(Map.get(raw_docs, {:session, "workspace"})), []}
-
-      new_session? and is_map(initial_workspace) ->
-        ws = WorkspaceLayout.from_doc(initial_workspace)
-
-        if ws == WorkspaceLayout.default() do
-          {ws, []}
-        else
-          {ws, [{:put_doc, {:session, "workspace"}, Document.wrap("workspace", ws)}]}
-        end
-
-      true ->
-        {WorkspaceLayout.default(), []}
-    end
-  end
 end

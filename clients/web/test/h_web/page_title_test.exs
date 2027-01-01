@@ -5,7 +5,8 @@ defmodule HWeb.PageTitleTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
 
     for {path, title} <- [
-          {"/", "Workspaces"},
+          {"/", "Workbench"},
+          {"/workbench", "Workbench"},
           {"/workspaces", "Workspaces"},
           {"/inbox", "Inbox"},
           {"/settings", "Settings"},

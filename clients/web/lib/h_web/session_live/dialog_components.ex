@@ -220,7 +220,7 @@ defmodule HWeb.SessionLive.DialogComponents do
   end
 
   attr :tree, TreeState, required: true
-  attr :session_id, :string, required: true
+  attr :session_id, :string, default: nil
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
@@ -228,21 +228,34 @@ defmodule HWeb.SessionLive.DialogComponents do
   attr :embedded_pane?, :boolean, default: false
 
   def session_tree_pane(assigns) do
-    assigns = assign_session_tree_derived(assigns)
+    has_active_session? = is_binary(assigns.session_id) and assigns.session_id != ""
+
+    assigns =
+      assigns
+      |> assign_session_tree_derived()
+      |> assign(:has_active_session?, has_active_session?)
 
     ~H"""
     <div id={@id_prefix <> "session-tree-panel"} class="wb-utility-pane wb-session-tree-pane">
-      <.session_tree_body
-        tree={@tree}
-        session_id={@session_id}
-        inbox_filter={@inbox_filter}
-        from_inbox?={@from_inbox?}
-        id_prefix={@id_prefix}
-        embedded_pane?={@embedded_pane?}
-        filter_modes={@filter_modes}
-        can_fork?={@can_fork?}
-        search_form={@search_form}
-      />
+      <%= if @has_active_session? do %>
+        <.session_tree_body
+          tree={@tree}
+          session_id={@session_id}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+          id_prefix={@id_prefix}
+          embedded_pane?={@embedded_pane?}
+          filter_modes={@filter_modes}
+          can_fork?={@can_fork?}
+          search_form={@search_form}
+        />
+      <% else %>
+        <div class="wb-pane-empty" data-contextual-empty="session_tree">
+          <p class="muted">
+            No active session selected — open or focus a session pane to inspect its tree.
+          </p>
+        </div>
+      <% end %>
     </div>
     """
   end

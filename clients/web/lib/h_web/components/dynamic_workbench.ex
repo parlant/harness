@@ -18,21 +18,30 @@ defmodule HWeb.DynamicWorkbench do
   end
 
   @doc "Builds the exclusive browser-tab URL for a workbench pane."
-  @spec pane_tab_url(String.t(), String.t(), String.t(), map()) :: String.t()
+  @spec pane_tab_url(String.t() | nil, String.t() | nil, String.t(), map()) :: String.t() | nil
   def pane_tab_url(session_id, conversation_id, pane_id, pane \\ %{})
 
-  def pane_tab_url(session_id, conversation_id, pane_id, pane)
-      when is_binary(session_id) and is_binary(conversation_id) and is_binary(pane_id) do
+  def pane_tab_url(session_id, conversation_id, pane_id, pane) when is_binary(pane_id) do
     {target_sid, target_cid, target_pane_id} =
       resolve_tab_target(session_id, conversation_id, pane_id, pane)
 
-    base = ~p"/sessions/#{target_sid}/conversations/#{target_cid}/panes/#{target_pane_id}"
-    query = pane_tab_query(pane)
+    base =
+      cond do
+        is_binary(target_sid) and target_sid != "" ->
+          ~p"/sessions/#{target_sid}/conversations/#{target_cid || "1"}/panes/#{target_pane_id}"
 
-    if map_size(query) == 0 do
-      base
+        pane["kind"] == "chat" ->
+          nil
+
+        true ->
+          ~p"/panes/#{target_pane_id}"
+      end
+
+    if is_nil(base) do
+      nil
     else
-      base <> "?" <> URI.encode_query(query)
+      query = pane_tab_query(pane)
+      if map_size(query) == 0, do: base, else: base <> "?" <> URI.encode_query(query)
     end
   end
 
@@ -93,10 +102,11 @@ defmodule HWeb.DynamicWorkbench do
   def pane_icon(_), do: :layout_grid
 
   attr :id, :string, default: "session-workbench"
+  attr :workbench_id, :string, default: "default"
   attr :workspace, :map, required: true
   attr :pane_titles, :map, default: %{}
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   slot :pane, required: true
@@ -107,8 +117,9 @@ defmodule HWeb.DynamicWorkbench do
     floating = ws["floating"] || []
     tiled_ids = collect_tiled_ids(ws["root"])
     ordered_ids = Enum.uniq(tiled_ids ++ Enum.map(floating, & &1["pane_id"]))
+    empty_stage? = map_size(panes) == 0 and floating == []
     multi_pane? = map_size(panes) > 1 or floating != []
-    single_pane? = not multi_pane?
+    single_pane? = not multi_pane? and not empty_stage?
 
     assigns =
       assign(assigns,
@@ -118,6 +129,7 @@ defmodule HWeb.DynamicWorkbench do
         active_pane_id: ws["active_pane_id"],
         tiled_count: length(tiled_ids),
         ordered_ids: ordered_ids,
+        empty_stage?: empty_stage?,
         multi_pane?: multi_pane?,
         single_pane?: single_pane?
       )
@@ -127,8 +139,12 @@ defmodule HWeb.DynamicWorkbench do
       id={@id}
       phx-hook="WorkbenchHeaderProximity"
       class={["wb-root", @multi_pane? && "wb-multi-pane", @single_pane? && "wb-single-pane"]}
+      data-workbench-id={@workbench_id}
+      data-pane-count={map_size(@panes)}
       data-multi-pane={to_string(@multi_pane?)}
       data-active-pane={@active_pane_id}
+      data-active-session-id={@session_id}
+      data-active-conversation-id={if(@session_id, do: @conversation_id)}
     >
       <.mobile_pane_switcher
         :if={@multi_pane?}
@@ -141,6 +157,31 @@ defmodule HWeb.DynamicWorkbench do
       />
 
       <div class="wb-tiled-stage">
+        <div :if={@empty_stage?} id="wb-empty-stage" class="wb-pane-empty">
+          <p class="muted">No panes are currently open in this workbench.</p>
+          <div class="wb-empty-actions">
+            <button
+              id="wb-empty-open-workspaces"
+              type="button"
+              class="btn btn-sm btn-primary"
+              phx-click="wb_open_pane"
+              phx-value-kind="workspaces"
+            >
+              Open Workspaces
+            </button>
+            <button
+              id="wb-empty-open-inbox"
+              type="button"
+              class="btn btn-sm"
+              phx-click="wb_open_pane"
+              phx-value-kind="inbox"
+              phx-value-scope="all"
+            >
+              Open Sessions
+            </button>
+          </div>
+        </div>
+
         <.split_node
           :if={@root}
           node={@root}
@@ -182,8 +223,8 @@ defmodule HWeb.DynamicWorkbench do
   attr :tiled_count, :integer, default: 1
   attr :active_pane_id, :string, default: nil
   attr :single_pane?, :boolean, default: false
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true
@@ -303,8 +344,8 @@ defmodule HWeb.DynamicWorkbench do
   attr :active?, :boolean, default: false
   attr :single_pane?, :boolean, default: false
   attr :floating?, :boolean, default: false
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true
@@ -452,6 +493,7 @@ defmodule HWeb.DynamicWorkbench do
           </button>
 
           <.link
+            :if={@tab_url}
             href={@tab_url}
             target="_blank"
             rel="noopener"
@@ -509,8 +551,8 @@ defmodule HWeb.DynamicWorkbench do
   attr :panes, :map, default: %{}
   attr :pane_titles, :map, default: %{}
   attr :active_pane_id, :string, default: nil
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
   attr :pane_slot, :any, required: true

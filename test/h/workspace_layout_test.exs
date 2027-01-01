@@ -13,7 +13,7 @@ defmodule H.WorkspaceLayoutTest do
       assert layout["floating"] == []
       assert Enum.sort(Map.keys(layout["panes"])) == ["chat", "conversations", "inbox", "sidebar"]
       assert layout["panes"]["chat"]["kind"] == "chat"
-      assert layout["panes"]["chat"]["closable"] == false
+      assert layout["panes"]["chat"]["closable"] == true
       assert layout["panes"]["sidebar"]["title"] == "Session details"
       assert layout["panes"]["conversations"]["title"] == "Conversations"
       assert layout["panes"]["inbox"]["title"] == "Sessions"
@@ -82,7 +82,18 @@ defmodule H.WorkspaceLayoutTest do
 
       assert Map.keys(layout["panes"]) == ["chat"]
       assert layout["panes"]["chat"]["kind"] == "chat"
-      assert layout["panes"]["chat"]["closable"] == false
+      assert layout["panes"]["chat"]["closable"] == true
+      assert {:ok, ^layout} = WorkspaceLayout.validate(layout)
+    end
+
+    test "empty_workbench/0 returns a valid session-independent workspaces + inbox layout" do
+      layout = WorkspaceLayout.empty_workbench()
+
+      assert layout["version"] == 1
+      assert layout["preset_id"] == "empty-workbench"
+      assert layout["active_pane_id"] == "workspaces"
+      assert Enum.sort(Map.keys(layout["panes"])) == ["inbox", "workspaces"]
+      assert layout["panes"]["inbox"]["params"] == %{"scope" => "all", "mode" => "all"}
       assert {:ok, ^layout} = WorkspaceLayout.validate(layout)
     end
 
@@ -112,8 +123,8 @@ defmodule H.WorkspaceLayoutTest do
       assert {:error, _} = WorkspaceLayout.validate("not-a-map")
       assert {:error, _} = WorkspaceLayout.validate(%{unknown_key => 1})
 
-      # Missing chat pane
-      assert {:error, msg} =
+      # Zero chat panes (sidebar-only) and zero open panes altogether are valid
+      assert {:ok, sidebar_only} =
                WorkspaceLayout.validate(%{
                  "version" => 1,
                  "active_pane_id" => "sidebar",
@@ -130,7 +141,31 @@ defmodule H.WorkspaceLayoutTest do
                  "floating" => []
                })
 
-      assert msg =~ "chat"
+      assert sidebar_only["active_pane_id"] == "sidebar"
+
+      assert {:ok, empty} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => nil,
+                 "panes" => %{},
+                 "root" => nil,
+                 "floating" => []
+               })
+
+      assert empty["panes"] == %{}
+      assert empty["active_pane_id"] == nil
+
+      # Empty panes with non-nil active_pane_id is rejected
+      assert {:error, msg} =
+               WorkspaceLayout.validate(%{
+                 "version" => 1,
+                 "active_pane_id" => "chat",
+                 "panes" => %{},
+                 "root" => nil,
+                 "floating" => []
+               })
+
+      assert msg =~ "active_pane_id"
 
       # Unknown pane kind
       assert {:error, _} =
@@ -343,11 +378,25 @@ defmodule H.WorkspaceLayoutTest do
       assert map_size(ws6["panes"]) == map_size(ws5["panes"])
     end
 
-    test "close_pane collapses parent splits cleanly and refuses closing the primary chat pane" do
+    test "close_pane collapses parent splits cleanly and allows closing all chat panes down to empty" do
       ws0 = WorkspaceLayout.focused_chat()
 
-      assert {:error, "cannot close primary chat pane"} =
+      assert {:ok, empty_ws} =
                WorkspaceLayout.apply_action(ws0, %{"action" => "close_pane", "pane_id" => "chat"})
+
+      assert empty_ws["panes"] == %{}
+      assert empty_ws["root"] == nil
+      assert empty_ws["active_pane_id"] == nil
+
+      # Opening a pane onto an empty layout restores tiled root and sets active_pane_id
+      assert {:ok, reopened_ws} =
+               WorkspaceLayout.apply_action(empty_ws, %{
+                 "action" => "open_pane",
+                 "kind" => "workspaces"
+               })
+
+      assert reopened_ws["active_pane_id"] == "workspaces"
+      assert reopened_ws["root"]["pane_id"] == "workspaces"
 
       {:ok, ws1} =
         WorkspaceLayout.apply_action(ws0, %{
@@ -1033,7 +1082,7 @@ defmodule H.WorkspaceLayoutTest do
                })
 
       assert ws3["active_pane_id"] == "chat:sess-other"
-      assert ws3["panes"]["chat"]["closable"] == false
+      assert ws3["panes"]["chat"]["closable"] == true
       assert ws3["panes"]["chat:sess-other"]["closable"] == true
 
       # Opening the same session again focuses without duplicating
@@ -1076,9 +1125,12 @@ defmodule H.WorkspaceLayoutTest do
       assert WorkspaceLayout.valid_pane_id?(hashed_id)
       assert byte_size(hashed_id) == 17
 
-      # Primary "chat" remains unclosable while secondary chat panes can be closed freely
-      assert {:error, "cannot close primary chat pane"} =
+      # Every chat pane (including "chat") can be closed independently
+      assert {:ok, ws5b} =
                WorkspaceLayout.apply_action(ws5, %{"action" => "close_pane", "pane_id" => "chat"})
+
+      refute Map.has_key?(ws5b["panes"], "chat")
+      assert Map.has_key?(ws5b["panes"], "chat:sess-other")
 
       assert {:ok, ws6} =
                WorkspaceLayout.apply_action(ws5, %{

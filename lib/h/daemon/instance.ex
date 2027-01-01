@@ -13,6 +13,7 @@ defmodule H.Daemon.Instance do
           catalog: H.Catalog,
           catalog_table: :h_catalog,
           workspace_lease: H.WorkspaceLease,
+          workbench: H.Workbench,
           runtime_sup: H.Session.RuntimeSupervisor,
           store_lock: H.StoreLock,
           auth_server: H.Auth,

@@ -10,7 +10,7 @@ defmodule HWeb.ConnCase do
 
   import Phoenix.ConnTest
 
-  alias H.{Auth, Catalog, StoreLock, WorkspaceLease}
+  alias H.{Auth, Catalog, StoreLock, Workbench, WorkspaceLease}
   alias H.Provider.Fake
 
   using do
@@ -42,6 +42,7 @@ defmodule HWeb.ConnCase do
     auth = :"HWeb.Test.Auth.#{id}"
     auth_table = :"hweb_test_auth_#{id}"
     lease = :"HWeb.Test.Lease.#{id}"
+    workbench = :"HWeb.Test.Workbench.#{id}"
     runtime_sup = :"HWeb.Test.Sup.#{id}"
     store_lock = :"HWeb.Test.Lock.#{id}"
     fake_name = :"HWeb.Test.Fake.#{id}"
@@ -59,6 +60,7 @@ defmodule HWeb.ConnCase do
     scanner = start_supervised!({H.Daemon.WorkspaceScan, []})
     start_supervised!({Scandir.Reaper, []})
     start_supervised!({WorkspaceLease, name: lease})
+    start_supervised!({Workbench, name: workbench, data_dir: data_dir, pubsub: pubsub})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
 
     script = Map.get(tags, :fake_script, [])
@@ -75,6 +77,7 @@ defmodule HWeb.ConnCase do
       auth_server: auth,
       auth_table: auth_table,
       workspace_lease: lease,
+      workbench: workbench,
       workspace_scan: scanner,
       runtime_sup: runtime_sup,
       provider: Fake,

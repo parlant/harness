@@ -33,7 +33,7 @@ defmodule HWeb.TranscriptTest do
       assert assigns.has_more == true
       assert assigns.agent["model"] == "fake:coder"
       assert assigns.usage["total_tokens"] == 8
-      assert assigns.workspace["active_pane_id"] == "chat"
+      refute Map.has_key?(assigns, :workspace)
       assert assigns.artifacts == %{}
       assert assigns.run_active? == false
     end
@@ -196,7 +196,7 @@ defmodule HWeb.TranscriptTest do
       eph_assigns = Transcript.compact_assigns(t_eph)
       assert eph_assigns.run_active? == true
       assert eph_assigns.ephemeral_live["generation"]["message"]["text"] == "working..."
-      assert eph_assigns.committed_docs["live"] == %{}
+      assert t_eph.reducer.committed_docs["live"] == %{}
 
       assert {:gap, ^t_eph} =
                Transcript.apply_commit(t_eph, %{

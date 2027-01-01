@@ -43,7 +43,7 @@ defmodule HWeb.SessionLive.FolderNav do
       CatalogState.group_by_workspace(folder_sessions, include_subsessions: include_subsessions?)
 
     neighbors =
-      if from_inbox? do
+      if from_inbox? and is_binary(sid) do
         opts = [include_subsessions: filter.subsessions]
 
         filter
@@ -64,7 +64,9 @@ defmodule HWeb.SessionLive.FolderNav do
   end
 
   @doc "Resolves normalized parent session lineage from `session` or `catalog`."
-  @spec resolve_parent(map() | nil, map() | nil, String.t()) :: map() | nil
+  @spec resolve_parent(map() | nil, map() | nil, String.t() | nil) :: map() | nil
+  def resolve_parent(_session, _catalog, nil), do: nil
+
   def resolve_parent(session, catalog, session_id) do
     raw_parent =
       cond do
@@ -88,8 +90,10 @@ defmodule HWeb.SessionLive.FolderNav do
   Resolves `{workspace, sessions}` for the root folder of `session_id` (walking up
   subsession lineage so viewing a subsession stays anchored to its root workspace).
   """
-  @spec scoped_sessions(CatalogState.t(), map() | nil, String.t()) ::
+  @spec scoped_sessions(CatalogState.t(), map() | nil, String.t() | nil) ::
           {{String.t(), String.t()} | nil, [map()]}
+  def scoped_sessions(_catalog, _session, nil), do: {nil, []}
+
   def scoped_sessions(catalog, session, sid) when is_map(catalog) and is_binary(sid) do
     current = catalog.by_id[sid] || session
     current_root = resolve_root_session(catalog, current)

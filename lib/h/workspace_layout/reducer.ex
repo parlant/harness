@@ -33,16 +33,23 @@ defmodule H.WorkspaceLayout.Reducer do
 
   defp reduce_action(layout, %{action: "close_pane", pane_id: pane_id}) do
     with {:ok, pane} <- fetch_open_pane(layout, pane_id),
-         :ok <- ensure_closable_chat(layout, pane) do
+         :ok <- ensure_closable_pane(pane) do
       sibling_tab = Tree.find_sibling_tab(layout["root"], pane_id)
       {next_root, next_floating} = remove_pane_from_regions(layout, pane_id)
       next_panes = layout["panes"] |> Map.delete(pane_id) |> Validation.normalize_chat_closable()
       {next_root, next_floating} = ensure_tiled_fallback(next_root, next_floating)
 
       next_active =
-        if layout["active_pane_id"] == pane_id,
-          do: sibling_tab || pick_fallback_active_pane(next_root, next_floating),
-          else: layout["active_pane_id"]
+        cond do
+          map_size(next_panes) == 0 ->
+            nil
+
+          layout["active_pane_id"] == pane_id ->
+            sibling_tab || pick_fallback_active_pane(next_root, next_floating)
+
+          true ->
+            layout["active_pane_id"]
+        end
 
       layout
       |> Map.merge(%{
@@ -525,7 +532,7 @@ defmodule H.WorkspaceLayout.Reducer do
       {:error, "maximum floating window limit (#{max_floating}) reached"}
     else
       entry = build_floating_entry(layout["floating"], pane_id, args)
-      next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
+      next_active = resolve_inserted_active(layout["active_pane_id"], pane_id, args.focus)
 
       layout
       |> Map.merge(%{
@@ -544,7 +551,7 @@ defmodule H.WorkspaceLayout.Reducer do
     with :ok <- validate_optional_tiled_target(layout["root"], relative_to) do
       target_id = resolve_tab_target_id(layout, relative_to)
       next_root = Tree.add_tab_to_leaf(layout["root"], target_id, pane_id, nil)
-      next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
+      next_active = resolve_inserted_active(layout["active_pane_id"], pane_id, args.focus)
 
       layout
       |> Map.merge(%{
@@ -563,7 +570,7 @@ defmodule H.WorkspaceLayout.Reducer do
     with :ok <- validate_optional_tiled_target(layout["root"], relative_to),
          {:ok, next_root} <-
            Tree.place_tiled_pane(layout["root"], relative_to, pane_id, args.position, args.ratio) do
-      next_active = if args.focus, do: pane_id, else: layout["active_pane_id"]
+      next_active = resolve_inserted_active(layout["active_pane_id"], pane_id, args.focus)
 
       layout
       |> Map.merge(%{
@@ -598,11 +605,17 @@ defmodule H.WorkspaceLayout.Reducer do
 
   # Floating & region helpers
 
+  defp resolve_inserted_active(nil, pane_id, _focus), do: pane_id
+  defp resolve_inserted_active(_current, pane_id, true), do: pane_id
+  defp resolve_inserted_active(current, _pane_id, false), do: current
+
   defp resolve_tab_target_id(_layout, relative_to) when is_binary(relative_to), do: relative_to
 
   defp resolve_tab_target_id(layout, nil) do
-    if Tree.tiled_pane?(layout["root"], layout["active_pane_id"]),
-      do: layout["active_pane_id"],
+    active_id = layout["active_pane_id"]
+
+    if is_binary(active_id) and Tree.tiled_pane?(layout["root"], active_id),
+      do: active_id,
       else: List.first(Tree.active_tiled_pane_ids(layout["root"]))
   end
 
@@ -660,6 +673,8 @@ defmodule H.WorkspaceLayout.Reducer do
 
   defp ensure_tiled_fallback(root, floating), do: {root, floating}
 
+  defp pick_fallback_active_pane(nil, []), do: nil
+
   defp pick_fallback_active_pane(root, floating) do
     case Tree.active_tiled_pane_ids(root) do
       [first | _] -> first
@@ -676,15 +691,10 @@ defmodule H.WorkspaceLayout.Reducer do
     end
   end
 
-  defp ensure_closable_chat(_layout, %{"kind" => "chat", "id" => "chat"}),
-    do: {:error, "cannot close primary chat pane"}
+  defp ensure_closable_pane(%{"closable" => false, "id" => id}),
+    do: {:error, "cannot close non-closable pane #{id}"}
 
-  defp ensure_closable_chat(layout, %{"kind" => "chat"}) do
-    chat_count = layout["panes"] |> Map.values() |> Enum.count(&(&1["kind"] == "chat"))
-    if chat_count <= 1, do: {:error, "cannot close primary chat pane"}, else: :ok
-  end
-
-  defp ensure_closable_chat(_layout, _pane), do: :ok
+  defp ensure_closable_pane(_pane), do: :ok
 
   defp ensure_pane_tiled(root, pane_id) do
     if Tree.tiled_pane?(root, pane_id), do: :ok, else: {:error, "pane #{pane_id} is not tiled"}

@@ -220,6 +220,7 @@ defmodule H.Storage.File.Wal do
 
   defp decode_writes([raw | rest], acc) do
     case decode_write(raw) do
+      {:ok, :ignore} -> decode_writes(rest, acc)
       {:ok, write} -> decode_writes(rest, [write | acc])
       :error -> :error
     end
@@ -237,6 +238,10 @@ defmodule H.Storage.File.Wal do
     {:ok, {:append_entry, entry}}
   end
 
+  defp decode_write(%{"op" => "put_submission", "submission" => %{"kind" => "workspace"}}) do
+    {:ok, :ignore}
+  end
+
   defp decode_write(%{"op" => "put_submission", "submission" => sub}) when is_map(sub) do
     {:ok, {:put_submission, Engine.decode_submission_tuples(sub)}}
   end
@@ -247,13 +252,17 @@ defmodule H.Storage.File.Wal do
 
   defp decode_write(%{"op" => "put_doc", "address" => raw_addr, "doc" => doc}) when is_map(doc) do
     with {:ok, addr} <- Engine.decode_doc_address(raw_addr) do
-      {:ok, {:put_doc, addr, doc}}
+      if addr == {:session, "workspace"},
+        do: {:ok, :ignore},
+        else: {:ok, {:put_doc, addr, doc}}
     end
   end
 
   defp decode_write(%{"op" => "retire_doc", "address" => raw_addr}) do
     with {:ok, addr} <- Engine.decode_doc_address(raw_addr) do
-      {:ok, {:retire_doc, addr}}
+      if addr == {:session, "workspace"},
+        do: {:ok, :ignore},
+        else: {:ok, {:retire_doc, addr}}
     end
   end
 

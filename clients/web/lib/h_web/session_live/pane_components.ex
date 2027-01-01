@@ -12,10 +12,12 @@ defmodule HWeb.SessionLive.PaneComponents do
   alias HWeb.Panes.FileBrowserComponent
   alias HWeb.SessionLive.State
 
-  @doc "Returns true when `pane` is the primary URL-anchored `\"chat\"` pane."
-  @spec primary_chat_pane?(map(), String.t(), String.t()) :: boolean()
+  @doc "Returns true when `pane` is the primary root-socket `\"chat\"` pane."
+  @spec primary_chat_pane?(map(), String.t() | nil, String.t() | nil) :: boolean()
+  def primary_chat_pane?(_pane, nil, _conversation_id), do: false
+
   def primary_chat_pane?(%{"id" => "chat", "params" => params}, session_id, conversation_id)
-      when is_map(params) do
+      when is_binary(session_id) and session_id != "" and is_map(params) do
     param_sid = State.non_empty(params["session_id"])
     param_cid = State.non_empty(params["conversation_id"])
 
@@ -23,46 +25,64 @@ defmodule HWeb.SessionLive.PaneComponents do
       (is_nil(param_cid) or param_cid == conversation_id)
   end
 
-  def primary_chat_pane?(%{"id" => "chat"}, _session_id, _conversation_id), do: true
+  def primary_chat_pane?(%{"id" => "chat"}, session_id, _conversation_id)
+      when is_binary(session_id) and session_id != "",
+      do: true
+
   def primary_chat_pane?(_pane, _session_id, _conversation_id), do: false
 
   attr :pane, :map, required: true
   attr :socket, :any, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
 
   def secondary_chat_pane(assigns) do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "chat"
-    target_sid = State.non_empty(params["session_id"]) || assigns.session_id
+
+    target_sid =
+      State.non_empty(params["session_id"]) ||
+        if(pane_id == "chat", do: assigns.session_id)
 
     target_cid =
       State.non_empty(params["conversation_id"]) ||
-        if(target_sid == assigns.session_id, do: assigns.conversation_id, else: "1")
+        if(target_sid == assigns.session_id, do: assigns.conversation_id || "1", else: "1")
 
     assigns =
       assign(assigns,
         pane_id: pane_id,
+        target_sid: target_sid,
         dom_id: "wb-chat-live-" <> DynamicWorkbench.dom_safe_id(pane_id),
-        live_session: %{
-          "embedded_pane" => true,
-          "pane_id" => pane_id,
-          "session_id" => target_sid,
-          "conversation_id" => target_cid
-        }
+        live_session:
+          if is_binary(target_sid) and target_sid != "" do
+            %{
+              "embedded_pane" => true,
+              "pane_id" => pane_id,
+              "session_id" => target_sid,
+              "conversation_id" => target_cid
+            }
+          end
       )
 
     ~H"""
-    <div id={@dom_id <> "-wrap"} class="wb-embedded-session-wrap" data-chat-pane={@pane_id}>
-      {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
-    </div>
+    <%= if @live_session do %>
+      <div id={@dom_id <> "-wrap"} class="wb-embedded-session-wrap" data-chat-pane={@pane_id}>
+        {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
+      </div>
+    <% else %>
+      <div class="wb-pane-empty" data-contextual-empty="chat">
+        <p class="muted">
+          No session bound to this chat pane. Select a session from Workspaces or Sessions.
+        </p>
+      </div>
+    <% end %>
     """
   end
 
   attr :pane, :map, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :session, :map, default: nil
   attr :selected_path, :string, default: nil
   attr :on_open_file, :any, default: nil
@@ -70,32 +90,42 @@ defmodule HWeb.SessionLive.PaneComponents do
   def file_browser_pane(assigns) do
     params = assigns.pane["params"] || %{}
     dom_id = "wb-fb-" <> DynamicWorkbench.dom_safe_id(assigns.pane["id"] || "files")
+    has_active_session? = is_binary(assigns.session_id) and assigns.session_id != ""
 
     assigns =
       assign(assigns,
         dom_id: dom_id,
+        has_active_session?: has_active_session?,
         initial_tab: params["tab"] || "files",
         initial_commit: params["commit"]
       )
 
     ~H"""
-    <.live_component
-      module={FileBrowserComponent}
-      id={@dom_id}
-      session_id={@session_id}
-      conversation_id={@conversation_id}
-      session={@session}
-      initial_tab={@initial_tab}
-      initial_commit={@initial_commit}
-      selected_path={@selected_path}
-      on_open_file={@on_open_file}
-    />
+    <%= if @has_active_session? do %>
+      <.live_component
+        module={FileBrowserComponent}
+        id={@dom_id}
+        session_id={@session_id}
+        conversation_id={@conversation_id}
+        session={@session}
+        initial_tab={@initial_tab}
+        initial_commit={@initial_commit}
+        selected_path={@selected_path}
+        on_open_file={@on_open_file}
+      />
+    <% else %>
+      <div class="wb-pane-empty" data-contextual-empty="file_browser">
+        <p class="muted">
+          No active session selected — open or focus a session pane to browse workspace files.
+        </p>
+      </div>
+    <% end %>
     """
   end
 
   attr :pane, :map, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :session, :map, default: nil
   attr :inbox_filter, InboxFilter, required: true
   attr :from_inbox?, :boolean, default: false
@@ -105,8 +135,12 @@ defmodule HWeb.SessionLive.PaneComponents do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "preview"
+    has_active_session? = is_binary(assigns.session_id) and assigns.session_id != ""
     raw_path = params["path"]
-    path = if is_binary(raw_path) and ReviewPath.valid?(raw_path), do: raw_path
+
+    path =
+      if has_active_session? and is_binary(raw_path) and ReviewPath.valid?(raw_path), do: raw_path
+
     source = State.non_empty(params["source"]) || "working"
 
     alternate_source =
@@ -116,7 +150,7 @@ defmodule HWeb.SessionLive.PaneComponents do
     readonly? = params["readonly"] == true or archived? or source != "working"
 
     full_review_path =
-      if path do
+      if is_binary(path) and has_active_session? do
         InboxFilter.review_path(
           assigns.session_id,
           assigns.inbox_filter,
@@ -133,6 +167,7 @@ defmodule HWeb.SessionLive.PaneComponents do
       assign(assigns,
         pane_id: pane_id,
         dom_id: dom_id,
+        has_active_session?: has_active_session?,
         primary_review_dom?: primary_review_dom?,
         path: path,
         source: source,
@@ -189,7 +224,11 @@ defmodule HWeb.SessionLive.PaneComponents do
       />
     </aside>
 
-    <div :if={is_nil(@path)} class="wb-pane-empty">
+    <div :if={not @has_active_session?} class="wb-pane-empty" data-contextual-empty="file_preview">
+      <p class="muted">No active session selected — open or focus a session pane to preview files.</p>
+    </div>
+
+    <div :if={@has_active_session? and is_nil(@path)} class="wb-pane-empty">
       <p class="muted">Select a file from the File browser to preview or edit it here.</p>
       <button
         :if={@show_open_browser_button?}
@@ -208,8 +247,8 @@ defmodule HWeb.SessionLive.PaneComponents do
 
   attr :pane, :map, required: true
   attr :socket, :any, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :sidebar_context, :map, required: true
   attr :workspace, :map, required: true
   attr :artifacts, :map, default: %{}
@@ -314,14 +353,26 @@ defmodule HWeb.SessionLive.PaneComponents do
 
   attr :pane, :map, required: true
   attr :socket, :any, required: true
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
+  attr :workbench_id, :string, default: "default"
 
   def settings_pane(assigns) do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "settings"
-    return_to = "/sessions/#{assigns.session_id}/conversations/#{assigns.conversation_id}"
+
+    return_to =
+      cond do
+        is_binary(assigns.session_id) and assigns.session_id != "" ->
+          "/sessions/#{assigns.session_id}/conversations/#{assigns.conversation_id || "1"}"
+
+        is_binary(assigns.workbench_id) and assigns.workbench_id != "default" ->
+          "/workbench/#{assigns.workbench_id}"
+
+        true ->
+          "/workbench"
+      end
 
     assigns =
       assign(assigns,

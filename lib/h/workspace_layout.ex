@@ -1,11 +1,12 @@
 defmodule H.WorkspaceLayout do
   @moduledoc """
   Pure, validated 2D dynamic tiling and floating-window layout model for a
-  session's workspace arrangement.
+  workbench arrangement.
 
   Layouts are plain JSON-compatible string-keyed maps with bounded pane counts
   (at most 16 total panes, at most 8 floating panes, and maximum split tree
-  depth 6). Every valid layout retains at least one open `"chat"` pane.
+  depth 6). Layouts may contain zero, one, or multiple `"chat"` panes (or zero
+  open panes altogether when all panes have been closed).
 
   No atoms are created from external input; all untrusted maps are validated
   through `H.Schema`.
@@ -26,6 +27,13 @@ defmodule H.WorkspaceLayout do
   @doc "Returns the single-pane tiled `\"chat\"` focused workspace layout (`\"preset_id\" => \"focused-chat\"`)."
   @spec focused_chat() :: t()
   defdelegate focused_chat(), to: Validation
+
+  @doc """
+  Returns the session-independent launcher workbench layout (`"preset_id" => "empty-workbench"`):
+  `"workspaces"` on the left (`ratio: 0.68`) and `"inbox"` (`"Sessions"`, all folders) on the right.
+  """
+  @spec empty_workbench() :: t()
+  defdelegate empty_workbench(), to: Validation
 
   @doc """
   Unwraps a stored document record (`nil`, `%{\"value\" => map}`, or raw map)

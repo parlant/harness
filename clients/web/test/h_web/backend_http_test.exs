@@ -1,7 +1,7 @@
 defmodule HWeb.BackendHTTPTest do
   use ExUnit.Case, async: false
 
-  alias H.{Accounts, Auth, Catalog, Daemon, StoreLock, WorkspaceLease}
+  alias H.{Accounts, Auth, Catalog, Daemon, StoreLock, Workbench, WorkspaceLease}
   alias H.HTTP.{Router, UnixListener}
   alias H.Provider.Fake
   alias HWeb.Backend.{HTTP, InVM}
@@ -43,6 +43,7 @@ defmodule HWeb.BackendHTTPTest do
     auth = :"HWeb.HTTP.Auth.#{id}"
     auth_table = :"hweb_http_auth_#{id}"
     lease = :"HWeb.HTTP.Lease.#{id}"
+    workbench = :"HWeb.HTTP.Workbench.#{id}"
     runtime_sup = :"HWeb.HTTP.Sup.#{id}"
     fake_name = :"HWeb.HTTP.Fake.#{id}"
     sse_reg = :"HWeb.HTTP.SSEReg.#{id}"
@@ -61,6 +62,7 @@ defmodule HWeb.BackendHTTPTest do
     scanner = start_supervised!({H.Daemon.WorkspaceScan, []})
     start_supervised!({Scandir.Reaper, []})
     start_supervised!({WorkspaceLease, name: lease})
+    start_supervised!({Workbench, name: workbench, data_dir: data_dir, pubsub: pubsub})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: runtime_sup})
 
     start_supervised!({Registry, keys: :unique, name: sse_reg})
@@ -109,6 +111,7 @@ defmodule HWeb.BackendHTTPTest do
       auth_server: auth,
       auth_table: auth_table,
       workspace_lease: lease,
+      workbench: workbench,
       workspace_scan: scanner,
       runtime_sup: runtime_sup,
       accounts: accounts,
@@ -989,5 +992,59 @@ defmodule HWeb.BackendHTTPTest do
       end)
 
     refute stderr =~ "setting `:finch` to a Finch pool name is deprecated"
+  end
+
+  test "workbench CRUD and SSEBridge streaming match InVM shapes over HTTP and Unix socket",
+       ctx do
+    assert {:ok, invm_default} = InVM.get_workbench("default")
+    assert {:ok, ^invm_default} = HTTP.get_workbench("default", ctx.http_opts)
+    assert {:ok, ^invm_default} = HTTP.get_workbench("default", ctx.uds_opts)
+    assert invm_default["workbench_id"] == "default"
+    assert invm_default["active_session_id"] == nil
+    assert invm_default["layout"]["preset_id"] == "empty-workbench"
+
+    assert {:ok, {:snapshot, snap_seq, snap_bin}} =
+             HTTP.subscribe_workbench("tab-http-1", self(), ctx.http_opts)
+
+    assert snap_seq >= 1
+    assert %{"workbench_id" => "tab-http-1"} = JSON.decode!(snap_bin)
+
+    assert {:ok, %{session: sess}} =
+             HTTP.create_session(
+               %{"cwd" => ctx.projects_dir, "title" => "WB HTTP"},
+               ctx.http_opts
+             )
+
+    sid = sess.session_id
+
+    assert {:ok, opened} =
+             HTTP.open_workbench(
+               %{"workbench_id" => "tab-http-1", "session_id" => sid, "conversation_id" => "1"},
+               ctx.uds_opts
+             )
+
+    assert opened["active_session_id"] == sid
+    assert opened["active_conversation_id"] == "1"
+    assert Map.has_key?(opened["layout"]["panes"], "chat")
+
+    assert_receive {:workbench_frame, "tab-http-1", bind_seq, bind_bin}, 2_000
+    assert bind_seq > snap_seq
+    assert %{"active_session_id" => ^sid} = JSON.decode!(bind_bin)
+
+    assert {:ok, closed_chat} =
+             HTTP.update_workbench(
+               "tab-http-1",
+               %{"action" => "close_pane", "pane_id" => "chat"},
+               ctx.http_opts
+             )
+
+    assert closed_chat["active_session_id"] == nil
+    refute Map.has_key?(closed_chat["layout"]["panes"], "chat")
+
+    assert_receive {:workbench_frame, "tab-http-1", close_seq, close_bin}, 2_000
+    assert close_seq > bind_seq
+    assert %{"active_session_id" => nil} = JSON.decode!(close_bin)
+
+    assert :ok = HTTP.unsubscribe_workbench("tab-http-1", ctx.http_opts)
   end
 end

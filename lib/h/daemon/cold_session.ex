@@ -14,8 +14,7 @@ defmodule H.Daemon.ColdSession do
     Session.ContextSummary,
     Session.Tree,
     Storage,
-    Task,
-    WorkspaceLayout
+    Task
   }
 
   alias H.Session.Server.{Recovery, State}
@@ -164,9 +163,6 @@ defmodule H.Daemon.ColdSession do
                   ContextSummary.from_entries(Enum.reverse(scanned_newest_first))
               end
 
-            workspace =
-              WorkspaceLayout.from_doc(Map.get(bootstrap.docs || %{}, {:session, "workspace"}))
-
             payload = %{
               "version" => 1,
               "session_id" => entry.session_id,
@@ -179,8 +175,7 @@ defmodule H.Daemon.ColdSession do
                 "inbox" => conv_docs["inbox"],
                 "agent" => conv_docs["agent"],
                 "usage" => conv_docs["usage"],
-                "summary" => summary,
-                "workspace" => workspace
+                "summary" => summary
               }
             }
 

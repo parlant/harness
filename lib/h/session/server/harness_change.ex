@@ -99,7 +99,7 @@ defmodule H.Session.Server.HarnessChange do
           map_size(state.conversations) == 1 and
           match?(%{entry_ids: []}, state.conversations[1]) and
           map_size(state.tasks) == 0 and
-          Enum.all?(state.recent_submissions, fn {_rid, sub} -> sub.kind == "workspace" end) and
+          map_size(state.recent_submissions) == 0 and
           map_size(state.workers) == 0 and
           map_size(state.workspace_waits) == 0 and
           map_size(state.held_leases) == 0 and

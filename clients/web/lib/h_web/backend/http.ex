@@ -272,6 +272,23 @@ defmodule HWeb.Backend.HTTP do
   end
 
   @impl HWeb.Backend
+  def get_workbench(workbench_id \\ "default", opts \\ []) do
+    path = "/api/v1/workbenches/#{URI.encode(workbench_id)}"
+    Transport.request(:get, path, opts)
+  end
+
+  @impl HWeb.Backend
+  def open_workbench(params \\ %{}, opts \\ []) do
+    Transport.post_json("/api/v1/workbenches", params, opts)
+  end
+
+  @impl HWeb.Backend
+  def update_workbench(workbench_id, action_args, opts \\ []) do
+    path = "/api/v1/workbenches/#{URI.encode(workbench_id)}"
+    Transport.post_json(path, action_args, opts)
+  end
+
+  @impl HWeb.Backend
   def review_workspace(session_id, params, opts \\ []) do
     query = Wire.build_review_query(params)
     path = "/api/v1/sessions/#{URI.encode(session_id)}/review"
@@ -528,6 +545,23 @@ defmodule HWeb.Backend.HTTP do
   def unsubscribe_sessions(opts \\ []) do
     with {:ok, cfg} <- config(opts) do
       SSEBridge.unsubscribe_catalog(cfg, self())
+    else
+      _ -> :ok
+    end
+  end
+
+  @impl HWeb.Backend
+  def subscribe_workbench(workbench_id, subscriber_pid, opts \\ [])
+      when is_binary(workbench_id) and is_pid(subscriber_pid) do
+    with {:ok, cfg} <- config(opts) do
+      SSEBridge.subscribe_workbench(cfg, workbench_id, subscriber_pid)
+    end
+  end
+
+  @impl HWeb.Backend
+  def unsubscribe_workbench(workbench_id, opts \\ []) when is_binary(workbench_id) do
+    with {:ok, cfg} <- config(opts) do
+      SSEBridge.unsubscribe_workbench(cfg, workbench_id, self())
     else
       _ -> :ok
     end

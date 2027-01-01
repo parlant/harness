@@ -9,8 +9,8 @@ defmodule HWeb.SessionLive.ChromeComponents do
   alias HWeb.{CatalogState, InboxComponents, InboxFilter, Layouts, Markdown, PageTitle}
 
   attr :session, :map, default: nil
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :inbox_filter, InboxFilter, required: true
   attr :inbox_neighbors, :map, default: nil
   attr :running_context_md, :string, default: nil
@@ -20,8 +20,14 @@ defmodule HWeb.SessionLive.ChromeComponents do
   attr :extension_panes, :list, default: nil
 
   def session_app_bar(assigns) do
-    title = PageTitle.session(assigns.session, assigns.session_id)
-    has_context? = not is_nil(assigns.running_context_md)
+    has_session? = is_binary(assigns.session_id) and assigns.session_id != ""
+
+    title =
+      if has_session?,
+        do: PageTitle.session(assigns.session, assigns.session_id),
+        else: "Workbench"
+
+    has_context? = has_session? and not is_nil(assigns.running_context_md)
 
     title_hint =
       if has_context? do
@@ -30,9 +36,18 @@ defmodule HWeb.SessionLive.ChromeComponents do
           else: "#{title} — click to show running context"
       end
 
+    tracking_label =
+      if has_session? do
+        "#{title} · ##{assigns.conversation_id || "1"}"
+      else
+        "No active session"
+      end
+
     assigns =
       assign(assigns,
+        has_session?: has_session?,
         title: title,
+        tracking_label: tracking_label,
         inbox_path: InboxFilter.inbox_path(assigns.inbox_filter),
         title_click: if(has_context?, do: toggle_running_context_js()),
         title_expanded: if(has_context?, do: assigns.show_running_context_pane?),
@@ -56,14 +71,14 @@ defmodule HWeb.SessionLive.ChromeComponents do
       session_id={@session_id}
       conversation_id={@conversation_id}
     >
-      <:before_title :if={@inbox_neighbors}>
+      <:before_title :if={@has_session? and @inbox_neighbors}>
         <InboxComponents.inbox_caret
           direction={:previous}
           neighbor={@inbox_neighbors.previous}
           filter={@inbox_filter}
         />
       </:before_title>
-      <:after_title :if={@inbox_neighbors}>
+      <:after_title :if={@has_session? and @inbox_neighbors}>
         <InboxComponents.inbox_caret
           direction={:next}
           neighbor={@inbox_neighbors.next}
@@ -71,7 +86,22 @@ defmodule HWeb.SessionLive.ChromeComponents do
         />
       </:after_title>
       <:actions>
+        <span
+          id="wb-active-context-indicator"
+          class={["badge badge-xs mono wb-context-badge", not @has_session? && "muted"]}
+          data-tracking-session-id={@session_id || ""}
+          data-tracking-conversation-id={if(@has_session?, do: @conversation_id, else: "")}
+          title={
+            if(@has_session?,
+              do: "Contextual panes are tracking #{@tracking_label}",
+              else: "No active session selected"
+            )
+          }
+        >
+          {@tracking_label}
+        </span>
         <button
+          :if={@has_session?}
           id="session-actions-button"
           type="button"
           class="bar-button"

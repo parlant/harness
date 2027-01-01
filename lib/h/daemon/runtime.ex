@@ -48,12 +48,14 @@ defmodule H.Daemon.Runtime do
     extensions_sup = Keyword.get(opts, :extensions_sup, H.Extensions.Supervisor)
     observers_server = Keyword.get(opts, :observers_server, H.Extensions.Observers)
     daemon_task_sup = Keyword.get(opts, :daemon_task_sup, H.Daemon.TaskSupervisor)
+    workbench_server = Keyword.get(opts, :workbench, H.Workbench)
 
     opts =
       opts
       |> Keyword.put(:extensions_sup, extensions_sup)
       |> Keyword.put(:observers_server, observers_server)
       |> Keyword.put(:daemon_task_sup, daemon_task_sup)
+      |> Keyword.put(:workbench, workbench_server)
 
     {opts, model_services} =
       if Keyword.get(opts, :provider, H.Provider.ReqLLM) == H.Provider.ReqLLM do
@@ -153,6 +155,8 @@ defmodule H.Daemon.Runtime do
           {Registry, keys: :unique, name: opts[:registry]},
           Supervisor.child_spec({Registry, keys: :duplicate, name: opts[:pubsub]}, id: :pubsub),
           {H.WorkspaceLease, name: opts[:workspace_lease]},
+          {H.Workbench,
+           [name: workbench_server, data_dir: opts[:data_dir], pubsub: opts[:pubsub]]},
           {H.CodeMode.Admission, []},
           {H.Daemon.WorkspaceScan, [task_sup: daemon_task_sup]},
           {DynamicSupervisor, strategy: :one_for_one, name: opts[:runtime_sup]},

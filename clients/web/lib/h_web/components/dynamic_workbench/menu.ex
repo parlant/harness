@@ -18,8 +18,8 @@ defmodule HWeb.DynamicWorkbench.Menu do
     {"wb-add-settings-pane", "settings", "tab", nil, :settings, "Settings"}
   ]
 
-  attr :session_id, :string, required: true
-  attr :conversation_id, :string, required: true
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
   attr :workspace, :map, required: true
   attr :workspace_presets, :map, required: true
   attr :extension_panes, :list, default: nil
@@ -29,8 +29,20 @@ defmodule HWeb.DynamicWorkbench.Menu do
     presets = Map.get(assigns.workspace_presets, :presets, [])
     default_preset_id = Map.get(assigns.workspace_presets, :default_preset_id, "default")
     active_preset_id = Map.get(assigns.workspace, "preset_id")
-    active_pane_id = Map.get(assigns.workspace, "active_pane_id") || "chat"
-    active_pane = get_in(assigns.workspace, ["panes", active_pane_id]) || %{}
+    active_pane_id = Map.get(assigns.workspace, "active_pane_id")
+
+    active_pane =
+      if is_binary(active_pane_id), do: get_in(assigns.workspace, ["panes", active_pane_id])
+
+    active_pane_tab_url =
+      if is_binary(active_pane_id) and is_map(active_pane) do
+        DynamicWorkbench.pane_tab_url(
+          assigns.session_id,
+          assigns.conversation_id,
+          active_pane_id,
+          active_pane
+        )
+      end
 
     assigns =
       assign(assigns,
@@ -39,13 +51,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         presets: presets,
         default_preset_id: default_preset_id,
         active_preset_id: active_preset_id,
-        active_pane_tab_url:
-          DynamicWorkbench.pane_tab_url(
-            assigns.session_id,
-            assigns.conversation_id,
-            active_pane_id,
-            active_pane
-          )
+        active_pane_tab_url: active_pane_tab_url
       )
 
     ~H"""
@@ -148,6 +154,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
         <span>Reset layout</span>
       </button>
       <.link
+        :if={@active_pane_tab_url}
         id="wb-open-chat-tab"
         href={@active_pane_tab_url}
         target="_blank"

@@ -57,6 +57,50 @@ defmodule H.HTTP.SSE do
   end
 
   @doc """
+  Subscribes the current request process to `workbench_id` events via `daemon`
+  and streams initial `snapshot` + live `workbench` SSE frames until the client
+  disconnects or `{:close_sse, reason}` is received.
+  """
+  @spec stream_workbench(Plug.Conn.t(), String.t(), keyword()) :: Plug.Conn.t()
+  def stream_workbench(conn, workbench_id, opts \\ []) do
+    daemon = Keyword.get(opts, :daemon, H.Daemon)
+    daemon_opts = Keyword.get(opts, :daemon_opts, [])
+
+    case apply(daemon, :subscribe_workbench, [workbench_id, self(), daemon_opts]) do
+      {:ok, {:snapshot, seq, bin}} ->
+        conn =
+          conn
+          |> put_resp_content_type("text/event-stream")
+          |> put_resp_header("cache-control", "no-cache")
+          |> put_resp_header("x-accel-buffering", "no")
+          |> send_chunked(200)
+
+        state = %{
+          workbench_id: workbench_id,
+          daemon: daemon,
+          daemon_opts: daemon_opts,
+          keepalive_ms: Keyword.get(opts, :sse_keepalive_ms, @default_keepalive_ms),
+          max_queue_len: Keyword.get(opts, :sse_max_queue_len, @default_max_queue_len),
+          max_queue_bytes: Keyword.get(opts, :sse_max_queue_bytes, @default_max_queue_bytes),
+          last_sent_seq: seq
+        }
+
+        drain_workbench_frames(workbench_id, seq)
+
+        case chunk(conn, snapshot_frame(seq, bin)) do
+          {:ok, conn} -> workbench_loop(conn, state)
+          {:error, _reason} -> conn
+        end
+
+      {:error, {:bad_request, msg}} ->
+        send_json(conn, 422, %{"error" => msg})
+
+      {:error, _} ->
+        send_json(conn, 503, %{"error" => "workbench unavailable"})
+    end
+  end
+
+  @doc """
   Subscribes the current request process to `(sid, cid)` via `daemon` and streams
   SSE frames until the client disconnects or `{:close_sse, reason}` is received.
   """
@@ -303,6 +347,72 @@ defmodule H.HTTP.SSE do
     end
   end
 
+  defp workbench_loop(conn, %{workbench_id: wb_id} = state) do
+    receive do
+      {:workbench_frame, ^wb_id, seq, bin} ->
+        if queue_overflow?(state.max_queue_len, state.max_queue_bytes) do
+          resnapshot_workbench(conn, state)
+        else
+          send_workbench(conn, seq, bin, state)
+        end
+
+      {:close_sse, _reason} ->
+        conn
+
+      {:EXIT, from, reason}
+      when reason == :shutdown or (is_tuple(reason) and elem(reason, 0) == :shutdown) ->
+        send(self(), {:EXIT, from, reason})
+        conn
+    after
+      state.keepalive_ms ->
+        case chunk(conn, ": keepalive\n\n") do
+          {:ok, conn} -> workbench_loop(conn, state)
+          {:error, _reason} -> conn
+        end
+    end
+  end
+
+  defp send_workbench(conn, seq, bin, state) do
+    if is_integer(state.last_sent_seq) and seq <= state.last_sent_seq do
+      workbench_loop(conn, state)
+    else
+      case chunk(conn, workbench_frame(seq, bin)) do
+        {:ok, conn} -> workbench_loop(conn, %{state | last_sent_seq: seq})
+        {:error, _reason} -> conn
+      end
+    end
+  end
+
+  defp resnapshot_workbench(conn, state) do
+    drain_workbench_frames(state.workbench_id, nil)
+
+    case apply(state.daemon, :subscribe_workbench, [
+           state.workbench_id,
+           self(),
+           state.daemon_opts
+         ]) do
+      {:ok, {:snapshot, seq, bin}} ->
+        drain_workbench_frames(state.workbench_id, seq)
+
+        case chunk(conn, snapshot_frame(seq, bin)) do
+          {:ok, conn} -> workbench_loop(conn, %{state | last_sent_seq: seq})
+          {:error, _reason} -> conn
+        end
+
+      {:error, _reason} ->
+        conn
+    end
+  end
+
+  defp drain_workbench_frames(wb_id, max_seq) do
+    receive do
+      {:workbench_frame, ^wb_id, seq, _} when is_nil(max_seq) or seq <= max_seq ->
+        drain_workbench_frames(wb_id, max_seq)
+    after
+      0 -> :ok
+    end
+  end
+
   defp queue_overflow?(max_len, max_bytes) do
     case Process.info(self(), :message_queue_len) do
       {:message_queue_len, 0} ->
@@ -334,6 +444,7 @@ defmodule H.HTTP.SSE do
       case message do
         {:commit_frame, _, bin} -> byte_size(bin)
         {:catalog_frame, _, bin} -> byte_size(bin)
+        {:workbench_frame, _, _, bin} -> byte_size(bin)
         {:ephemeral_frame, bin} -> byte_size(bin)
         _ -> 0
       end
@@ -351,6 +462,10 @@ defmodule H.HTTP.SSE do
 
   defp catalog_frame(seq, bin) do
     ["id: ", Integer.to_string(seq), "\nevent: catalog\ndata: ", bin, "\n\n"]
+  end
+
+  defp workbench_frame(seq, bin) do
+    ["id: ", Integer.to_string(seq), "\nevent: workbench\ndata: ", bin, "\n\n"]
   end
 
   defp send_json(conn, status, payload) do

@@ -147,7 +147,10 @@ defmodule HWeb.AuthAndSecurityTest do
       assert cookie_opts.same_site == "Strict"
 
       authed_conn = get(recycle(ok_conn), "/")
-      assert html_response(authed_conn, 200) =~ "Workspace Browser"
+      assert html_response(authed_conn, 200) =~ ~s(id="session-workbench")
+
+      workspaces_conn = get(recycle(ok_conn), "/workspaces")
+      assert html_response(workspaces_conn, 200) =~ "Workspace Browser"
     end
 
     test "GET /login/link redeems a single-use sign-in code, sets session cookie, and redirects",

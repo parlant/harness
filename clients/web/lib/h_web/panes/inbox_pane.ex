@@ -20,7 +20,7 @@ defmodule HWeb.Panes.InboxPane do
   attr :pane, :map, required: true
   attr :catalog, :map, required: true
   attr :session, :map, default: nil
-  attr :session_id, :string, required: true
+  attr :session_id, :string, default: nil
   attr :folder_nav, FolderNav, required: true
   attr :cwd_missing?, :boolean, default: false
   attr :open_pane_event, :string, default: nil
@@ -65,7 +65,7 @@ defmodule HWeb.Panes.InboxPane do
         groups: groups,
         effective_filter: effective_filter,
         can_create_new?: can_create_new?,
-        empty_message: empty_message(scope, mode)
+        empty_message: empty_message(scope, mode, assigns.session_id)
       )
 
     ~H"""
@@ -231,7 +231,10 @@ defmodule HWeb.Panes.InboxPane do
   defp normalize_mode(mode) when mode in @valid_modes, do: mode
   defp normalize_mode(_), do: "all"
 
-  defp empty_message("folder", "all"), do: "No sessions in this folder."
-  defp empty_message("folder", _mode), do: "No matching sessions in this folder."
-  defp empty_message("all", _mode), do: "No sessions match the current filter."
+  defp empty_message("folder", _mode, nil),
+    do: "No active session selected — switch to All folders or open a session."
+
+  defp empty_message("folder", "all", _sid), do: "No sessions in this folder."
+  defp empty_message("folder", _mode, _sid), do: "No matching sessions in this folder."
+  defp empty_message("all", _mode, _sid), do: "No sessions match the current filter."
 end

@@ -458,7 +458,7 @@ defmodule HWeb.SessionCommandAndTreeTest do
     })
 
     # WorkspaceLive directory completion
-    {:ok, ws_view, _html} = live(conn, "/")
+    {:ok, ws_view, _html} = live(conn, "/workspaces")
     render_async(ws_view, 2_000)
 
     render_hook(ws_view, "complete_directory", %{

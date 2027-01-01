@@ -302,6 +302,44 @@ defmodule H.HTTP.Router do
     end
   end
 
+  post "/api/v1/workbenches" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case apply(daemon, :open_workbench, [conn.body_params, daemon_opts]) do
+      {:ok, payload} -> Responses.send_json(conn, 200, payload)
+      {:error, reason} -> Responses.send_route_error(conn, reason)
+    end
+  end
+
+  get "/api/v1/workbenches/:id/events" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    sse_opts =
+      (conn.assigns[:h_opts] || [])
+      |> Keyword.put(:daemon, daemon)
+      |> Keyword.put(:daemon_opts, daemon_opts)
+
+    SSE.stream_workbench(conn, id, sse_opts)
+  end
+
+  get "/api/v1/workbenches/:id" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case apply(daemon, :get_workbench, [id, daemon_opts]) do
+      {:ok, payload} -> Responses.send_json(conn, 200, payload)
+      {:error, reason} -> Responses.send_route_error(conn, reason, "workbench not found")
+    end
+  end
+
+  post "/api/v1/workbenches/:id" do
+    {daemon, daemon_opts} = Responses.daemon_config(conn)
+
+    case apply(daemon, :update_workbench, [id, conn.body_params, daemon_opts]) do
+      {:ok, payload} -> Responses.send_json(conn, 200, payload)
+      {:error, reason} -> Responses.send_route_error(conn, reason, "workbench not found")
+    end
+  end
+
   get "/api/v1/sessions" do
     conn = fetch_query_params(conn)
     {daemon, daemon_opts} = Responses.daemon_config(conn)

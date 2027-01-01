@@ -17,7 +17,6 @@ defmodule H.Daemon.Validation do
   @max_read_file_bytes 65_536
 
   @signal_topic_regex ~r/\A[a-zA-Z0-9:._-]{1,80}\z/
-  @preset_id_regex ~r/\A[a-z0-9][a-z0-9._-]{0,63}\z/
   @max_signal_payload_bytes 16_384
 
   def parse_bool_param(val, default) do
@@ -155,8 +154,7 @@ defmodule H.Daemon.Validation do
                  "withdraw",
                  "rename",
                  "user_shell",
-                 "compact",
-                 "workspace"
+                 "compact"
                ]}, required: true},
              {:conversation_id, :pos_int, required: true},
              {:args, :map, default: %{}}
@@ -428,26 +426,6 @@ defmodule H.Daemon.Validation do
 
   defp validate_command_args("compact", raw_args) do
     H.Session.Compaction.validate_args(raw_args)
-  end
-
-  defp validate_command_args("workspace", raw_args) when is_map(raw_args) do
-    case Schema.get_field(raw_args, :action) do
-      "apply_preset" ->
-        Schema.validate_map(raw_args, [
-          {:action, {:literal, "apply_preset"}, required: true},
-          {:preset_id,
-           {:string,
-            pattern: @preset_id_regex, pattern_message: "must be a valid preset identifier"},
-           required: true}
-        ])
-
-      _ ->
-        H.WorkspaceLayout.validate_action_args(raw_args)
-    end
-  end
-
-  defp validate_command_args("workspace", _raw_args) do
-    {:error, "workspace args must be a map"}
   end
 
   defp validate_content(text) when is_binary(text) and byte_size(text) > 0, do: :ok

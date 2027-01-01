@@ -214,14 +214,12 @@ defmodule HWeb.Transcript do
 
     %{
       cursor_seq: r.seq,
-      committed_docs: committed,
       ephemeral_live: live,
       tail_activity: tail,
       inbox: Map.get(docs, "inbox") || [],
       agent: Map.get(committed, "agent") || %{},
       usage: Map.get(committed, "usage") || %{},
       running_context: Map.get(committed, "summary") || %{},
-      workspace: H.WorkspaceLayout.from_doc(Map.get(committed, "workspace")),
       artifacts: Map.get(committed, "artifacts") || %{},
       has_visible_message?: has_visible_message?,
       turn_metrics: turn_metrics,

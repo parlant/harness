@@ -907,7 +907,7 @@ defmodule HWeb.InboxLiveTest do
       catalog = Keyword.fetch!(daemon_opts, :catalog)
 
       conn = log_in_owner(conn, owner_token)
-      {:ok, view, _html} = live(conn, "/")
+      {:ok, view, _html} = live(conn, "/workspaces")
 
       assert has_element?(view, "#workspace-inbox-link", "Inbox")
 

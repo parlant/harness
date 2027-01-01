@@ -314,10 +314,10 @@ defmodule H.Transcript do
       key = to_string(k)
 
       cond do
-        MapSet.member?(@unsafe_doc_keys, key) ->
+        MapSet.member?(@unsafe_doc_keys, key) or key == "workspace" ->
           acc
 
-        key in ["live", "agent", "usage", "summary", "workspace", "artifacts"] ->
+        key in ["live", "agent", "usage", "summary", "artifacts"] ->
           Map.put(acc, key, if(is_map(v), do: v, else: %{}))
 
         key == "inbox" ->
@@ -345,7 +345,8 @@ defmodule H.Transcript do
     Enum.reduce(doc_ops, docs, fn {doc_name, ops}, acc ->
       key = to_string(doc_name)
 
-      if is_list(ops) and ops != [] and not MapSet.member?(@unsafe_doc_keys, key) do
+      if is_list(ops) and ops != [] and not MapSet.member?(@unsafe_doc_keys, key) and
+           key != "workspace" do
         Map.put(acc, key, Document.apply_ops(Map.get(acc, key), ops))
       else
         acc

@@ -5,7 +5,7 @@ defmodule H.Session.Server.Commands do
   `compact`, and `user_shell` delegation) for `H.Session.Server`.
   """
 
-  alias H.Session.Server.Commands.{Abort, Approval, Branch, Compact, Context, Submit, Workspace}
+  alias H.Session.Server.Commands.{Abort, Approval, Branch, Compact, Context, Submit}
   alias H.Session.Server.{StagedBatch, State, Submissions}
   alias H.Session.UserShell
   alias H.Submission
@@ -131,9 +131,5 @@ defmodule H.Session.Server.Commands do
     else
       {:immediate, from, {:error, {:conflict, "cwd_missing"}}, [], state}
     end
-  end
-
-  defp dispatch(%Context{command: "workspace"} = ctx, state, _staged_rev) do
-    Workspace.stage_workspace(ctx, state)
   end
 end

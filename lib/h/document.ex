@@ -41,13 +41,6 @@ defmodule H.Document do
       scope: :conversation,
       history: :latest,
       fork: :initial
-    },
-    "workspace" => %{
-      kind: "workspace",
-      version: 1,
-      scope: :session,
-      history: :latest,
-      fork: :initial
     }
   }
 
@@ -106,7 +99,6 @@ defmodule H.Document do
   end
 
   def initial("summary", _opts), do: %{}
-  def initial("workspace", _opts), do: H.WorkspaceLayout.default()
 
   @doc "Wraps a document value in a storage record map."
   @spec wrap(String.t(), term()) :: map()
