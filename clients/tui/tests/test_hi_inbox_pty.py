@@ -16,7 +16,7 @@ if TESTS_DIR not in sys.path:
     sys.path.insert(0, TESTS_DIR)
 
 from fake_daemon import FakeDaemon  # noqa: E402
-from pty_harness import PtySession, find_hi_binary  # noqa: E402
+from pty_harness import PtySession  # noqa: E402
 from test_hi_pty import _assert_balanced_terminal_modes, _require_hi_binary  # noqa: E402
 
 
