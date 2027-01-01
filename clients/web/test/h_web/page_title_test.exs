@@ -35,7 +35,11 @@ defmodule HWeb.PageTitleTest do
     {:ok, view, _} = live(conn, path)
     assert page_title(view) == title <> " — H"
 
-    view |> form("#composer-form", %{content: "/name New session name"}) |> render_submit()
+    chat_child(view)
+    |> form("#composer-form", %{content: "/name New session name"})
+    |> render_submit()
+
+    _ = :sys.get_state(view.pid)
     assert page_title(view) == "New session name"
     assert_title(get(conn, path), "New session name — H")
 

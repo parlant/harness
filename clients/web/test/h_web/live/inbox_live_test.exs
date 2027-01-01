@@ -854,13 +854,15 @@ defmodule HWeb.InboxLiveTest do
 
       assert has_element?(view, ~s(#app-menu a[href="/inbox"]))
 
-      view
+      chat = chat_child(view)
+
+      chat
       |> form("#composer-form", %{content: "Start branch"})
       |> render_submit()
 
-      wait_until(fn -> render(view) =~ "Hello" end)
+      wait_until(fn -> render(chat) =~ "Hello" end)
 
-      view
+      chat
       |> element("#entries-stream .entry-assistant button[phx-click=\"fork_entry\"]")
       |> render_click()
 
@@ -1172,29 +1174,30 @@ defmodule HWeb.InboxLiveTest do
 
       # Opening /sessions/:sid?from=inbox succeeds (HTTP 200, no crash!)
       {:ok, session_view, html} = live(conn, "/sessions/#{sid}?from=inbox")
+      session_chat = chat_child(session_view)
 
       assert html =~ "Remember this history"
       assert html =~ "Transcript preserved cleanly."
-      refute has_element?(session_view, "#composer-form")
-      assert has_element?(session_view, "#missing-cwd-picker")
+      refute has_element?(session_chat, "#composer-form")
+      assert has_element?(session_chat, "#missing-cwd-picker")
       assert html =~ "Working directory no longer exists"
 
       # Picker initialized to nearest existing ancestor (projects_dir) and lists valid-target/
       assert has_element?(
-               session_view,
+               session_chat,
                ~s(#picker-dir-list button[phx-value-path="#{target_dir}"])
              )
 
       # Click child directory valid-target/
-      session_view
+      session_chat
       |> element(~s(#picker-dir-list button[phx-value-path="#{target_dir}"]))
       |> render_click()
 
-      assert has_element?(session_view, "#fork-to-cwd-btn", target_dir)
+      assert has_element?(session_chat, "#fork-to-cwd-btn", target_dir)
 
       # Fork into valid-target/ -> navigates to brand-new live session
       {:error, {:live_redirect, %{to: forked_path}}} =
-        session_view
+        session_chat
         |> element("#fork-to-cwd-btn")
         |> render_click()
 
@@ -1203,17 +1206,18 @@ defmodule HWeb.InboxLiveTest do
 
       # Open forked session: transcript is preserved, composer is active, and new prompts work!
       {:ok, forked_view, forked_html} = live(conn, forked_path)
+      forked_chat = chat_child(forked_view)
       assert forked_html =~ "Remember this history"
       assert forked_html =~ "Transcript preserved cleanly."
-      assert has_element?(forked_view, "#composer-form")
-      refute has_element?(forked_view, "#missing-cwd-picker")
+      assert has_element?(forked_chat, "#composer-form")
+      refute has_element?(forked_chat, "#missing-cwd-picker")
 
-      forked_view
+      forked_chat
       |> form("#composer-form", %{content: "Carry on here"})
       |> render_submit()
 
       wait_until(fn ->
-        render(forked_view) =~ "Continued in new workspace!"
+        render(forked_chat) =~ "Continued in new workspace!"
       end)
     end
 
@@ -1456,7 +1460,9 @@ defmodule HWeb.InboxLiveTest do
       assert [] == Registry.lookup(daemon_opts[:registry], {:session, s_arch.session_id})
 
       # Submitting a prompt automatically unarchives, boots OTP, and streams the new turn
-      arch_view
+      arch_chat = chat_child(arch_view)
+
+      arch_chat
       |> form("#composer-form", %{content: "Wake up now"})
       |> render_submit()
 

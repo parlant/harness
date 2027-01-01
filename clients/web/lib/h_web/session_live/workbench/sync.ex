@@ -12,6 +12,7 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   alias H.Workbench.Store, as: WorkbenchStore
   alias H.WorkspaceLayout
   alias HWeb.Backend
+  alias HWeb.InboxFilter
   alias HWeb.SessionLive.{Commands, State, Workbench}
 
   @preserved_entry_pane_kinds ~w(settings agent_settings)
@@ -113,7 +114,11 @@ defmodule HWeb.SessionLive.Workbench.Sync do
 
     case chat_pane_target(pane, socket.assigns.session_id, socket.assigns.conversation_id) do
       {target_sid, target_cid} when is_binary(target_sid) and is_binary(target_cid) ->
-        send(child_pid, {:embedded_chat_target, pane_id, target_sid, target_cid})
+        send(
+          child_pid,
+          {:embedded_chat_target, pane_id, target_sid, target_cid, socket.assigns.from_inbox?,
+           socket.assigns.inbox_filter}
+        )
 
       _ ->
         :ok
@@ -124,26 +129,60 @@ defmodule HWeb.SessionLive.Workbench.Sync do
 
   @doc """
   Synchronizes a mounted `HWeb.EmbeddedSessionLive` child in-place when its
-  workbench `"chat"` pane is retargeted to `{target_sid, target_cid}`.
+  workbench `"chat"` pane is retargeted to `{target_sid, target_cid}` or when
+  `{from_inbox?, inbox_filter}` URL parameters change.
   """
   @spec sync_embedded_chat_target(
           Phoenix.LiveView.Socket.t(),
           String.t(),
           String.t(),
-          String.t()
+          String.t(),
+          boolean() | nil,
+          InboxFilter.t() | nil
         ) :: Phoenix.LiveView.Socket.t()
+  def sync_embedded_chat_target(
+        socket,
+        pane_id,
+        target_sid,
+        target_cid,
+        from_inbox? \\ nil,
+        inbox_filter \\ nil
+      )
+
   def sync_embedded_chat_target(
         %{assigns: %{embedded_pane?: true, embedded_pane_id: pane_id}} = socket,
         pane_id,
         target_sid,
-        target_cid
+        target_cid,
+        from_inbox?,
+        inbox_filter
       )
       when is_binary(target_sid) and is_binary(target_cid) do
     resolved_cid = Commands.normalize_cid(target_cid)
+    prev_inbox_ctx = {socket.assigns.from_inbox?, socket.assigns.inbox_filter}
+
+    next_from_inbox? =
+      if is_boolean(from_inbox?), do: from_inbox?, else: socket.assigns.from_inbox?
+
+    next_filter =
+      if match?(%InboxFilter{}, inbox_filter),
+        do: inbox_filter,
+        else: socket.assigns.inbox_filter
+
+    inbox_changed? = {next_from_inbox?, next_filter} != prev_inbox_ctx
+
+    socket =
+      if inbox_changed? do
+        socket
+        |> assign(from_inbox?: next_from_inbox?, inbox_filter: next_filter)
+        |> State.recompute_catalog_assigns()
+      else
+        socket
+      end
 
     cond do
       target_sid == socket.assigns.session_id and resolved_cid == socket.assigns.conversation_id ->
-        socket
+        if inbox_changed?, do: State.restream_entries(socket), else: socket
 
       target_sid == socket.assigns.session_id ->
         socket
@@ -161,7 +200,8 @@ defmodule HWeb.SessionLive.Workbench.Sync do
     end
   end
 
-  def sync_embedded_chat_target(socket, _pane_id, _target_sid, _target_cid), do: socket
+  def sync_embedded_chat_target(socket, _pane_id, _sid, _cid, _from_inbox?, _filter),
+    do: socket
 
   @doc """
   Binds `{session_id, conversation_id}` into the socket's open workbench instance
@@ -178,7 +218,6 @@ defmodule HWeb.SessionLive.Workbench.Sync do
       when is_binary(session_id) and is_binary(conversation_id) do
     preserve_settings? = Keyword.get(opts, :preserve_settings_focus, true)
     prev_cid = Keyword.get(opts, :previous_conversation_id)
-    prev_ws = socket.assigns.workspace
 
     case bind_or_retarget_workbench(
            socket,
@@ -197,7 +236,6 @@ defmodule HWeb.SessionLive.Workbench.Sync do
         |> sync_active_context_transition(next_sid, next_cid)
         |> State.sync_derived_assigns()
         |> broadcast_embedded_chat_targets()
-        |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
 
       {:error, _reason} ->
         if preserve_settings?,
@@ -220,7 +258,6 @@ defmodule HWeb.SessionLive.Workbench.Sync do
     else
       case JSON.decode(json_bin) do
         {:ok, %{"layout" => %{} = next_ws} = decoded} ->
-          prev_ws = socket.assigns.workspace
           next_sid = State.non_empty(decoded["active_session_id"])
           next_cid = State.non_empty(decoded["active_conversation_id"])
 
@@ -229,7 +266,6 @@ defmodule HWeb.SessionLive.Workbench.Sync do
           |> sync_active_context_transition(next_sid, next_cid)
           |> State.sync_derived_assigns()
           |> broadcast_embedded_chat_targets()
-          |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
 
         _ ->
           socket
@@ -240,7 +276,7 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   @doc "Commits a local layout mutation, updates active session context, and persists to `H.Workbench`."
   @spec commit_local_and_persist(Phoenix.LiveView.Socket.t(), map(), map(), map()) ::
           Phoenix.LiveView.Socket.t()
-  def commit_local_and_persist(socket, prev_ws, next_ws, persist_args) do
+  def commit_local_and_persist(socket, _prev_ws, next_ws, persist_args) do
     {next_sid, next_cid} =
       recompute_active_session(
         next_ws,
@@ -254,7 +290,6 @@ defmodule HWeb.SessionLive.Workbench.Sync do
     |> sync_active_context_transition(next_sid, next_cid)
     |> State.sync_derived_assigns()
     |> broadcast_embedded_chat_targets()
-    |> Workbench.maybe_restream_primary_chat(prev_ws, next_ws)
   end
 
   @doc "Resolves `{session_id, conversation_id}` for a `\"chat\"` pane given current active context."
@@ -615,22 +650,27 @@ defmodule HWeb.SessionLive.Workbench.Sync do
   defp preserve_preset_id(layout, nil), do: layout
   defp preserve_preset_id(layout, preset_id), do: Map.put(layout, "preset_id", preset_id)
 
-  defp broadcast_embedded_chat_targets(socket) do
+  @doc "Broadcasts updated `{session_id, conversation_id, from_inbox?, inbox_filter}` targets to all open chat panes."
+  @spec broadcast_embedded_chat_targets(Phoenix.LiveView.Socket.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def broadcast_embedded_chat_targets(socket) do
     if connected?(socket) and not Map.get(socket.assigns, :embedded_pane?, false) do
       panes = get_in(socket.assigns, [:workspace, "panes"]) || %{}
-      primary_id = socket.assigns[:primary_chat_pane_id]
       active_sid = socket.assigns.session_id
       active_cid = socket.assigns.conversation_id
+      from_inbox? = socket.assigns.from_inbox?
+      inbox_filter = socket.assigns.inbox_filter
 
       Enum.each(panes, fn
-        {pane_id, %{"kind" => "chat"} = pane} when pane_id != primary_id ->
+        {pane_id, %{"kind" => "chat"} = pane} ->
           case chat_pane_target(pane, active_sid, active_cid) do
             {target_sid, target_cid} when is_binary(target_sid) and is_binary(target_cid) ->
               _ =
                 Phoenix.PubSub.broadcast(
                   HWeb.PubSub,
                   embedded_chat_topic(self(), pane_id),
-                  {:embedded_chat_target, pane_id, target_sid, target_cid}
+                  {:embedded_chat_target, pane_id, target_sid, target_cid, from_inbox?,
+                   inbox_filter}
                 )
 
             _ ->
@@ -643,6 +683,16 @@ defmodule HWeb.SessionLive.Workbench.Sync do
     end
 
     socket
+  end
+
+  @doc "Broadcasts a message (such as `{:begin_fork_edit_from_tree, ...}`) to a specific chat `pane_id`."
+  @spec broadcast_to_chat_pane(Phoenix.LiveView.Socket.t(), String.t(), term()) :: :ok
+  def broadcast_to_chat_pane(socket, pane_id, msg) when is_binary(pane_id) do
+    if connected?(socket) do
+      _ = Phoenix.PubSub.broadcast(HWeb.PubSub, embedded_chat_topic(self(), pane_id), msg)
+    end
+
+    :ok
   end
 
   defp embedded_chat_topic(parent_pid, pane_id) do

@@ -1,0 +1,153 @@
+<div id="session" class={["screen session-shell", @review_file && "has-file-review"]}>
+  <.session_app_bar
+    session={@session}
+    session_id={@session_id}
+    inbox_filter={@inbox_filter}
+    inbox_neighbors={@folder_nav.inbox_neighbors}
+    running_context_md={@running_context_md}
+    running_context_dom_id={@running_context_dom_id}
+    show_running_context_pane?={@show_running_context_pane?}
+    workspace={@workspace}
+    workspace_presets={@workspace_presets}
+    extension_panes={@extension_panes}
+  />
+  <.session_actions_menu
+    :if={@session_id}
+    session={@session}
+    cwd_missing?={@cwd_missing?}
+    run_active?={@run_active?}
+  />
+
+  <DynamicWorkbench.workspace
+    id="session-workbench"
+    workbench_id={@workbench_id}
+    workspace={@workspace}
+    pane_titles={@pane_titles}
+    session_id={@session_id}
+    conversation_id={@conversation_id}
+    review_file={@review_file}
+    close_review_path={@close_review_path}
+    from_inbox?={@from_inbox?}
+    inbox_filter={@inbox_filter}
+    socket={@socket}
+  >
+    <:pane :let={pane}>
+      <%= case pane["kind"] do %>
+        <% "sidebar" -> %>
+          <.session_sidebar
+            sidebar_items={@sidebar_items}
+            sidebar_context={@sidebar_context}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            session_parent={@session_parent}
+            session_tags={@session_tags}
+            tag_error={@tag_error}
+            profile={@profile}
+            cursor_seq={@cursor_seq}
+            usage_summary={@usage_summary}
+            usage_details={@usage_details}
+            extension_status_summary={@extension_status_summary}
+            error_banner={@error_banner}
+          />
+        <% "conversations" -> %>
+          <.conversations_pane
+            conversations={@conversations}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+            open_pane_event="wb_open_session_pane"
+          />
+        <% "inbox" -> %>
+          <HWeb.Panes.InboxPane.inbox_pane
+            pane={pane}
+            catalog={@catalog}
+            session={@session}
+            session_id={@session_id}
+            folder_nav={@folder_nav}
+            cwd_missing?={@cwd_missing?}
+            open_pane_event="wb_open_session_pane"
+          />
+        <% "workspaces" -> %>
+          <.workspaces_pane pane={pane} socket={@socket} session={@session} />
+        <% "file_browser" -> %>
+          <.file_browser_pane
+            pane={pane}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            selected_path={@selected_preview_path}
+          />
+        <% "file_preview" -> %>
+          <.file_preview_pane
+            pane={pane}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            session={@session}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+          />
+        <% "extension" -> %>
+          <.extension_pane
+            pane={pane}
+            socket={@socket}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            sidebar_context={@sidebar_context}
+            workspace={@workspace}
+            artifacts={@artifacts}
+          />
+        <% "artifact" -> %>
+          <.artifact_pane pane={pane} artifacts={@artifacts} />
+        <% "settings" -> %>
+          <.settings_pane
+            pane={pane}
+            socket={@socket}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            workbench_id={@workbench_id}
+          />
+        <% "agent_settings" -> %>
+          <.agent_settings_pane
+            :if={@session}
+            profile={@profile}
+            harnesses={@harnesses}
+            harness_id={@session.harness_id}
+            harness_configurable?={@empty_root_session?}
+            agent_modal={@agent_modal}
+            models={@models}
+            agent={@agent}
+            thinking_levels={@thinking_levels}
+            error_banner={@error_banner}
+          />
+          <div
+            :if={is_nil(@session)}
+            class="wb-pane-empty"
+            data-contextual-empty="agent_settings"
+          >
+            <p class="muted">
+              No active session selected — open or focus a session pane to configure agent settings.
+            </p>
+          </div>
+        <% "tool_inspection" -> %>
+          <.tool_inspection_pane tool_inspection={@tool_inspection} />
+        <% "session_tree" -> %>
+          <.session_tree_pane
+            tree={@tree}
+            session_id={@session_id}
+            session={@session}
+            inbox_filter={@inbox_filter}
+            from_inbox?={@from_inbox?}
+          />
+        <% "slash_help" -> %>
+          <.slash_commands_help_pane />
+        <% _ -> %>
+          <div class="wb-pane-empty">
+            <p class="muted">Unsupported pane kind.</p>
+          </div>
+      <% end %>
+    </:pane>
+  </DynamicWorkbench.workspace>
+</div>

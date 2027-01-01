@@ -13,19 +13,20 @@ defmodule HWeb.SessionLiveTest do
     sid = session.session_id
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, "/sessions/#{sid}")
+    chat = chat_child(view)
 
-    view |> form("#composer-form", %{"content" => "Unsent draft"}) |> render_change()
-    assert has_element?(view, "#prompt-input", "Unsent draft")
+    chat |> form("#composer-form", %{"content" => "Unsent draft"}) |> render_change()
+    assert has_element?(chat, "#prompt-input", "Unsent draft")
 
-    view
+    chat
     |> element("#composer-harness-select")
     |> render_change(%{"harness_id" => "code_mode"})
 
-    assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"][selected]))
-    assert has_element?(view, "#composer-harness-select.composer-harness-select")
-    refute has_element?(view, "#composer-harness-select.select")
-    assert has_element?(view, "#composer-actions .composer-attach + .composer-harness")
-    assert has_element?(view, "#prompt-input", "Unsent draft")
+    assert has_element?(chat, ~s(#composer-harness-select option[value="code_mode"][selected]))
+    assert has_element?(chat, "#composer-harness-select.composer-harness-select")
+    refute has_element?(chat, "#composer-harness-select.select")
+    assert has_element?(chat, "#composer-actions .composer-attach + .composer-harness")
+    assert has_element?(chat, "#prompt-input", "Unsent draft")
 
     view |> element("#session-agent-settings") |> render_click()
     assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
@@ -38,13 +39,15 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, ~s(#settings-harness-select option[value="coding"][selected]))
 
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
-    assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
-    assert has_element?(view, "#prompt-input", "Unsent draft")
+    chat = chat_child(view)
+    assert has_element?(chat, ~s(#composer-harness-select option[value="coding"][selected]))
+    assert has_element?(chat, "#prompt-input", "Unsent draft")
 
-    view
+    chat
     |> element("#composer-harness-select")
     |> render_change(%{"harness_id" => "code_mode"})
 
+    _ = :sys.get_state(view.pid)
     view |> element("#session-agent-settings") |> render_click()
     assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
 
@@ -72,10 +75,11 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, ~s(#settings-harness-select option[value="code_mode"][selected]))
 
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
-    refute has_element?(view, "#composer-harness-select")
+    chat = chat_child(view)
+    refute has_element?(chat, "#composer-harness-select")
 
     assert has_element?(
-             view,
+             chat,
              "#composer-actions .composer-attach + .composer-harness-name",
              "Code Mode"
            )
@@ -293,12 +297,21 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, fork_transcript, "Fork-only note")
     assert has_element?(view, "#session-file-review")
     refute has_element?(view, "#entries-stream", "Newer original note")
-    assert [{pid, _}] = Registry.lookup(ctx.pubsub, {:conversation, sid, String.to_integer(fork)})
-    assert pid == view.pid
+
+    assert Enum.any?(
+             Registry.lookup(ctx.pubsub, {:conversation, sid, String.to_integer(fork)}),
+             fn {pid, _} -> pid == view.pid end
+           )
+
+    assert Enum.any?(
+             Registry.lookup(ctx.pubsub, {:conversation, sid, String.to_integer(fork)}),
+             fn {pid, _} -> pid == chat_child(view).pid end
+           )
 
     render_patch(view, fork_path)
     assert has_element?(view, fork_transcript)
     render_patch(view, bare_path)
+    _ = :sys.get_state(chat_child(view).pid)
     assert has_element?(view, root_transcript, "Newer original note")
     refute has_element?(view, "#entries-stream", "Fork-only note")
 
@@ -324,11 +337,12 @@ defmodule HWeb.SessionLiveTest do
 
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, "/sessions/#{sid}")
-    view |> form("#composer-form", %{content: "Show me the workspace"}) |> render_submit()
+    chat = chat_child(view)
+    chat |> form("#composer-form", %{content: "Show me the workspace"}) |> render_submit()
 
     image = ~s(#entries-stream .entry-assistant img[alt="Desktop"])
     video = ~s(#entries-stream .entry-assistant video[aria-label="Tour"][controls])
-    wait_until(fn -> has_element?(view, image) and has_element?(view, video) end)
+    wait_until(fn -> has_element?(chat, image) and has_element?(chat, video) end)
 
     {:ok, reopened, _} = live(conn, "/sessions/#{sid}")
     assert has_element?(reopened, image)
@@ -349,10 +363,11 @@ defmodule HWeb.SessionLiveTest do
 
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, "/sessions/#{sid}?from=inbox&tag=release")
-    view |> form("#composer-form", %{content: "Show me the field notes"}) |> render_submit()
+    chat = chat_child(view)
+    chat |> form("#composer-form", %{content: "Show me the field notes"}) |> render_submit()
 
     link = "#entries-stream .entry-assistant a[data-review-link]"
-    wait_until(fn -> has_element?(view, link, "Open notes") end)
+    wait_until(fn -> has_element?(chat, link, "Open notes") end)
     view |> element(link, "Open notes") |> render_click()
 
     assert_patched(
@@ -364,17 +379,26 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, "#wb-pane-preview .wb-tab-title", "field notes.md")
     assert has_element?(view, ~s(#session-file-review[data-review-file="#{path}"]))
     refute has_element?(view, "#session-file-review h2")
-    assert has_element?(view, "#entries-stream .entry-user", "Show me the field notes")
+    assert has_element?(chat, "#entries-stream .entry-user", "Show me the field notes")
     assert has_element?(view, "#session-file-review a", "Open full review")
     refute has_element?(view, "#session-file-review [data-review=save]:not([disabled])")
-    assert [{pid, _}] = Registry.lookup(ctx.pubsub, {:conversation, sid, 1})
-    assert pid == view.pid
+
+    assert Enum.any?(
+             Registry.lookup(ctx.pubsub, {:conversation, sid, 1}),
+             fn {pid, _} -> pid == view.pid end
+           )
+
+    assert Enum.any?(
+             Registry.lookup(ctx.pubsub, {:conversation, sid, 1}),
+             fn {pid, _} -> pid == chat.pid end
+           )
 
     view |> element("#close-session-file-review") |> render_click()
     assert_patched(view, ~p"/sessions/#{sid}/conversations/1?#{%{from: "inbox", tag: "release"}}")
     refute has_element?(view, "#session-file-review")
 
-    view |> form("#composer-form", %{content: "/review #{path}"}) |> render_submit()
+    chat |> form("#composer-form", %{content: "/review #{path}"}) |> render_submit()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#session-file-review")
     assert {:ok, %{items: [_, _]}} = Daemon.scan_entries(sid, 1, %{}, ctx.daemon_opts)
   end
@@ -411,13 +435,15 @@ defmodule HWeb.SessionLiveTest do
 
     conn = log_in_owner(conn, owner_token)
     {:ok, view, _html} = live(conn, "/sessions/#{sid}")
+    chat = chat_child(view)
 
-    # LiveView process subscribed on H.PubSub
-    assert [{view_pid, _}] = Registry.lookup(pubsub, {:conversation, sid, 1})
-    assert view_pid == view.pid
+    # Both WorkbenchLive (contextual) and EmbeddedSessionLive (chat peer) subscribe on H.PubSub
+    pids = Registry.lookup(pubsub, {:conversation, sid, 1}) |> Enum.map(&elem(&1, 0))
+    assert view.pid in pids
+    assert chat.pid in pids
 
     # Submit user prompt
-    view
+    chat
     |> form("#composer-form", %{content: "Hello fake model"})
     |> render_submit()
 
@@ -425,73 +451,73 @@ defmodule HWeb.SessionLiveTest do
 
     # Wait briefly for ephemeral live progress frame to arrive
     wait_until(fn ->
-      has_element?(view, "#live-generation strong", "Partial") and
-        has_element?(view, "#live-generation .console-block code", "$ mix test")
+      has_element?(chat, "#live-generation strong", "Partial") and
+        has_element?(chat, "#live-generation .console-block code", "$ mix test")
     end)
 
-    live_html = render(view)
+    live_html = render(chat)
     refute live_html =~ "Checking project files..."
     code_copy = ~s([data-code-block] button[data-copy-btn][aria-label="Copy code"])
-    assert has_element?(view, "#live-generation " <> code_copy)
+    assert has_element?(chat, "#live-generation " <> code_copy)
 
     assert has_element?(
-             view,
+             chat,
              ~s(.session-footer > #stop-btn.stop-run-compact[type="button"][phx-click="abort"][aria-label="Stop current run"] svg rect)
            )
 
     assert has_element?(
-             view,
+             chat,
              ~s(#composer-form .composer-send-actions #composer-stop-btn[type="button"][phx-click="abort"][aria-label="Stop current run"] svg rect)
            )
 
-    assert has_element?(view, "#composer-form .composer-send-actions #send-btn", "Queue")
+    assert has_element?(chat, "#composer-form .composer-send-actions #send-btn", "Queue")
 
     assert has_element?(
-             view,
+             chat,
              ~s(#composer-form .composer-send-actions #steer-btn[name="mode"][value="steer"]),
              "Steer"
            )
 
-    refute has_element?(view, ".tool-call-card")
+    refute has_element?(chat, ".tool-call-card")
 
     # Release gated fake provider to finish turn
     send(gate_pid, {:release, gate_ref})
 
     wait_until(fn ->
-      html = render(view)
+      html = render(chat)
       html =~ "Partial answer complete." and not (html =~ "assistant (live)")
     end)
 
     wait_until(fn ->
-      has_element?(view, "#send-btn", "Send") and
-        not has_element?(view, "#stop-btn, #composer-stop-btn, #steer-btn")
+      has_element?(chat, "#send-btn", "Send") and
+        not has_element?(chat, "#stop-btn, #composer-stop-btn, #steer-btn")
     end)
 
-    final_html = render(view)
+    final_html = render(chat)
     assert final_html =~ "Hello fake model"
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream .entry-assistant strong",
              "Partial answer complete."
            )
 
-    assert has_element?(view, "#entries-stream .console-block code", "$ mix test")
-    assert has_element?(view, "#entries-stream " <> code_copy)
+    assert has_element?(chat, "#entries-stream .console-block code", "$ mix test")
+    assert has_element?(chat, "#entries-stream " <> code_copy)
 
     # Below-card toolbars carry raw copy text (plain for user, Markdown for assistant) and edit action
     assert has_element?(
-             view,
+             chat,
              ~s(#entries-stream .entry-user footer.entry-toolbar button[data-copy-btn][data-copy-text="Hello fake model"])
            )
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream .entry-user footer.entry-toolbar button[phx-click=edit_entry]"
            )
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream .entry-assistant footer.entry-toolbar button[data-copy-btn]"
            )
 
@@ -615,7 +641,11 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(view, ~s(#composer-harness-select option[value="coding"][selected]))
     assert has_element?(view, ~s(#composer-harness-select option[value="code_mode"]))
 
-    view |> element(~s(#composer-form [phx-click="open_agent_settings"])) |> render_click()
+    chat_child(view)
+    |> element(~s(#composer-form [phx-click="open_agent_settings"]))
+    |> render_click()
+
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#wb-pane-agent-options #agent-options #agent-config-form")
   end
 
@@ -760,17 +790,18 @@ defmodule HWeb.SessionLiveTest do
       Daemon.create_session(%{"cwd" => cwd}, Keyword.put(opts, :retry_backoff_ms, 300))
 
     {:ok, view, _} = live(log_in_owner(conn, token), "/sessions/#{session.session_id}")
-    view |> form("#composer-form", %{content: "Retry this work"}) |> render_submit()
-    wait_until(fn -> has_element?(view, "#retry-banner", "Monthly spending cap reached") end)
-    assert has_element?(view, "#retry-banner", "Waiting 1s")
-    assert has_element?(view, "#stop-btn")
-    refute has_element?(view, "#continue-run-btn")
-    refute has_element?(view, "#run-failure-banner")
+    chat = chat_child(view)
+    chat |> form("#composer-form", %{content: "Retry this work"}) |> render_submit()
+    wait_until(fn -> has_element?(chat, "#retry-banner", "Monthly spending cap reached") end)
+    assert has_element?(chat, "#retry-banner", "Waiting 1s")
+    assert has_element?(chat, "#stop-btn")
+    refute has_element?(chat, "#continue-run-btn")
+    refute has_element?(chat, "#run-failure-banner")
     assert_receive {:gate_entered, ^gate, pid}, 2_000
-    wait_until(fn -> has_element?(view, "#retry-banner", "Retry request in progress") end)
+    wait_until(fn -> has_element?(chat, "#retry-banner", "Retry request in progress") end)
     send(pid, {:release, gate})
-    wait_until(fn -> has_element?(view, "#entries-stream", "Recovered after rate limit") end)
-    refute has_element?(view, "#retry-banner")
+    wait_until(fn -> has_element?(chat, "#entries-stream", "Recovered after rate limit") end)
+    refute has_element?(chat, "#retry-banner")
     assert length(Fake.requests(fake)) == 2
   end
 
@@ -815,18 +846,19 @@ defmodule HWeb.SessionLiveTest do
     end)
 
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    chat = chat_child(view)
 
     # Start turn 1
-    view
+    chat
     |> form("#composer-form", %{content: "Initial prompt"})
     |> render_submit()
 
     assert_receive {:gate_entered, ^gate1, pid1}, 2_000
 
     # Steer while busy
-    wait_until(fn -> has_element?(view, "#steer-btn") end)
+    wait_until(fn -> has_element?(chat, "#steer-btn") end)
 
-    view
+    chat
     |> form("#composer-form", %{content: "Steer now"})
     |> put_submitter("#steer-btn")
     |> render_submit()
@@ -835,26 +867,26 @@ defmodule HWeb.SessionLiveTest do
     assert_receive {:gate_entered, ^gate2, _pid2}, 2_000
 
     # Abort active steered run from the composer, without submitting the draft.
-    view
+    chat
     |> element("#composer-stop-btn")
     |> render_click()
 
     wait_until(fn ->
-      not has_element?(view, "#stop-btn") and render(view) =~ "First done."
+      not has_element?(chat, "#stop-btn") and render(chat) =~ "First done."
     end)
 
     # Simulate sequence gap -> triggers clean resnapshot without crashing
-    send(view.pid, {:commit_frame, 999, JSON.encode!(%{"seq" => 999, "appended_entries" => []})})
-    assert render(view) =~ "Initial prompt"
+    send(chat.pid, {:commit_frame, 999, JSON.encode!(%{"seq" => 999, "appended_entries" => []})})
+    assert render(chat) =~ "Initial prompt"
 
     # Fork from the first assistant reply (the aborted generation may also have a row).
     [assistant_id | _] =
-      render(view)
+      render(chat)
       |> LazyHTML.from_fragment()
       |> LazyHTML.query("#entries-stream .entry-assistant")
       |> LazyHTML.attribute("id")
 
-    view
+    chat
     |> element("##{assistant_id} .fork-btn")
     |> render_click()
 
@@ -959,44 +991,45 @@ defmodule HWeb.SessionLiveTest do
     path = "/sessions/#{session.session_id}"
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, path)
+    chat = chat_child(view)
 
     for {prompt, reply} <- [{"Prefix", "Prefix reply"}, {"Original prompt", "Original reply"}] do
-      view |> form("#composer-form", %{content: prompt}) |> render_submit()
-      wait_until(fn -> has_element?(view, ".entry-assistant", reply) end)
+      chat |> form("#composer-form", %{content: prompt}) |> render_submit()
+      wait_until(fn -> has_element?(chat, ".entry-assistant", reply) end)
     end
 
-    view |> form("#composer-form", %{content: "Unrelated draft"}) |> render_change()
-    doc = LazyHTML.from_fragment(render(view))
+    chat |> form("#composer-form", %{content: "Unrelated draft"}) |> render_change()
+    doc = LazyHTML.from_fragment(render(chat))
 
     [_, original_id] =
       LazyHTML.query(doc, ".entry-user .edit-btn") |> LazyHTML.attribute("phx-value-entry_id")
 
-    edit = element(view, ~s(.entry-user .edit-btn[phx-value-entry_id="#{original_id}"]), "Edit")
+    edit = element(chat, ~s(.entry-user .edit-btn[phx-value-entry_id="#{original_id}"]), "Edit")
     render_click(edit)
-    assert_push_event(view, "set_draft", %{text: "Original prompt", open_reply: true})
-    assert has_element?(view, "#fork-edit-banner", "Editing prompt ##{original_id}")
-    refute has_element?(view, ".entry-user .fork-btn")
+    assert_push_event(chat, "set_draft", %{text: "Original prompt", open_reply: true})
+    assert has_element?(chat, "#fork-edit-banner", "Editing prompt ##{original_id}")
+    refute has_element?(chat, ".entry-user .fork-btn")
 
-    render_submit(view, "submit", %{
+    render_submit(chat, "submit", %{
       "destination" => "#{session.session_id}:1",
       "content" => "Stale"
     })
 
     assert length(Fake.requests(ctx.fake)) == 2
 
-    view |> element("#cancel-fork-edit-btn") |> render_click()
-    assert_push_event(view, "set_draft", %{text: "Unrelated draft"})
-    refute has_element?(view, "#fork-edit-banner")
+    chat |> element("#cancel-fork-edit-btn") |> render_click()
+    assert_push_event(chat, "set_draft", %{text: "Unrelated draft"})
+    refute has_element?(chat, "#fork-edit-banner")
     render_click(edit)
 
     # Command-looking text is still a prompt when editing.
-    view |> form("#composer-form", %{content: "/tree revised"}) |> render_submit()
+    chat |> form("#composer-form", %{content: "/tree revised"}) |> render_submit()
     assert assert_patch(view) =~ ~r"^#{Regex.escape(path)}/conversations/\d+$"
-    wait_until(fn -> has_element?(view, ".entry-assistant", "Fork reply") end)
-    assert has_element?(view, ".entry-user", "Prefix")
-    assert has_element?(view, ".entry-user", "/tree revised")
-    refute has_element?(view, ".entry-user", "Original prompt")
-    refute has_element?(view, ".entry-assistant", "Original reply")
+    wait_until(fn -> has_element?(chat, ".entry-assistant", "Fork reply") end)
+    assert has_element?(chat, ".entry-user", "Prefix")
+    assert has_element?(chat, ".entry-user", "/tree revised")
+    refute has_element?(chat, ".entry-user", "Original prompt")
+    refute has_element?(chat, ".entry-assistant", "Original reply")
 
     {:ok, original, _} = live(conn, path <> "/conversations/1")
     assert has_element?(original, ".entry-user", "Original prompt")
@@ -1014,16 +1047,17 @@ defmodule HWeb.SessionLiveTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     path = "/sessions/#{session.session_id}"
     {:ok, view, _} = live(conn, path)
+    chat = chat_child(view)
 
-    view |> form("#composer-form", %{content: "First prompt"}) |> render_submit()
-    wait_until(fn -> has_element?(view, ".entry-assistant", "First answer") end)
-    view |> element(".entry-user .edit-btn") |> render_click()
-    assert_push_event(view, "set_draft", %{text: "First prompt", open_reply: true})
-    assert has_element?(view, "#fork-edit-banner", "will start a new session")
+    chat |> form("#composer-form", %{content: "First prompt"}) |> render_submit()
+    wait_until(fn -> has_element?(chat, ".entry-assistant", "First answer") end)
+    chat |> element(".entry-user .edit-btn") |> render_click()
+    assert_push_event(chat, "set_draft", %{text: "First prompt", open_reply: true})
+    assert has_element?(chat, "#fork-edit-banner", "will start a new session")
     assert length(Fake.requests(ctx.fake)) == 1
 
     assert {:error, {:live_redirect, %{to: new_path}}} =
-             view |> form("#composer-form", %{content: "New first prompt"}) |> render_submit()
+             chat |> form("#composer-form", %{content: "New first prompt"}) |> render_submit()
 
     assert new_path != path
     {:ok, fork, _} = live(conn, new_path)
@@ -1059,8 +1093,10 @@ defmodule HWeb.SessionLiveTest do
     prose = "I’ll keep the existing attachment flow."
     call_id = "call_sub_1"
 
-    {:ok, view, _} =
+    {:ok, wb_view, _} =
       live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{parent.session_id}")
+
+    view = chat_child(wb_view)
 
     send_commit(
       view,
@@ -1095,6 +1131,8 @@ defmodule HWeb.SessionLiveTest do
         }
       }
     })
+
+    _ = render(view)
 
     assert {:ok, _} =
              Catalog.report_runtime(catalog, child.session_id, %{
@@ -1169,6 +1207,8 @@ defmodule HWeb.SessionLiveTest do
       ],
       %{}
     )
+
+    _ = render(view)
 
     assert {:ok, _} =
              Catalog.report_runtime(catalog, child.session_id, %{active: false, attention: "idle"})
@@ -1280,14 +1320,15 @@ defmodule HWeb.SessionLiveTest do
              )
 
     {:ok, view, _} = live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{sid}")
-    assert has_element?(view, "[id^=entry-subagent-result-] .subagent-status-pill", "done")
-    refute has_element?(view, ".entry-subagent [data-copy-btn]")
+    chat = chat_child(view)
+    assert has_element?(chat, "[id^=entry-subagent-result-] .subagent-status-pill", "done")
+    refute has_element?(chat, ".entry-subagent [data-copy-btn]")
 
-    view |> element("#load-earlier-btn") |> render_click()
-    refute has_element?(view, "[id^=entry-subagent-result-]")
-    assert has_element?(view, ".entry-assistant .markdown", "Delegating")
-    assert has_element?(view, ".entry-subagent .subagent-card-title", "Worker")
-    assert has_element?(view, ~s(.entry-subagent [data-copy-text="Original task"]))
+    chat |> element("#load-earlier-btn") |> render_click()
+    refute has_element?(chat, "[id^=entry-subagent-result-]")
+    assert has_element?(chat, ".entry-assistant .markdown", "Delegating")
+    assert has_element?(chat, ".entry-subagent .subagent-card-title", "Worker")
+    assert has_element?(chat, ~s(.entry-subagent [data-copy-text="Original task"]))
   end
 
   test "workspace wait links to the holder and offers cancel and stop-holder actions", %{
@@ -1353,11 +1394,12 @@ defmodule HWeb.SessionLiveTest do
     waiter_path = ~p"/sessions/#{session.session_id}?from=inbox"
     holder_path = ~p"/sessions/#{holder_sid}/conversations/#{holder_cid}?from=inbox"
     {:ok, view, _} = live(conn, waiter_path)
-    view |> form("#composer-form", %{content: "First attempt"}) |> render_submit()
-    wait_until(fn -> has_element?(view, "#workspace-wait") end)
+    chat = chat_child(view)
+    chat |> form("#composer-form", %{content: "First attempt"}) |> render_submit()
+    wait_until(fn -> has_element?(chat, "#workspace-wait") end)
 
     {:ok, holder_view, _html} =
-      view
+      chat
       |> element("#workspace-holder-link")
       |> render_click()
       |> follow_redirect(conn, holder_path)
@@ -1367,36 +1409,37 @@ defmodule HWeb.SessionLiveTest do
     assert has_element?(holder_view, ~s(#app-menu a[href="/inbox"]))
 
     {:ok, view, _} = live(conn, waiter_path)
-    assert has_element?(view, "#workspace-wait")
-    assert has_element?(view, "#live-activity[data-status=waiting] summary", "1 tool call")
-    refute has_element?(view, "#live-activity .activity-spinner")
-    refute has_element?(view, "#entries-stream .entry-assistant")
-    assert has_element?(view, "#stop-holder-btn", "Stop holder and acquire")
-    view |> element("#cancel-wait-btn") |> render_click()
-    wait_until(fn -> not has_element?(view, "#workspace-wait") end)
+    chat = chat_child(view)
+    assert has_element?(chat, "#workspace-wait")
+    assert has_element?(chat, "#live-activity[data-status=waiting] summary", "1 tool call")
+    refute has_element?(chat, "#live-activity .activity-spinner")
+    refute has_element?(chat, "#entries-stream .entry-assistant")
+    assert has_element?(chat, "#stop-holder-btn", "Stop holder and acquire")
+    chat |> element("#cancel-wait-btn") |> render_click()
+    wait_until(fn -> not has_element?(chat, "#workspace-wait") end)
 
     wait_until(fn ->
-      has_element?(view, "#live-activity[data-status=paused] summary", "1 tool call")
+      has_element?(chat, "#live-activity[data-status=paused] summary", "1 tool call")
     end)
 
     refute File.exists?(Path.join(cwd, "marker"))
     refute_receive {:stop_workspace_holder, _, _, _}, 0
 
-    view |> form("#composer-form", %{content: "Second attempt"}) |> render_submit()
-    wait_until(fn -> has_element?(view, "#workspace-wait") end)
-    view |> element("#stop-holder-btn") |> render_click()
+    chat |> form("#composer-form", %{content: "Second attempt"}) |> render_submit()
+    wait_until(fn -> has_element?(chat, "#workspace-wait") end)
+    chat |> element("#stop-holder-btn") |> render_click()
     assert_receive {:stop_workspace_holder, ^lease_key, ^holder, _}
     :ok = H.WorkspaceLease.release(opts[:workspace_lease], lease_key, holder)
-    wait_until(fn -> render(view) =~ "Finished waiting" end)
-    refute has_element?(view, "#workspace-wait")
+    wait_until(fn -> render(chat) =~ "Finished waiting" end)
+    refute has_element?(chat, "#workspace-wait")
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream .activity-line summary",
              "1 tool call"
            )
 
-    refute has_element?(view, "#entries-stream .entry-tool_result")
+    refute has_element?(chat, "#entries-stream .entry-tool_result")
     assert File.read!(Path.join(cwd, "marker")) == "ran"
   end
 
@@ -1425,28 +1468,31 @@ defmodule HWeb.SessionLiveTest do
 
     {:ok, %{session: session}} = Daemon.create_session(%{"cwd" => cwd}, opts)
     {:ok, view, _} = live(log_in_owner(conn, token), "/sessions/#{session.session_id}")
-    view |> form("#composer-form", %{content: "A question"}) |> render_submit()
+    chat = chat_child(view)
+    chat |> form("#composer-form", %{content: "A question"}) |> render_submit()
     assert_receive {:gate_entered, ^gate_ref, gate_pid}, 2_000
 
     wait_until(fn ->
-      has_element?(view, "#live-activity[data-status=working] .activity-spinner") and
-        has_element?(view, "#live-activity details:not([open]) > summary", "1 tool call")
+      has_element?(chat, "#live-activity[data-status=working] .activity-spinner") and
+        has_element?(chat, "#live-activity details:not([open]) > summary", "1 tool call")
     end)
 
-    refute has_element?(view, "#live-generation")
-    refute render(view) =~ "hidden arguments"
+    refute has_element?(chat, "#live-generation")
+    refute render(chat) =~ "hidden arguments"
 
-    view |> element("#live-activity button", "read") |> render_click()
+    chat |> element("#live-activity button", "read") |> render_click()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#wb-pane-tool-inspection[data-pane-kind=tool_inspection]")
     assert has_element?(view, "#tool-inspection pre", "hidden arguments")
     send(gate_pid, {:release, gate_ref})
 
-    wait_until(fn -> has_element?(view, "#entries-stream .entry-assistant", "Final answer") end)
-    assert has_element?(view, "#entries-stream .activity-line summary", "1 tool call")
-    refute has_element?(view, "#entries-stream .activity-spinner")
-    refute render(view) =~ "missing.txt"
+    wait_until(fn -> has_element?(chat, "#entries-stream .entry-assistant", "Final answer") end)
+    assert has_element?(chat, "#entries-stream .activity-line summary", "1 tool call")
+    refute has_element?(chat, "#entries-stream .activity-spinner")
+    refute render(chat) =~ "missing.txt"
 
-    view |> element("#entries-stream .activity-line button", "read") |> render_click()
+    chat |> element("#entries-stream .activity-line button", "read") |> render_click()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#tool-inspection pre", ~s("path": "missing.txt"))
     assert has_element?(view, "#tool-inspection pre", "Failed to read missing.txt")
   end
@@ -1492,49 +1538,53 @@ defmodule HWeb.SessionLiveTest do
 
     assert {:ok, %{seeded: 55}} = H.Session.Server.seed_entries(server, entries)
     {:ok, view, html} = live(log_in_owner(ctx.conn, ctx.owner_token), "/sessions/#{sid}")
+    chat = chat_child(view)
     refute html =~ "Hidden"
-    refute has_element?(view, ".entry-user")
+    refute has_element?(chat, ".entry-user")
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream > .activity-line summary",
              "2 tool calls"
            )
 
-    view |> element("#entries-stream .activity-line li:first-child button") |> render_click()
+    chat |> element("#entries-stream .activity-line li:first-child button") |> render_click()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#tool-inspection pre", "Hidden success")
     refute has_element?(view, "#tool-inspection pre", "b.txt")
 
-    view |> element("#load-earlier-btn") |> render_click()
+    chat |> element("#load-earlier-btn") |> render_click()
 
-    assert has_element?(view, "#entries-stream > :nth-child(1).entry-user", "First **prompt**")
+    assert has_element?(chat, "#entries-stream > :nth-child(1).entry-user", "First **prompt**")
 
     assert has_element?(
-             view,
+             chat,
              "#entries-stream > :nth-child(2).activity-line summary",
              "2 tool calls"
            )
 
-    view |> element("#entries-stream .activity-line li:first-child button") |> render_click()
+    chat |> element("#entries-stream .activity-line li:first-child button") |> render_click()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#tool-inspection pre", ~s("path": "a.txt"))
     assert has_element?(view, "#tool-inspection pre", "Hidden <script>bad()</script>")
     refute has_element?(view, "#tool-inspection script")
 
-    view |> element("#entries-stream .activity-line li:nth-child(2) button") |> render_click()
+    chat |> element("#entries-stream .activity-line li:nth-child(2) button") |> render_click()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#tool-inspection pre", ~s("path": "b.txt"))
     assert has_element?(view, "#tool-inspection pre", "Hidden success")
 
     assert LazyHTML.text(
              LazyHTML.query(
-               LazyHTML.from_fragment(render(view)),
+               LazyHTML.from_fragment(render(chat)),
                "#entries-stream .activity-line summary"
              )
            )
            |> String.trim() == "2 tool calls"
 
-    assert has_element?(view, "#entries-stream > :nth-child(3).entry-assistant", "Done")
-    refute has_element?(view, "#entries-stream > :nth-child(4)")
-    refute has_element?(view, "#load-earlier-btn")
+    assert has_element?(chat, "#entries-stream > :nth-child(3).entry-assistant", "Done")
+    refute has_element?(chat, "#entries-stream > :nth-child(4)")
+    refute has_element?(chat, "#load-earlier-btn")
   end
 
   test "compaction markers show full checkpoints and fork through the selected checkpoint", ctx do
@@ -1555,18 +1605,19 @@ defmodule HWeb.SessionLiveTest do
     details = "#entry-#{checkpoint.id}-details"
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, "/sessions/#{sid}/conversations/1")
-    assert has_element?(view, details <> " > summary", "Compacted")
-    refute has_element?(view, details <> "[open]")
-    assert has_element?(view, details <> " .compaction-body strong", "context")
-    refute has_element?(view, "#live-activity")
+    chat = chat_child(view)
+    assert has_element?(chat, details <> " > summary", "Compacted")
+    refute has_element?(chat, details <> "[open]")
+    assert has_element?(chat, details <> " .compaction-body strong", "context")
+    refute has_element?(chat, "#live-activity")
 
-    view |> element(details <> " .fork-btn") |> render_click()
+    chat |> element(details <> " .fork-btn") |> render_click()
     patch_path = assert_patch(view)
     fork_cid = patch_path |> String.split("/") |> List.last()
     assert fork_cid != "1"
     assert {:ok, %{items: items}} = Daemon.scan_entries(sid, fork_cid, %{}, ctx.daemon_opts)
     assert Enum.any?(items, &(&1.kind == "compaction" and &1.data["summary"] == summary))
-    assert has_element?(view, details <> " > summary", "Compacted")
+    assert has_element?(chat, details <> " > summary", "Compacted")
 
     {:ok, reopened, _} = live(conn, patch_path)
     assert has_element?(reopened, details <> " .compaction-body strong", "context")

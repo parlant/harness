@@ -18,7 +18,8 @@ defmodule HWeb.SessionLive.State do
       stream: 4,
       stream_configure: 3,
       stream_delete: 3,
-      stream_insert: 4
+      stream_delete_by_dom_id: 3,
+      stream_insert: 3
     ]
 
   alias HWeb.{
@@ -85,6 +86,7 @@ defmodule HWeb.SessionLive.State do
     embedded_pane_id = Map.get(cfg, :embedded_pane_id)
     dom_prefix = Map.get(cfg, :dom_prefix, "")
     load_workbench_chrome? = Map.get(cfg, :load_workbench_chrome?, not embedded_pane?)
+    host_chat_transcript? = Map.get(cfg, :host_chat_transcript?, true)
     workbench_id = Map.get(cfg, :workbench_id, "default")
     route_mode = Map.get(cfg, :route_mode, :session)
     effective_cid = cid || "1"
@@ -111,11 +113,14 @@ defmodule HWeb.SessionLive.State do
         embedded_pane?: embedded_pane?,
         embedded_pane_id: embedded_pane_id,
         embedded_panel: nil,
+        host_chat_transcript?: host_chat_transcript?,
         route_mode: route_mode,
         workbench_id: workbench_id,
         workbench_seq: Map.get(socket.assigns, :workbench_seq, 0),
         workbench_subscribed?: Map.get(socket.assigns, :workbench_subscribed?, false),
         params_handled?: false,
+        has_mounted?: Map.get(socket.assigns, :has_mounted?, false),
+        streamed_dom_ids: Map.get(socket.assigns, :streamed_dom_ids, MapSet.new()),
         dom_prefix: dom_prefix,
         page_title:
           if(is_nil(session_id), do: "Workbench", else: PageTitle.session(nil, session_id)),
@@ -125,6 +130,7 @@ defmodule HWeb.SessionLive.State do
         from_inbox?: params["from"] == "inbox",
         review_file: nil,
         inbox_filter: InboxFilter.from_params(params),
+        subscribed_sid: nil,
         subscribed_cid: nil,
         catalog: CatalogState.new(),
         catalog_subscribed?: false,
@@ -185,14 +191,13 @@ defmodule HWeb.SessionLive.State do
       )
       |> assign_model_groups(models)
       |> sync_derived_assigns()
-      |> allow_upload(:attachment, ComposerAttachment.upload_options())
-      |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
+      |> maybe_init_chat_transcript(host_chat_transcript?, dom_prefix)
       |> load_catalog()
 
     if is_binary(session_id) and session_id != "" do
       load_initial(socket, session_id, url_cid)
     else
-      stream(socket, :entries, [], reset: true)
+      maybe_reset_entries_stream(socket, [])
     end
   end
 
@@ -232,11 +237,12 @@ defmodule HWeb.SessionLive.State do
   def clear_active_session(socket) do
     socket
     |> unsubscribe_current()
-    |> Composer.reset_composer()
+    |> maybe_reset_composer()
     |> assign(
       session_id: nil,
       conversation_id: "1",
       url_conversation_id: nil,
+      subscribed_sid: nil,
       session: nil,
       session_parent: nil,
       conversations: [],
@@ -269,7 +275,7 @@ defmodule HWeb.SessionLive.State do
       has_more: false,
       run_active?: false
     )
-    |> stream(:entries, [], reset: true)
+    |> maybe_reset_entries_stream([])
     |> recompute_catalog_assigns()
   end
 
@@ -313,7 +319,7 @@ defmodule HWeb.SessionLive.State do
         next_socket =
           socket
           |> unsubscribe_current()
-          |> Composer.reset_composer()
+          |> maybe_reset_composer()
           |> assign(
             session_id: sid,
             conversation_id: cid,
@@ -369,7 +375,7 @@ defmodule HWeb.SessionLive.State do
 
     socket
     |> unsubscribe_current()
-    |> Composer.reset_composer()
+    |> maybe_reset_composer()
     |> assign(
       session_id: session_id,
       conversation_id: cid,
@@ -425,7 +431,7 @@ defmodule HWeb.SessionLive.State do
 
     socket
     |> unsubscribe_current()
-    |> Composer.reset_composer()
+    |> maybe_reset_composer()
     |> assign(
       conversation_id: cid,
       agent_modal: %AgentModal{agent_modal | provider_filter: nil},
@@ -447,6 +453,7 @@ defmodule HWeb.SessionLive.State do
 
   @doc "Re-streams the active transcript entries (for example when Inbox query params change)."
   @spec restream_entries(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def restream_entries(%{assigns: %{host_chat_transcript?: false}} = socket), do: socket
   def restream_entries(%{assigns: %{session_id: nil}} = socket), do: socket
 
   def restream_entries(socket) do
@@ -622,12 +629,12 @@ defmodule HWeb.SessionLive.State do
   @doc "Unsubscribes from the currently subscribed conversation stream, if any."
   @spec unsubscribe_current(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def unsubscribe_current(socket) do
-    sid = socket.assigns[:session_id]
+    sid = socket.assigns[:subscribed_sid] || socket.assigns[:session_id]
     cid = socket.assigns[:subscribed_cid]
 
     if not is_nil(sid) and not is_nil(cid) do
       Backend.unsubscribe_conversation(sid, cid)
-      assign(socket, :subscribed_cid, nil)
+      assign(socket, subscribed_sid: nil, subscribed_cid: nil)
     else
       socket
     end
@@ -842,13 +849,6 @@ defmodule HWeb.SessionLive.State do
         )
       end
 
-    primary_chat_pane_id =
-      if Map.get(a, :embedded_pane?, false) do
-        nil
-      else
-        Workbench.primary_chat_pane_id(workspace, a.session_id, a.conversation_id)
-      end
-
     running_context_dom_id =
       if Map.get(a, :embedded_pane?, false) do
         Map.get(a, :dom_prefix, "") <> "running-context-pane"
@@ -863,8 +863,8 @@ defmodule HWeb.SessionLive.State do
       show_running_context_pane?: show_context_pane?,
       session_tags: tags,
       sidebar_context: build_sidebar_context(a),
-      pane_titles: pane_titles,
-      primary_chat_pane_id: primary_chat_pane_id,
+      pane_titles:
+        if(a[:pane_titles] == pane_titles, do: a[:pane_titles] || pane_titles, else: pane_titles),
       selected_preview_path: Workbench.selected_preview_path(workspace, a.review_file),
       usage_summary: UsageDisplay.summary(a.usage),
       usage_details: UsageDisplay.details(a.usage),
@@ -888,7 +888,7 @@ defmodule HWeb.SessionLive.State do
             )
         ),
       review_link_fn:
-        if(not has_session? or Map.get(a, :embedded_pane?, false),
+        if(not has_session?,
           do: nil,
           else:
             build_review_link_fn(a.session_id, a.inbox_filter, a.from_inbox?, a.conversation_id)
@@ -958,11 +958,13 @@ defmodule HWeb.SessionLive.State do
     assign(socket, :open_reply_by_default?, empty_transcript?)
   end
 
+  defp restream_subagent_rows(%{assigns: %{host_chat_transcript?: false}} = socket), do: socket
+
   defp restream_subagent_rows(socket) do
     case Map.get(socket.assigns, :transcript) do
       %Transcript{subagent_rows: rows} when map_size(rows) > 0 ->
         Enum.reduce(rows, socket, fn {_id, row}, acc ->
-          stream_insert(acc, :entries, row, update_only: true)
+          reinsert_subagent_row(acc, row)
         end)
 
       _ ->
@@ -986,23 +988,41 @@ defmodule HWeb.SessionLive.State do
   # a provisional result-only card if its earlier call is loaded later.
   defp stream_transcript_rows(socket, rows, transcript, opts \\ [])
 
+  defp stream_transcript_rows(
+         %{assigns: %{host_chat_transcript?: false}} = socket,
+         _rows,
+         _t,
+         _o
+       ),
+       do: socket
+
   defp stream_transcript_rows(socket, rows, transcript, opts) when is_list(opts) do
     before = socket.assigns.transcript.subagent_rows
     current = transcript.subagent_rows
 
     case {before, current} do
       {same, same} ->
-        stream(socket, :entries, rows, opts)
+        socket
+        |> track_streamed_rows(rows)
+        |> stream(:entries, rows, opts)
 
       _ ->
         before
         |> Enum.reduce(socket, fn {id, previous}, acc ->
           case Map.fetch(current, id) do
-            :error -> stream_delete(acc, :entries, previous)
-            {:ok, ^previous} -> acc
-            {:ok, row} -> stream_insert(acc, :entries, row, update_only: true)
+            :error ->
+              acc
+              |> untrack_streamed_row(previous)
+              |> stream_delete(:entries, previous)
+
+            {:ok, ^previous} ->
+              acc
+
+            {:ok, row} ->
+              reinsert_subagent_row(acc, row)
           end
         end)
+        |> track_streamed_rows(rows)
         |> stream(:entries, rows, opts)
     end
   end
@@ -1025,17 +1045,21 @@ defmodule HWeb.SessionLive.State do
           socket
       end
 
-    Enum.reduce(socket.assigns.transcript.subagent_rows, socket, fn {_, row}, acc ->
-      child_id = row["subagent"].child_id
-      old = previous[child_id]
-      new = catalog.by_id[child_id]
+    if Map.get(socket.assigns, :host_chat_transcript?, true) do
+      Enum.reduce(socket.assigns.transcript.subagent_rows, socket, fn {_, row}, acc ->
+        child_id = row["subagent"].child_id
+        old = previous[child_id]
+        new = catalog.by_id[child_id]
 
-      if (old && {old.title, old.attention}) != (new && {new.title, new.attention}) do
-        stream_insert(acc, :entries, row, update_only: true)
-      else
-        acc
-      end
-    end)
+        if (old && {old.title, old.attention}) != (new && {new.title, new.attention}) do
+          reinsert_subagent_row(acc, row)
+        else
+          acc
+        end
+      end)
+    else
+      socket
+    end
   end
 
   defp sync_current_session_from_catalog(socket) do
@@ -1126,7 +1150,7 @@ defmodule HWeb.SessionLive.State do
       |> recompute_catalog_assigns()
       |> sync_open_reply_default()
 
-    if cwd_missing? do
+    if cwd_missing? and Map.get(socket.assigns, :host_chat_transcript?, true) do
       DirectoryPicker.init_directory_picker(socket, session)
     else
       socket
@@ -1156,10 +1180,10 @@ defmodule HWeb.SessionLive.State do
         case Transcript.apply_snapshot(t0, bin) do
           {:ok, entries, next_t} ->
             socket
-            |> assign(subscribed_cid: cid, error_banner: nil)
+            |> assign(subscribed_sid: session_id, subscribed_cid: cid, error_banner: nil)
             |> apply_transcript(next_t)
             |> maybe_hydrate_open_utility_panes()
-            |> stream(:entries, entries, reset: true)
+            |> maybe_reset_entries_stream(entries)
 
           {:error, reason} ->
             assign(socket, :error_banner, format_error(reason))
@@ -1206,12 +1230,89 @@ defmodule HWeb.SessionLive.State do
 
         socket
         |> apply_transcript(next_t)
-        |> stream(:entries, rows, reset: true)
+        |> maybe_reset_entries_stream(rows)
 
       {:error, reason} ->
         socket
         |> assign(:error_banner, format_error(reason))
-        |> stream(:entries, [], reset: true)
+        |> maybe_reset_entries_stream([])
     end
   end
+
+  defp maybe_init_chat_transcript(socket, true, dom_prefix) do
+    socket
+    |> allow_upload(:attachment, ComposerAttachment.upload_options())
+    |> stream_configure(:entries, dom_id: &"#{dom_prefix}entry-#{&1["id"]}")
+  end
+
+  defp maybe_init_chat_transcript(socket, false, _dom_prefix), do: socket
+
+  defp maybe_reset_entries_stream(%{assigns: %{host_chat_transcript?: false}} = socket, _rows),
+    do: socket
+
+  defp maybe_reset_entries_stream(%{assigns: %{has_mounted?: false}} = socket, rows) do
+    socket
+    |> assign(:has_mounted?, true)
+    |> assign(:streamed_dom_ids, rows_dom_ids(socket.assigns.dom_prefix, rows))
+    |> stream(:entries, rows, [])
+  end
+
+  defp maybe_reset_entries_stream(%{assigns: %{embedded_pane?: true}} = socket, rows) do
+    # Delete only previously streamed DOM IDs not in `rows` instead of `reset: true`:
+    # Phoenix.LiveViewTest's ClientProxy retains `:stream` metadata in `child.rendered`
+    # and re-applies `reset: true` / `deleteIds` against `html_before` whenever the parent patches!
+    new_ids = rows_dom_ids(socket.assigns.dom_prefix, rows)
+    stale_ids = MapSet.difference(socket.assigns.streamed_dom_ids, new_ids)
+
+    socket =
+      Enum.reduce(stale_ids, socket, fn dom_id, acc ->
+        stream_delete_by_dom_id(acc, :entries, dom_id)
+      end)
+
+    socket
+    |> assign(:streamed_dom_ids, new_ids)
+    |> stream(:entries, rows, [])
+  end
+
+  defp maybe_reset_entries_stream(socket, rows) do
+    socket
+    |> assign(:streamed_dom_ids, rows_dom_ids(socket.assigns.dom_prefix, rows))
+    |> stream(:entries, rows, reset: true)
+  end
+
+  defp rows_dom_ids(prefix, rows) do
+    MapSet.new(rows, &"#{prefix}entry-#{&1["id"]}")
+  end
+
+  defp track_streamed_rows(socket, []), do: socket
+
+  defp track_streamed_rows(socket, rows) do
+    next_ids =
+      Enum.reduce(rows, socket.assigns.streamed_dom_ids, fn row, acc ->
+        MapSet.put(acc, "#{socket.assigns.dom_prefix}entry-#{row["id"]}")
+      end)
+
+    assign(socket, :streamed_dom_ids, next_ids)
+  end
+
+  defp untrack_streamed_row(socket, row) do
+    dom_id = "#{socket.assigns.dom_prefix}entry-#{row["id"]}"
+    assign(socket, :streamed_dom_ids, MapSet.delete(socket.assigns.streamed_dom_ids, dom_id))
+  end
+
+  defp reinsert_subagent_row(socket, row) do
+    dom_id = "#{socket.assigns.dom_prefix}entry-#{row["id"]}"
+
+    if MapSet.member?(socket.assigns.streamed_dom_ids, dom_id) do
+      stream_insert(socket, :entries, row)
+    else
+      socket
+    end
+  end
+
+  defp maybe_reset_composer(%{assigns: %{host_chat_transcript?: false}} = socket) do
+    assign(socket, composer_text: "", attachment_error: nil)
+  end
+
+  defp maybe_reset_composer(socket), do: Composer.reset_composer(socket)
 end

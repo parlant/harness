@@ -15,7 +15,7 @@ defmodule HWeb.SessionLive.Composer do
     ]
 
   alias HWeb.{Backend, ComposerAttachment, InboxFilter, SlashCommands, Transcript}
-  alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State, Workbench}
+  alias HWeb.SessionLive.{Commands, DirectoryPicker, ForkEdit, State}
 
   @doc "True when the current session is an untouched root with no transcript or tasks."
   @spec empty_root_session?(Phoenix.LiveView.Socket.t()) :: boolean()
@@ -368,27 +368,17 @@ defmodule HWeb.SessionLive.Composer do
               |> State.sync_derived_assigns()
               |> clear_composer_and_draft(preserve_saved?: true)
 
-            if Map.get(socket.assigns, :embedded_pane?, false) do
-              Workbench.notify_parent_open_session(socket, %{
-                session_id: new_sid,
-                conversation_id: "1",
-                position: "tab"
-              })
-
-              {:noreply, socket}
-            else
-              {:noreply,
-               socket
-               |> State.unsubscribe_current()
-               |> push_navigate(
-                 to:
-                   InboxFilter.session_path(
-                     new_sid,
-                     socket.assigns.inbox_filter,
-                     socket.assigns.from_inbox?
-                   )
-               )}
-            end
+            {:noreply,
+             socket
+             |> State.unsubscribe_current()
+             |> push_navigate(
+               to:
+                 InboxFilter.session_path(
+                   new_sid,
+                   socket.assigns.inbox_filter,
+                   socket.assigns.from_inbox?
+                 )
+             )}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}

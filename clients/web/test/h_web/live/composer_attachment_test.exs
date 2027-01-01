@@ -9,8 +9,8 @@ defmodule HWeb.ComposerAttachmentTest do
   setup ctx do
     {:ok, %{session: session}} = Backend.create_session(%{"cwd" => ctx.projects_dir})
     conn = log_in_owner(ctx.conn, ctx.owner_token)
-    {:ok, view, _html} = live(conn, ~p"/sessions/#{session.session_id}")
-    %{view: view, sid: session.session_id}
+    {:ok, wb_view, _html} = live(conn, ~p"/sessions/#{session.session_id}")
+    %{view: chat_child(wb_view), wb_view: wb_view, sid: session.session_id}
   end
 
   test "previews a screenshot, then commits it once with the message on Send", ctx do
@@ -273,7 +273,8 @@ defmodule HWeb.ComposerAttachmentTest do
     upload = attachment(ctx.view, "notes.txt", "Only for the root", "text/plain")
     render_upload(upload, "notes.txt")
     assert has_element?(ctx.view, ".composer-attachment", "notes.txt")
-    render_patch(ctx.view, ~p"/sessions/#{ctx.sid}/conversations/#{cid}")
+    render_patch(ctx.wb_view, ~p"/sessions/#{ctx.sid}/conversations/#{cid}")
+    _ = :sys.get_state(ctx.view.pid)
     refute has_element?(ctx.view, ".composer-attachment")
     render_submit(ctx.view, "submit", %{"destination" => "#{ctx.sid}:1", "content" => "Stale"})
     assert Fake.requests(ctx.fake) == []

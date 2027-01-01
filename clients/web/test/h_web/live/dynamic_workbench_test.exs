@@ -521,7 +521,8 @@ defmodule HWeb.DynamicWorkbenchTest do
     refute has_element?(view, "#wb-pane-files")
     refute has_element?(view, "#wb-pane-preview")
 
-    view |> form("#composer-form", %{content: "/review"}) |> render_submit()
+    chat_child(view) |> form("#composer-form", %{content: "/review"}) |> render_submit()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#wb-pane-files[data-pane-kind=file_browser]")
     assert has_element?(view, "#wb-pane-preview[data-pane-kind=file_preview]")
   end
@@ -574,7 +575,7 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     Fake.push_step(ctx.fake, {:reply, [], %{content: "Opened ABC.md in the preview pane."}})
 
-    view |> form("#composer-form", %{content: "Open ABC.md"}) |> render_submit()
+    chat_child(view) |> form("#composer-form", %{content: "Open ABC.md"}) |> render_submit()
 
     await_commit_containing("Opened ABC.md in the preview pane.")
     _ = :sys.get_state(view.pid)
@@ -1068,7 +1069,8 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     # /help opens the slash_help workbench pane instead of a legacy <dialog>
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
-    view |> form("#composer-form", %{content: "/help"}) |> render_submit()
+    chat_child(view) |> form("#composer-form", %{content: "/help"}) |> render_submit()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#wb-pane-slash-help[data-pane-kind=slash_help]")
     assert has_element?(view, "#slash-commands-help #slash-commands-help-list")
     refute has_element?(view, "dialog#slash-commands-help")
@@ -1378,23 +1380,20 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert sec_child != nil
     assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary branch 2")
 
-    # Open /tree inside the embedded secondary session and click "Switch to #1" —
-    # switches in-place without hijacking the parent URL!
+    # Open /tree inside the embedded chat pane -> opens the real workbench session_tree pane!
+    # Clicking "Switch to #1" switches in-place without hijacking the parent URL!
     sec_child
     |> form("##{sec_prefix}composer-form", %{content: "/tree"})
     |> render_submit()
 
-    assert has_element?(
-             sec_child,
-             ~s(##{sec_prefix}session-tree-list button[phx-click="tree_switch_conversation"][phx-value-cid="1"])
-           )
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#wb-pane-session-tree[data-pane-kind=session_tree]")
 
-    sec_child
-    |> element(
-      ~s(##{sec_prefix}session-tree-list button[phx-click="tree_switch_conversation"][phx-value-cid="1"])
-    )
+    view
+    |> element(~s(#session-tree-list a[href="/sessions/#{sec_sess.session_id}/conversations/1"]))
     |> render_click()
 
+    _ = :sys.get_state(sec_child.pid)
     assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary branch 1")
 
     # Trigger open_embedded_session from the embedded pane -> opens child_sess in parent workbench!
@@ -1408,9 +1407,10 @@ defmodule HWeb.DynamicWorkbenchTest do
     _ = :sys.get_state(view.pid)
     assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{child_pane_id}"]))
 
-    # Committing a message on the primary session (whose pre-0.13 snapshot/commit lacks "workspace")
+    # Committing a message on the first chat session (whose pre-0.13 snapshot/commit lacks "workspace")
     # preserves the local workbench tabs instead of resetting to WorkspaceLayout.default()!
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    main_chat = chat_child(view)
 
     assert {:ok, _} =
              Daemon.execute_command(
@@ -1425,8 +1425,9 @@ defmodule HWeb.DynamicWorkbenchTest do
                ctx.daemon_opts
              )
 
+    _ = :sys.get_state(main_chat.pid)
     _ = :sys.get_state(view.pid)
-    assert has_element?(view, "#entries-stream", "Parent note")
+    assert has_element?(main_chat, "#entries-stream", "Parent note")
     assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{sec_pane_id}"]))
     assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="#{child_pane_id}"]))
   end
@@ -1702,11 +1703,12 @@ defmodule HWeb.DynamicWorkbenchTest do
     right_dom_id = "wb-chat-live-" <> String.replace(right_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
     right_prefix = "emb-" <> String.replace(right_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
 
-    left_child = find_live_child(split_view, "wb-chat-live-chat")
+    # Both left ("chat") and right ("chat:...") panes are uniform EmbeddedSessionLive peers!
+    left_child = chat_child(split_view, "chat")
     right_child = find_live_child(split_view, right_dom_id)
     assert left_child != nil
     assert right_child != nil
-    assert has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 1")
+    assert has_element?(left_child, "#entries-stream", "Same-session branch 1")
     assert has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 2")
 
     split_view
@@ -1728,15 +1730,17 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 3")
     refute has_element?(right_child, "##{right_prefix}entries-stream", "Same-session branch 2")
 
-    # Left "chat" pane stayed on branch #1 undisturbed!
+    # Left "chat" peer stayed on branch #1 with the exact same PID undisturbed!
+    assert chat_child(split_view, "chat").pid == left_child.pid
+
     assert has_element?(
              split_view,
              ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title),
              "Chat"
            )
 
-    assert has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 1")
-    refute has_element?(left_child, "#emb-chat-entries-stream", "Same-session branch 3")
+    assert has_element?(left_child, "#entries-stream", "Same-session branch 1")
+    refute has_element?(left_child, "#entries-stream", "Same-session branch 3")
   end
 
   test "top app-bar session title toggle retargets running-context-pane across active tabs and embedded chat panes",
@@ -1911,6 +1915,162 @@ defmodule HWeb.DynamicWorkbenchTest do
     refute has_element?(view, "#wb-fb-files-files", "Loading files…")
     assert has_element?(view, "#wb-fb-files-files", "README.md")
     assert has_element?(view, "#wb-fb-files-files", "lib")
+  end
+
+  test "all chat panes are uniform EmbeddedSessionLive peers whose PIDs and DOM stay mounted across focus transitions",
+       ctx do
+    {:ok, %{session: sess_a}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "alpha-main"}, ctx.daemon_opts)
+
+    {:ok, %{session: sess_b}} =
+      Daemon.create_session(%{cwd: ctx.projects_dir, title: "beta-side"}, ctx.daemon_opts)
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_a.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-alpha",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Alpha initial message"}
+               },
+               ctx.daemon_opts
+             )
+
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_b.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "seed-beta",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Beta initial message"}
+               },
+               ctx.daemon_opts
+             )
+
+    conn = log_in_owner(ctx.conn, ctx.owner_token)
+    {:ok, view, _} = live(conn, ~p"/sessions/#{sess_a.session_id}/conversations/1?wb=no-flash-2s")
+    render_hook(view, "wb_reset_layout", %{})
+
+    alpha_child = chat_child(view, "chat")
+    assert alpha_child != nil
+    alpha_pid = alpha_child.pid
+
+    # Type an unsent draft in "chat" (sess_a).
+    alpha_child |> form("#composer-form", %{"content" => "Alpha unsent draft"}) |> render_change()
+    assert has_element?(alpha_child, "#prompt-input", "Alpha unsent draft")
+    assert has_element?(alpha_child, "#entries-stream", "Alpha initial message")
+
+    # Open sess_b side-by-side (which immediately focuses sess_b's pane).
+    view
+    |> element(
+      ~s(#session-sidebar-inbox-tree button[phx-click="wb_open_session_pane"][phx-value-session_id="#{sess_b.session_id}"][phx-value-position="right"])
+    )
+    |> render_click()
+
+    sec_pane_id = "chat:#{sess_b.session_id}"
+    sec_prefix = "emb-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
+
+    beta_child = chat_child(view, sec_pane_id)
+    assert beta_child != nil
+    beta_pid = beta_child.pid
+    assert has_element?(beta_child, "##{sec_prefix}entries-stream", "Beta initial message")
+
+    # CRITICAL: "chat" peer process was NEVER unmounted, restarted, or swapped!
+    assert chat_child(view, "chat").pid == alpha_pid
+    assert Process.alive?(alpha_pid)
+    assert has_element?(alpha_child, "#entries-stream", "Alpha initial message")
+    assert has_element?(alpha_child, "#prompt-input", "Alpha unsent draft")
+
+    # Meanwhile, WorkbenchLive's top app bar and contextual panes track focused sess_b ("beta-side").
+    assert has_element?(view, "#session-app-bar .app-bar-title", "beta-side")
+
+    assert has_element?(
+             view,
+             ~s(#session-workbench[data-active-session-id="#{sess_b.session_id}"])
+           )
+
+    # Live commits arriving on unfocused sess_a stream directly into alpha_child in real time!
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_a.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "bg-alpha",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Alpha background live update"}
+               },
+               ctx.daemon_opts
+             )
+
+    _ = :sys.get_state(alpha_child.pid)
+    assert has_element?(alpha_child, "#entries-stream", "Alpha background live update")
+
+    # Live commits arriving on focused sess_b update BOTH beta_child AND WorkbenchLive contextual chrome!
+    assert {:ok, _} =
+             Daemon.execute_command(
+               sess_b.session_id,
+               %{
+                 "version" => 1,
+                 "request_id" => "fg-beta",
+                 "conversation_id" => 1,
+                 "command" => "submit",
+                 "args" => %{"type" => "write", "content" => "Beta active context update"}
+               },
+               ctx.daemon_opts
+             )
+
+    _ = :sys.get_state(beta_child.pid)
+    _ = :sys.get_state(view.pid)
+
+    assert has_element?(beta_child, "##{sec_prefix}entries-stream", "Beta active context update")
+    assert has_element?(view, "#app-bar-title-toggle", "beta-side")
+
+    # Switching focus back and forth between the two chat panes keeps BOTH peer PIDs alive and untouched!
+    render_hook(view, "wb_focus_pane", %{"pane_id" => "chat"})
+    assert chat_child(view, "chat").pid == alpha_pid
+    assert chat_child(view, sec_pane_id).pid == beta_pid
+    assert has_element?(view, "#session-app-bar .app-bar-title", "alpha-main")
+    assert has_element?(alpha_child, "#prompt-input", "Alpha unsent draft")
+
+    render_hook(view, "wb_focus_pane", %{"pane_id" => sec_pane_id})
+    assert chat_child(view, "chat").pid == alpha_pid
+    assert chat_child(view, sec_pane_id).pid == beta_pid
+    assert has_element?(view, "#session-app-bar .app-bar-title", "beta-side")
+    assert has_element?(alpha_child, "#prompt-input", "Alpha unsent draft")
+
+    # Contextual sidebar tag mutation while sess_b is focused edits sess_b (not sess_a),
+    # while submitting alpha_child's composer sends directly to sess_a!
+    render_hook(view, "add_session_tags", %{"tags" => "focused-beta"})
+
+    assert {:ok, %{session: %{tags: ["focused-beta"]}}} =
+             Daemon.get_session_detail(sess_b.session_id, ctx.daemon_opts)
+
+    assert {:ok, %{session: %{tags: []}}} =
+             Daemon.get_session_detail(sess_a.session_id, ctx.daemon_opts)
+
+    alpha_child
+    |> form("#composer-form", %{"content" => "/name alpha-renamed"})
+    |> render_submit()
+
+    assert {:ok, %{session: %{title: "alpha-renamed"}}} =
+             Daemon.get_session_detail(sess_a.session_id, ctx.daemon_opts)
+
+    assert {:ok, %{session: %{title: "beta-side"}}} =
+             Daemon.get_session_detail(sess_b.session_id, ctx.daemon_opts)
+
+    # Freshly mounting at /?wb=no-flash-2s mounts both peer chat panes cleanly with sess_b active!
+    {:ok, remounted, _} = live(conn, ~p"/?wb=no-flash-2s")
+    remounted_alpha = chat_child(remounted, "chat")
+    remounted_beta = chat_child(remounted, sec_pane_id)
+    assert remounted_alpha != nil
+    assert remounted_beta != nil
+    assert has_element?(remounted, "#session-app-bar .app-bar-title", "beta-side")
+    assert has_element?(remounted_alpha, "#entries-stream", "Alpha background live update")
   end
 
   defp await_commit_containing(substring) when is_binary(substring) do

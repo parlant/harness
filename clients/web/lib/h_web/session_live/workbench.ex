@@ -7,10 +7,16 @@ defmodule HWeb.SessionLive.Workbench do
   and daemon persistence to `HWeb.SessionLive.Workbench.Sync`.
   """
 
+  use Phoenix.VerifiedRoutes,
+    endpoint: HWeb.Endpoint,
+    router: HWeb.Router,
+    statics: HWeb.static_paths()
+
   import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.LiveView, only: [connected?: 1, push_patch: 2]
 
   alias H.{Schema, WorkspaceLayout, WorkspacePresets}
-  alias HWeb.{Backend, CatalogState, DynamicWorkbench, PageTitle, ReviewPath}
+  alias HWeb.{Backend, CatalogState, DynamicWorkbench, InboxFilter, PageTitle, ReviewPath}
   alias HWeb.SessionLive.{Commands, State}
   alias HWeb.SessionLive.Workbench.Sync
 
@@ -25,56 +31,58 @@ defmodule HWeb.SessionLive.Workbench do
   defdelegate unsubscribe_workbench(socket), to: Sync
   defdelegate subscribe_embedded_chat(socket, pane_id), to: Sync
   defdelegate reply_embedded_chat_target(socket, child_pid, pane_id), to: Sync
-  defdelegate sync_embedded_chat_target(socket, pane_id, target_sid, target_cid), to: Sync
+
+  defdelegate sync_embedded_chat_target(
+                socket,
+                pane_id,
+                target_sid,
+                target_cid,
+                from_inbox? \\ nil,
+                inbox_filter \\ nil
+              ),
+              to: Sync
+
+  defdelegate broadcast_embedded_chat_targets(socket), to: Sync
+  defdelegate broadcast_to_chat_pane(socket, pane_id, msg), to: Sync
   defdelegate bind_url_session(socket, session_id, conversation_id, opts \\ []), to: Sync
   defdelegate apply_workbench_frame(socket, wb_id, seq, json_bin), to: Sync
+  defdelegate sync_active_context_transition(socket, next_sid, next_cid), to: Sync
 
   @doc """
-  Returns `"chat"` when the primary `"chat"` pane is open and bound to the
-  active `{session_id, conversation_id}`, or `nil` when secondary/zero chat
-  panes are active.
+  Returns the DOM prefix (`""` for `"chat"`, `"emb-<safe_id>-"` for any other
+  chat pane ID) so every chat pane instance has collision-free DOM IDs.
   """
-  @spec primary_chat_pane_id(map() | nil, String.t() | nil, String.t() | nil) :: String.t() | nil
-  def primary_chat_pane_id(_workspace, nil, _cid), do: nil
-  def primary_chat_pane_id(_workspace, "", _cid), do: nil
+  @spec chat_dom_prefix(String.t() | nil) :: String.t()
+  def chat_dom_prefix("chat"), do: ""
+  def chat_dom_prefix(nil), do: ""
 
-  def primary_chat_pane_id(%{"panes" => panes}, session_id, conversation_id)
-      when is_map(panes) and is_binary(session_id) do
-    cid = conversation_id || "1"
-
-    if chat_pane_matches?(Map.get(panes, "chat"), session_id, cid) do
-      "chat"
-    else
-      nil
-    end
+  def chat_dom_prefix(pane_id) when is_binary(pane_id) do
+    "emb-" <> DynamicWorkbench.dom_safe_id(pane_id) <> "-"
   end
-
-  def primary_chat_pane_id(_workspace, _sid, _cid), do: nil
 
   @doc """
   Returns the DOM ID of the active session/branch's `<.running_context_pane>`
-  (`"running-context-pane"` for the primary `"chat"` pane, `"emb-<safe_id>-running-context-pane"`
-  for an embedded secondary chat pane, or `nil` when no open chat pane matches).
+  (`"running-context-pane"` for `"chat"`, `"emb-<safe_id>-running-context-pane"`
+  for other chat panes, or `nil` when no open chat pane matches).
   """
   @spec active_running_context_dom_id(map() | nil, String.t() | nil, String.t() | nil) ::
           String.t() | nil
   def active_running_context_dom_id(workspace, session_id, conversation_id)
       when is_map(workspace) and is_binary(session_id) and session_id != "" do
-    primary_id = primary_chat_pane_id(workspace, session_id, conversation_id)
-
     case find_matching_open_chat_id(workspace, session_id, conversation_id) do
-      nil ->
-        nil
-
-      ^primary_id ->
-        "running-context-pane"
-
-      pane_id ->
-        "emb-" <> DynamicWorkbench.dom_safe_id(pane_id) <> "-running-context-pane"
+      nil -> nil
+      pane_id -> chat_dom_prefix(pane_id) <> "running-context-pane"
     end
   end
 
   def active_running_context_dom_id(_workspace, _sid, _cid), do: nil
+
+  @doc "Finds the open chat pane ID matching `{session_id, conversation_id}`, if any."
+  @spec find_matching_chat_pane_id(map() | nil, String.t() | nil, String.t() | nil) ::
+          String.t() | nil
+  def find_matching_chat_pane_id(workspace, session_id, conversation_id) do
+    find_matching_open_chat_id(workspace, session_id, conversation_id)
+  end
 
   @doc "Notifies a parent workbench LiveView (when embedded via `live_render/3`) to open a session chat pane."
   @spec notify_parent_open_session(Phoenix.LiveView.Socket.t(), map()) :: :ok
@@ -114,6 +122,30 @@ defmodule HWeb.SessionLive.Workbench do
     :ok
   end
 
+  @doc "Notifies a parent `WorkbenchLive` to open or activate a utility pane (`agent_settings`, `session_tree`, `slash_help`, `tool_inspection`, `file_browser`, `file_preview`, `inbox`)."
+  @spec notify_parent_utility_action(Phoenix.LiveView.Socket.t(), term()) :: boolean()
+  def notify_parent_utility_action(socket, msg) do
+    if is_pid(socket.parent_pid) do
+      send(socket.parent_pid, msg)
+      true
+    else
+      false
+    end
+  end
+
+  @doc "Notifies a parent `WorkbenchLive` to `push_patch` or `push_navigate` on the browser URL."
+  @spec notify_parent_navigate(Phoenix.LiveView.Socket.t(), :patch | :navigate, String.t()) ::
+          boolean()
+  def notify_parent_navigate(socket, mode, to)
+      when mode in [:patch, :navigate] and is_binary(to) do
+    if is_pid(socket.parent_pid) do
+      send(socket.parent_pid, {:workbench_navigate, mode, to})
+      true
+    else
+      false
+    end
+  end
+
   @doc "Returns the initial preset catalog (`%{default_preset_id, presets}`)."
   @spec load_presets() :: %{default_preset_id: String.t(), presets: [map()]}
   def load_presets do
@@ -134,22 +166,6 @@ defmodule HWeb.SessionLive.Workbench do
   end
 
   def pane_visible?(_workspace, _pane_id), do: false
-
-  @doc "Re-streams root-hosted chat entries when the active chat pane transitions from hidden to visible."
-  @spec maybe_restream_primary_chat(Phoenix.LiveView.Socket.t(), map() | nil, map() | nil) ::
-          Phoenix.LiveView.Socket.t()
-  def maybe_restream_primary_chat(socket, prev_ws, next_ws) do
-    next_primary_id = socket.assigns[:primary_chat_pane_id]
-
-    if not Map.get(socket.assigns, :embedded_pane?, false) and
-         is_binary(next_primary_id) and
-         not pane_visible?(prev_ws, next_primary_id) and
-         pane_visible?(next_ws, next_primary_id) do
-      State.restream_entries(socket)
-    else
-      socket
-    end
-  end
 
   @doc "Returns resolved display titles (`%{pane_id => title}`) for open panes, naming chat panes by session/branch."
   @spec pane_titles(map(), map(), map() | nil, {String.t() | nil, String.t() | nil}) :: %{
@@ -239,17 +255,44 @@ defmodule HWeb.SessionLive.Workbench do
         ) :: {:noreply, Phoenix.LiveView.Socket.t()}
   def update_chat_pane_branch(socket, pane_id, session_id, conversation_id)
       when is_binary(pane_id) and is_binary(session_id) and is_binary(conversation_id) do
-    if Map.has_key?(socket.assigns.workspace["panes"] || %{}, pane_id) do
+    panes = socket.assigns.workspace["panes"] || %{}
+
+    if Map.has_key?(panes, pane_id) do
+      was_active? =
+        socket.assigns.workspace["active_pane_id"] == pane_id or
+          session_id == socket.assigns.session_id
+
       socket =
         if session_id == socket.assigns.session_id,
           do: State.refresh_detail(socket),
           else: socket
 
-      execute_workspace_action(socket, %{
-        "action" => "update_pane_params",
-        "pane_id" => pane_id,
-        "params" => %{"session_id" => session_id, "conversation_id" => conversation_id}
-      })
+      {:noreply, next_socket} =
+        execute_workspace_action(socket, %{
+          "action" => "update_pane_params",
+          "pane_id" => pane_id,
+          "params" => %{"session_id" => session_id, "conversation_id" => conversation_id}
+        })
+
+      next_socket =
+        if was_active? and
+             next_socket.assigns[:route_mode] == :session and
+             connected?(next_socket) and
+             next_socket.assigns.session_id == session_id do
+          push_patch(next_socket,
+            to:
+              InboxFilter.session_path(
+                session_id,
+                next_socket.assigns.inbox_filter,
+                next_socket.assigns.from_inbox?,
+                conversation_id
+              )
+          )
+        else
+          next_socket
+        end
+
+      {:noreply, next_socket}
     else
       {:noreply, socket}
     end

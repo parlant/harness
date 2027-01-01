@@ -109,6 +109,9 @@ defmodule HWeb.DynamicWorkbench do
   attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, :any, default: nil
+  attr :socket, :any, default: nil
   slot :pane, required: true
 
   def workspace(assigns) do
@@ -121,10 +124,13 @@ defmodule HWeb.DynamicWorkbench do
     multi_pane? = map_size(panes) > 1 or floating != []
     single_pane? = not multi_pane? and not empty_stage?
 
+    root_has_non_chat? = Enum.any?(tiled_ids, &(get_in(panes, [&1, "kind"]) != "chat"))
+
     assigns =
       assign(assigns,
         panes: panes,
         root: ws["root"],
+        root_slot: if(root_has_non_chat?, do: assigns.pane),
         floating: floating,
         active_pane_id: ws["active_pane_id"],
         tiled_count: length(tiled_ids),
@@ -194,7 +200,10 @@ defmodule HWeb.DynamicWorkbench do
           conversation_id={@conversation_id}
           review_file={@review_file}
           close_review_path={@close_review_path}
-          pane_slot={@pane}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+          socket={@socket}
+          pane_slot={@root_slot}
         />
       </div>
 
@@ -210,7 +219,10 @@ defmodule HWeb.DynamicWorkbench do
           conversation_id={@conversation_id}
           review_file={@review_file}
           close_review_path={@close_review_path}
-          pane_slot={@pane}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+          socket={@socket}
+          pane_slot={if(get_in(@panes, [float_entry["pane_id"], "kind"]) != "chat", do: @pane)}
         />
       </div>
     </div>
@@ -227,12 +239,20 @@ defmodule HWeb.DynamicWorkbench do
   attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
-  attr :pane_slot, :any, required: true
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, :any, default: nil
+  attr :socket, :any, default: nil
+  attr :pane_slot, :any, default: nil
 
   def split_node(%{node: %{"type" => "split"} = node} = assigns) do
     direction = if node["direction"] == "col", do: "col", else: "row"
     ratio = node["ratio"] || 0.5
     orientation = if direction == "row", do: "vertical", else: "horizontal"
+
+    first_ids = collect_tiled_ids(node["first"])
+    second_ids = collect_tiled_ids(node["second"])
+    first_has_non_chat? = Enum.any?(first_ids, &(get_in(assigns.panes, [&1, "kind"]) != "chat"))
+    second_has_non_chat? = Enum.any?(second_ids, &(get_in(assigns.panes, [&1, "kind"]) != "chat"))
 
     assigns =
       assign(assigns,
@@ -241,7 +261,13 @@ defmodule HWeb.DynamicWorkbench do
         ratio: ratio,
         orientation: orientation,
         first_node: node["first"],
-        second_node: node["second"]
+        second_node: node["second"],
+        first_panes: Map.take(assigns.panes, first_ids),
+        first_titles: Map.take(assigns.pane_titles, first_ids),
+        first_slot: if(first_has_non_chat?, do: assigns.pane_slot),
+        second_panes: Map.take(assigns.panes, second_ids),
+        second_titles: Map.take(assigns.pane_titles, second_ids),
+        second_slot: if(second_has_non_chat?, do: assigns.pane_slot)
       )
 
     ~H"""
@@ -255,8 +281,8 @@ defmodule HWeb.DynamicWorkbench do
       <div class="wb-split-first">
         <.split_node
           node={@first_node}
-          panes={@panes}
-          pane_titles={@pane_titles}
+          panes={@first_panes}
+          pane_titles={@first_titles}
           tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
@@ -264,7 +290,10 @@ defmodule HWeb.DynamicWorkbench do
           conversation_id={@conversation_id}
           review_file={@review_file}
           close_review_path={@close_review_path}
-          pane_slot={@pane_slot}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+          socket={@socket}
+          pane_slot={@first_slot}
         />
       </div>
       <div
@@ -286,8 +315,8 @@ defmodule HWeb.DynamicWorkbench do
       <div class="wb-split-second">
         <.split_node
           node={@second_node}
-          panes={@panes}
-          pane_titles={@pane_titles}
+          panes={@second_panes}
+          pane_titles={@second_titles}
           tiled_count={@tiled_count}
           active_pane_id={@active_pane_id}
           single_pane?={@single_pane?}
@@ -295,7 +324,10 @@ defmodule HWeb.DynamicWorkbench do
           conversation_id={@conversation_id}
           review_file={@review_file}
           close_review_path={@close_review_path}
-          pane_slot={@pane_slot}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+          socket={@socket}
+          pane_slot={@second_slot}
         />
       </div>
     </div>
@@ -313,15 +345,24 @@ defmodule HWeb.DynamicWorkbench do
 
     tabs = Enum.filter(raw_tabs, &Map.has_key?(assigns.panes, &1))
     tabs = if tabs == [] and not is_nil(pane), do: [pane_id], else: tabs
+    tab_panes = Map.take(assigns.panes, tabs)
+    tab_titles = Map.take(assigns.pane_titles, tabs)
 
-    assigns = assign(assigns, pane_id: pane_id, pane: pane, tabs: tabs)
+    assigns =
+      assign(assigns,
+        pane_id: pane_id,
+        pane: pane,
+        tabs: tabs,
+        tab_panes: tab_panes,
+        tab_titles: tab_titles
+      )
 
     ~H"""
     <.pane_chrome
       :if={@pane}
       pane={@pane}
-      panes={@panes}
-      pane_titles={@pane_titles}
+      panes={@tab_panes}
+      pane_titles={@tab_titles}
       tabs={@tabs}
       tiled_count={@tiled_count}
       active?={@active_pane_id == @pane_id}
@@ -331,7 +372,10 @@ defmodule HWeb.DynamicWorkbench do
       conversation_id={@conversation_id}
       review_file={@review_file}
       close_review_path={@close_review_path}
-      pane_slot={@pane_slot}
+      from_inbox?={@from_inbox?}
+      inbox_filter={@inbox_filter}
+      socket={@socket}
+      pane_slot={if(@pane["kind"] != "chat", do: @pane_slot)}
     />
     """
   end
@@ -348,7 +392,10 @@ defmodule HWeb.DynamicWorkbench do
   attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
-  attr :pane_slot, :any, required: true
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, :any, default: nil
+  attr :socket, :any, default: nil
+  attr :pane_slot, :any, default: nil
 
   def pane_chrome(assigns) do
     pane = assigns.pane
@@ -385,9 +432,20 @@ defmodule HWeb.DynamicWorkbench do
         end
       end)
 
+    tab_chat_panes =
+      Enum.flat_map(tabs, fn tab_id ->
+        case Map.get(panes, tab_id) do
+          %{"kind" => "chat"} = tab_pane -> [tab_pane]
+          _ -> []
+        end
+      end)
+
+    is_chat_active? = pane["kind"] == "chat"
+
     assigns =
       assign(assigns,
         pane_id: pane_id,
+        is_chat_active?: is_chat_active?,
         title: title,
         tabs: tabs,
         tab_items: tab_items,
@@ -397,7 +455,8 @@ defmodule HWeb.DynamicWorkbench do
         can_close?: can_close?,
         show_header?: show_header?,
         active_review_close_patch?: active_review_close_patch?,
-        tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, pane_id, pane)
+        tab_url: pane_tab_url(assigns.session_id, assigns.conversation_id, pane_id, pane),
+        tab_chat_panes: tab_chat_panes
       )
 
     ~H"""
@@ -530,9 +589,32 @@ defmodule HWeb.DynamicWorkbench do
         </div>
       </header>
 
-      <div class="wb-pane-body">
-        {render_slot(@pane_slot, @pane)}
-      </div>
+      <%= if @is_chat_active? do %>
+        <.chat_tab_host
+          tab_chat_panes={@tab_chat_panes}
+          active_tab_id={@pane_id}
+          socket={@socket}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+        />
+      <% else %>
+        <div class="wb-pane-body">
+          {render_slot(@pane_slot, @pane)}
+          <.chat_tab_host
+            :if={@tab_chat_panes != []}
+            tab_chat_panes={@tab_chat_panes}
+            active_tab_id=""
+            socket={@socket}
+            session_id={@session_id}
+            conversation_id={@conversation_id}
+            from_inbox?={@from_inbox?}
+            inbox_filter={@inbox_filter}
+            hidden_all?={true}
+          />
+        </div>
+      <% end %>
 
       <div :if={not @floating?} class="wb-drop-zones" aria-hidden="true">
         <div class="wb-drop-indicator wb-drop-tab">Add tab</div>
@@ -555,7 +637,10 @@ defmodule HWeb.DynamicWorkbench do
   attr :conversation_id, :string, default: "1"
   attr :review_file, :string, default: nil
   attr :close_review_path, :string, default: nil
-  attr :pane_slot, :any, required: true
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, :any, default: nil
+  attr :socket, :any, default: nil
+  attr :pane_slot, :any, default: nil
 
   def floating_window(assigns) do
     f = assigns.float_entry
@@ -593,8 +678,8 @@ defmodule HWeb.DynamicWorkbench do
     >
       <.pane_chrome
         pane={@pane}
-        panes={@panes}
-        pane_titles={@pane_titles}
+        panes={%{@pane_id => @pane}}
+        pane_titles={Map.take(@pane_titles, [@pane_id])}
         tabs={[@pane_id]}
         active?={@active?}
         single_pane?={false}
@@ -603,12 +688,46 @@ defmodule HWeb.DynamicWorkbench do
         conversation_id={@conversation_id}
         review_file={@review_file}
         close_review_path={@close_review_path}
-        pane_slot={@pane_slot}
+        from_inbox?={@from_inbox?}
+        inbox_filter={@inbox_filter}
+        socket={@socket}
+        pane_slot={if(@pane["kind"] != "chat", do: @pane_slot)}
       />
       <div class="wb-resize-handle wb-resize-e" data-resize="e" aria-hidden="true"></div>
       <div class="wb-resize-handle wb-resize-s" data-resize="s" aria-hidden="true"></div>
       <div class="wb-resize-handle wb-resize-se" data-resize="se" aria-hidden="true"></div>
     </section>
+    """
+  end
+
+  attr :tab_chat_panes, :list, default: []
+  attr :active_tab_id, :string, default: ""
+  attr :socket, :any, default: nil
+  attr :session_id, :string, default: nil
+  attr :conversation_id, :string, default: "1"
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, :any, default: nil
+  attr :hidden_all?, :boolean, default: false
+
+  defp chat_tab_host(assigns) do
+    ~H"""
+    <div class={if(not @hidden_all?, do: "wb-pane-body")} hidden={@hidden_all?}>
+      <div
+        :for={chat_pane <- @tab_chat_panes}
+        id={"wb-chat-slot-" <> dom_safe_id(chat_pane["id"])}
+        class="wb-chat-tab-slot"
+        hidden={@hidden_all? or chat_pane["id"] != @active_tab_id}
+      >
+        <HWeb.SessionLive.PaneComponents.chat_pane
+          pane={chat_pane}
+          socket={@socket}
+          session_id={@session_id}
+          conversation_id={@conversation_id}
+          from_inbox?={@from_inbox?}
+          inbox_filter={@inbox_filter}
+        />
+      </div>
+    </div>
     """
   end
 

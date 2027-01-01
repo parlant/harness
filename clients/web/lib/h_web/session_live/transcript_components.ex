@@ -34,7 +34,7 @@ defmodule HWeb.SessionLive.TranscriptComponents do
       assign(
         assigns,
         :open_session_event,
-        if(assigns.embedded_pane?, do: "open_embedded_session")
+        if(assigns.embedded_pane? and assigns.id_prefix != "", do: "open_embedded_session")
       )
 
     ~H"""

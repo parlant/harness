@@ -99,22 +99,17 @@ defmodule HWeb.SessionLive.Commands do
               do: Composer.clear_composer_and_draft(socket),
               else: socket
 
-          if Map.get(socket.assigns, :embedded_pane?, false) do
-            notify_parent_open_session(socket, sid, "1")
-            {:noreply, assign(socket, :info_banner, "Opened new session #{sid} in a tab.")}
-          else
-            {:noreply,
-             socket
-             |> State.unsubscribe_current()
-             |> push_navigate(
-               to:
-                 InboxFilter.session_path(
-                   sid,
-                   socket.assigns.inbox_filter,
-                   socket.assigns.from_inbox?
-                 )
-             )}
-          end
+          dest =
+            InboxFilter.session_path(
+              sid,
+              socket.assigns.inbox_filter,
+              socket.assigns.from_inbox?
+            )
+
+          {:noreply,
+           socket
+           |> State.unsubscribe_current()
+           |> push_navigate(to: dest)}
 
         {:error, reason} ->
           {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -258,7 +253,7 @@ defmodule HWeb.SessionLive.Commands do
      socket
      |> assign(error_banner: nil, info_banner: nil)
      |> Composer.clear_composer_and_draft()
-     |> open_utility_pane("slash_help", "tab")}
+     |> open_utility_pane(:slash_help, %{})}
   end
 
   def execute_slash_command(socket, cmd, _arg, _request_id) when cmd in ["/tree", "/branches"] do
@@ -272,8 +267,7 @@ defmodule HWeb.SessionLive.Commands do
        tree: %TreeState{tree | error: nil}
      )
      |> Composer.clear_composer_and_draft()
-     |> State.load_session_tree()
-     |> open_utility_pane("session_tree", "tab")}
+     |> open_utility_pane(:session_tree, %{filter: nil})}
   end
 
   def execute_slash_command(socket, "/conv", arg, _request_id) do
@@ -348,8 +342,7 @@ defmodule HWeb.SessionLive.Commands do
        tree: %TreeState{tree | filter: "user-only", error: nil}
      )
      |> Composer.clear_composer_and_draft()
-     |> State.load_session_tree()
-     |> open_utility_pane("session_tree", "tab")}
+     |> open_utility_pane(:session_tree, %{filter: "user-only"})}
   end
 
   def execute_slash_command(socket, "/fork", arg, _request_id) do
@@ -406,18 +399,11 @@ defmodule HWeb.SessionLive.Commands do
           {:ok, %{session: new_session}} ->
             new_sid = new_session.session_id
 
-            if Map.get(socket.assigns, :embedded_pane?, false) do
-              notify_parent_open_session(socket, new_sid, "1")
-              {:noreply, Composer.clear_composer_and_draft(socket)}
-            else
-              {:noreply,
-               socket
-               |> Composer.clear_composer_and_draft()
-               |> State.unsubscribe_current()
-               |> push_navigate(
-                 to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter)
-               )}
-            end
+            {:noreply,
+             socket
+             |> Composer.clear_composer_and_draft()
+             |> State.unsubscribe_current()
+             |> push_navigate(to: InboxFilter.session_path(new_sid, socket.assigns.inbox_filter))}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -454,11 +440,16 @@ defmodule HWeb.SessionLive.Commands do
       |> assign(error_banner: nil, info_banner: nil)
       |> Composer.clear_composer_and_draft()
 
-    Workbench.handle_event(
-      "wb_open_pane",
-      %{"kind" => "inbox", "position" => "right", "ratio" => 0.72},
-      socket
-    )
+    if Map.get(socket.assigns, :embedded_pane?, false) and
+         Workbench.notify_parent_utility_action(socket, {:workbench_open_inbox_pane}) do
+      {:noreply, socket}
+    else
+      Workbench.handle_event(
+        "wb_open_pane",
+        %{"kind" => "inbox", "position" => "right", "ratio" => 0.72},
+        socket
+      )
+    end
   end
 
   def execute_slash_command(socket, "/parent", _arg, _request_id) do
@@ -470,23 +461,13 @@ defmodule HWeb.SessionLive.Commands do
          |> Composer.clear_composer_and_draft()}
 
       parent ->
-        if Map.get(socket.assigns, :embedded_pane?, false) do
-          notify_parent_open_session(
-            socket,
-            parent.session_id,
-            to_string(parent.conversation_id)
-          )
-
-          {:noreply, Composer.clear_composer_and_draft(socket)}
-        else
-          {:noreply,
-           socket
-           |> Composer.clear_composer_and_draft()
-           |> State.unsubscribe_current()
-           |> push_navigate(
-             to: ~p"/sessions/#{parent.session_id}/conversations/#{parent.conversation_id}"
-           )}
-        end
+        {:noreply,
+         socket
+         |> Composer.clear_composer_and_draft()
+         |> State.unsubscribe_current()
+         |> push_navigate(
+           to: ~p"/sessions/#{parent.session_id}/conversations/#{parent.conversation_id}"
+         )}
     end
   end
 
@@ -495,27 +476,40 @@ defmodule HWeb.SessionLive.Commands do
 
     case file do
       "" ->
-        socket
-        |> assign(error_banner: nil, info_banner: nil)
-        |> Composer.clear_composer_and_draft()
-        |> Workbench.open_review_workbench()
+        socket =
+          socket
+          |> assign(error_banner: nil, info_banner: nil)
+          |> Composer.clear_composer_and_draft()
+
+        if Map.get(a, :embedded_pane?, false) and
+             Workbench.notify_parent_utility_action(socket, {:workbench_open_review}) do
+          {:noreply, socket}
+        else
+          Workbench.open_review_workbench(socket)
+        end
 
       path ->
         if ReviewPath.valid?(path) do
-          {:noreply,
-           socket
-           |> assign(error_banner: nil, info_banner: nil)
-           |> Composer.clear_composer_and_draft()
-           |> push_patch(
-             to:
-               InboxFilter.session_path(
-                 a.session_id,
-                 a.inbox_filter,
-                 a.from_inbox?,
-                 a.conversation_id,
-                 path
-               )
-           )}
+          dest =
+            InboxFilter.session_path(
+              a.session_id,
+              a.inbox_filter,
+              a.from_inbox?,
+              a.conversation_id,
+              path
+            )
+
+          socket =
+            socket
+            |> assign(error_banner: nil, info_banner: nil)
+            |> Composer.clear_composer_and_draft()
+
+          if Map.get(a, :embedded_pane?, false) and
+               Workbench.notify_parent_navigate(socket, :patch, dest) do
+            {:noreply, socket}
+          else
+            {:noreply, push_patch(socket, to: dest)}
+          end
         else
           {:noreply,
            assign(socket, error_banner: "Use a workspace-relative file path with /review.")}
@@ -527,9 +521,8 @@ defmodule HWeb.SessionLive.Commands do
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
-     |> State.hydrate_agent_modal(tab: "agent")
      |> Composer.clear_composer_and_draft()
-     |> open_utility_pane("agent_settings", "tab")}
+     |> open_utility_pane(:agent_settings, %{tab: "agent"})}
   end
 
   def execute_slash_command(socket, "/model", model_id, request_id) do
@@ -551,9 +544,8 @@ defmodule HWeb.SessionLive.Commands do
     {:noreply,
      socket
      |> assign(error_banner: nil, info_banner: nil)
-     |> State.hydrate_agent_modal(tab: "agent")
      |> Composer.clear_composer_and_draft()
-     |> open_utility_pane("agent_settings", "tab")}
+     |> open_utility_pane(:agent_settings, %{tab: "agent"})}
   end
 
   def execute_slash_command(socket, "/thinking", arg, request_id) do
@@ -898,21 +890,50 @@ defmodule HWeb.SessionLive.Commands do
     end
   end
 
-  defp notify_parent_open_session(socket, session_id, conversation_id) do
-    Workbench.notify_parent_open_session(socket, %{
-      session_id: session_id,
-      conversation_id: conversation_id,
-      position: "tab"
-    })
+  defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, opts) do
+    pane_id = socket.assigns.embedded_pane_id
+    sid = socket.assigns.session_id
+    cid = socket.assigns.conversation_id
+
+    if Workbench.notify_parent_utility_action(
+         socket,
+         {:workbench_open_utility, pane_id, sid, cid, kind, opts}
+       ) do
+      socket
+    else
+      fallback_open_embedded_panel(socket, kind, opts)
+    end
   end
 
-  defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, _position) do
-    assign(socket, :embedded_panel, kind)
+  defp open_utility_pane(socket, :slash_help, _opts) do
+    Workbench.open_or_activate_pane(socket, %{"kind" => "slash_help", "position" => "tab"})
   end
 
-  defp open_utility_pane(socket, kind, position) do
-    Workbench.open_or_activate_pane(socket, %{"kind" => kind, "position" => position})
+  defp open_utility_pane(socket, :agent_settings, opts) do
+    tab = Map.get(opts, :tab, "agent")
+
+    socket
+    |> State.hydrate_agent_modal(tab: tab)
+    |> Workbench.open_or_activate_pane(%{"kind" => "agent_settings", "position" => "tab"})
   end
+
+  defp open_utility_pane(socket, :session_tree, _opts) do
+    socket
+    |> State.load_session_tree()
+    |> Workbench.open_or_activate_pane(%{"kind" => "session_tree", "position" => "tab"})
+  end
+
+  defp fallback_open_embedded_panel(socket, :slash_help, _opts),
+    do: assign(socket, :embedded_panel, "slash_help")
+
+  defp fallback_open_embedded_panel(socket, :agent_settings, opts),
+    do:
+      socket
+      |> State.hydrate_agent_modal(tab: Map.get(opts, :tab, "agent"))
+      |> assign(:embedded_panel, "agent_settings")
+
+  defp fallback_open_embedded_panel(socket, :session_tree, _opts),
+    do: socket |> State.load_session_tree() |> assign(:embedded_panel, "session_tree")
 
   defp latest_visible_entry_id(socket) do
     case Backend.scan_entries(
@@ -990,18 +1011,11 @@ defmodule HWeb.SessionLive.Commands do
            "stop" => stop?
          }) do
       {:ok, _} ->
-        socket =
-          socket
-          |> Composer.clear_composer_and_draft()
-          |> State.unsubscribe_current()
-
-        if Map.get(socket.assigns, :embedded_pane?, false) do
-          Workbench.notify_parent_close_pane(socket, socket.assigns.embedded_pane_id)
-          {:noreply, socket}
-        else
-          {:noreply,
-           push_navigate(socket, to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
-        end
+        {:noreply,
+         socket
+         |> Composer.clear_composer_and_draft()
+         |> State.unsubscribe_current()
+         |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}

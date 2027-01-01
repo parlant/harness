@@ -129,6 +129,12 @@ defmodule HWeb.ConnCase do
      auth_table: auth_table}
   end
 
+  @doc " Returns the peer `HWeb.EmbeddedSessionLive` child view for `pane_id` (defaulting to `\"chat\"`)."
+  def chat_child(view, pane_id \\ "chat") when is_binary(pane_id) do
+    dom_id = "wb-chat-live-" <> HWeb.DynamicWorkbench.dom_safe_id(pane_id)
+    Phoenix.LiveViewTest.find_live_child(view, dom_id)
+  end
+
   @doc "Authenticates `conn` through `POST /login` using CSRF token and `owner_token`."
   def log_in_owner(conn, owner_token) do
     login_conn = get(conn, "/login")

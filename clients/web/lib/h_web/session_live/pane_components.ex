@@ -1,9 +1,8 @@
 defmodule HWeb.SessionLive.PaneComponents do
   @moduledoc """
   Stateless function components rendering the body of each dynamic workbench
-  pane kind (`"chat"` secondary sessions, `"workspaces"`, `"file_browser"`,
-  `"file_preview"`, `"extension"`, and `"artifact"`) for both `HWeb.SessionLive`
-  and `HWeb.PaneLive`.
+  pane kind (`"chat"`, `"workspaces"`, `"file_browser"`, `"file_preview"`,
+  `"extension"`, and `"artifact"`) for `HWeb.WorkbenchLive` and `HWeb.PaneLive`.
   """
 
   use HWeb, :html
@@ -12,31 +11,14 @@ defmodule HWeb.SessionLive.PaneComponents do
   alias HWeb.Panes.FileBrowserComponent
   alias HWeb.SessionLive.State
 
-  @doc "Returns true when `pane` is the primary root-socket `\"chat\"` pane."
-  @spec primary_chat_pane?(map(), String.t() | nil, String.t() | nil) :: boolean()
-  def primary_chat_pane?(_pane, nil, _conversation_id), do: false
-
-  def primary_chat_pane?(%{"id" => "chat", "params" => params}, session_id, conversation_id)
-      when is_binary(session_id) and session_id != "" and is_map(params) do
-    param_sid = State.non_empty(params["session_id"])
-    param_cid = State.non_empty(params["conversation_id"])
-
-    (is_nil(param_sid) or param_sid == session_id) and
-      (is_nil(param_cid) or param_cid == conversation_id)
-  end
-
-  def primary_chat_pane?(%{"id" => "chat"}, session_id, _conversation_id)
-      when is_binary(session_id) and session_id != "",
-      do: true
-
-  def primary_chat_pane?(_pane, _session_id, _conversation_id), do: false
-
   attr :pane, :map, required: true
   attr :socket, :any, required: true
   attr :session_id, :string, default: nil
   attr :conversation_id, :string, default: "1"
+  attr :from_inbox?, :boolean, default: false
+  attr :inbox_filter, InboxFilter, default: nil
 
-  def secondary_chat_pane(assigns) do
+  def chat_pane(assigns) do
     pane = assigns.pane
     params = pane["params"] || %{}
     pane_id = pane["id"] || "chat"
@@ -49,27 +31,45 @@ defmodule HWeb.SessionLive.PaneComponents do
       State.non_empty(params["conversation_id"]) ||
         if(target_sid == assigns.session_id, do: assigns.conversation_id || "1", else: "1")
 
+    filter_params =
+      if assigns.inbox_filter do
+        assigns.inbox_filter
+        |> InboxFilter.params()
+        |> Map.new(fn {k, v} -> {to_string(k), v} end)
+      else
+        %{}
+      end
+
+    has_target? = is_binary(target_sid) and target_sid != ""
+
+    live_session =
+      if has_target? do
+        %{
+          "embedded_pane" => true,
+          "pane_id" => pane_id,
+          "session_id" => target_sid,
+          "conversation_id" => target_cid,
+          "from_inbox" => assigns.from_inbox?,
+          "inbox_params" => filter_params
+        }
+      end
+
     assigns =
       assign(assigns,
         pane_id: pane_id,
-        target_sid: target_sid,
+        has_target?: has_target?,
         dom_id: "wb-chat-live-" <> DynamicWorkbench.dom_safe_id(pane_id),
-        live_session:
-          if is_binary(target_sid) and target_sid != "" do
-            %{
-              "embedded_pane" => true,
-              "pane_id" => pane_id,
-              "session_id" => target_sid,
-              "conversation_id" => target_cid
-            }
-          end
+        live_session: live_session
       )
 
     ~H"""
-    <%= if @live_session do %>
-      <div id={@dom_id <> "-wrap"} class="wb-embedded-session-wrap" data-chat-pane={@pane_id}>
-        {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
-      </div>
+    <%= if @has_target? do %>
+      <.stable_chat_live_render
+        pane_id={@pane_id}
+        dom_id={@dom_id}
+        socket={@socket}
+        live_session={@live_session}
+      />
     <% else %>
       <div class="wb-pane-empty" data-contextual-empty="chat">
         <p class="muted">
@@ -77,6 +77,19 @@ defmodule HWeb.SessionLive.PaneComponents do
         </p>
       </div>
     <% end %>
+    """
+  end
+
+  attr :pane_id, :string, required: true
+  attr :dom_id, :string, required: true
+  attr :socket, :any, required: true
+  attr :live_session, :map, required: true
+
+  defp stable_chat_live_render(assigns) do
+    ~H"""
+    <div id={@dom_id <> "-wrap"} class="wb-embedded-session-wrap" data-chat-pane={@pane_id}>
+      {live_render(@socket, HWeb.EmbeddedSessionLive, id: @dom_id, session: @live_session)}
+    </div>
     """
   end
 

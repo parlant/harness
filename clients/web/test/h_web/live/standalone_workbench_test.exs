@@ -166,7 +166,9 @@ defmodule HWeb.StandaloneWorkbenchTest do
 
     Fake.push_step(ctx.fake, {:reply, [], %{content: "Opened on Tab B."}})
 
-    tab_b |> form("#composer-form", %{content: "Preview tab_b_only.md"}) |> render_submit()
+    chat_child(tab_b)
+    |> form("#composer-form", %{content: "Preview tab_b_only.md"})
+    |> render_submit()
 
     await_commit_containing("Opened on Tab B.")
     _ = :sys.get_state(tab_b.pid)

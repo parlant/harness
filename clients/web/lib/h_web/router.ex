@@ -45,9 +45,9 @@ defmodule HWeb.Router do
     post("/settings/accounts/keys/remove", AccountKeyController, :remove)
 
     live_session :owner, on_mount: [{HWeb.Auth, :require_owner}] do
-      live("/", SessionLive, :workbench)
-      live("/workbench", SessionLive, :workbench)
-      live("/workbench/:workbench_id", SessionLive, :workbench)
+      live("/", WorkbenchLive, :workbench)
+      live("/workbench", WorkbenchLive, :workbench)
+      live("/workbench/:workbench_id", WorkbenchLive, :workbench)
       live("/workbench/:workbench_id/panes/:pane_id", PaneLive, :show)
       live("/panes/:pane_id", PaneLive, :show)
       live("/workspaces", WorkspaceLive, :index)
@@ -66,8 +66,8 @@ defmodule HWeb.Router do
         :conversation
       )
 
-      live("/sessions/:session_id", SessionLive, :show)
-      live("/sessions/:session_id/conversations/:conversation_id", SessionLive, :conversation)
+      live("/sessions/:session_id", WorkbenchLive, :show)
+      live("/sessions/:session_id/conversations/:conversation_id", WorkbenchLive, :conversation)
       live("/ext/:slug", ExtensionLive, :index)
       live("/ext/:slug/*subpath", ExtensionLive, :show)
     end

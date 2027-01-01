@@ -42,75 +42,76 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     conn = log_in_owner(conn, owner_token)
     {:ok, view, _html} = live(conn, "/sessions/#{sid}")
+    chat = chat_child(view)
 
     # Unknown slash command must never reach the fake provider
-    view
+    chat
     |> form("#composer-form", %{content: "/bogus-cmd"})
     |> render_submit()
 
-    assert has_element?(view, "#session-error-banner", "Unknown command /bogus-cmd")
+    assert has_element?(chat, "#session-error-banner", "Unknown command /bogus-cmd")
     assert Fake.requests(fake) == []
 
     # /thinking high
-    view
+    chat
     |> form("#composer-form", %{content: "/thinking high"})
     |> render_submit()
 
     wait_until(fn -> has_element?(view, "#session-agent .session-agent-effort", "high") end)
-    assert has_element?(view, "#session-info-banner", "Reasoning effort set to high.")
+    assert has_element?(chat, "#session-info-banner", "Reasoning effort set to high.")
 
     # /harness
-    view
+    chat
     |> form("#composer-form", %{content: "/harness"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Harness: coding")
+    assert has_element?(chat, "#session-info-banner", "Harness: coding")
     assert has_element?(view, "#hdr-harness", "harness: coding")
 
     # /approval mutating and /approval
-    view
+    chat
     |> form("#composer-form", %{content: "/approval mutating"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Approval policy set to mutating.")
+    assert has_element?(chat, "#session-info-banner", "Approval policy set to mutating.")
 
-    view
+    chat
     |> form("#composer-form", %{content: "/approval"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Approval policy: mutating")
+    assert has_element?(chat, "#session-info-banner", "Approval policy: mutating")
 
     # /budget turns=3 cost=0.5 and /budget clear
-    view
+    chat
     |> form("#composer-form", %{content: "/budget turns=3 cost=0.5"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Budget set: turns=3, cost=$0.5.")
+    assert has_element?(chat, "#session-info-banner", "Budget set: turns=3, cost=$0.5.")
 
-    view
+    chat
     |> form("#composer-form", %{content: "/budget clear"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Budget cleared.")
+    assert has_element?(chat, "#session-info-banner", "Budget cleared.")
 
     # /approve, /deny, and /abort <task_id> usage/error handling without calling LLM
-    view
+    chat
     |> form("#composer-form", %{content: "/approve"})
     |> render_submit()
 
-    assert has_element?(view, "#session-error-banner", "Usage: /approve <task_id>")
+    assert has_element?(chat, "#session-error-banner", "Usage: /approve <task_id>")
 
-    view
+    chat
     |> form("#composer-form", %{content: "/deny 9999 nope"})
     |> render_submit()
 
-    assert has_element?(view, "#session-error-banner", "Not found")
+    assert has_element?(chat, "#session-error-banner", "Not found")
 
-    view
+    chat
     |> form("#composer-form", %{content: "/abort 9999"})
     |> render_submit()
 
-    assert has_element?(view, "#session-error-banner", "Not found")
+    assert has_element?(chat, "#session-error-banner", "Not found")
     assert Fake.requests(fake) == []
 
     # Open Agent settings pane and configure approval_policy and budget via forms
@@ -142,9 +143,10 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     # Switch back to Chat tab for subsequent slash commands
     view |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn)) |> render_click()
+    chat = chat_child(view)
 
     # /model fake:chat
-    view
+    chat
     |> form("#composer-form", %{content: "/model fake:chat"})
     |> render_submit()
 
@@ -153,32 +155,33 @@ defmodule HWeb.SessionCommandAndTreeTest do
     end)
 
     # /name New Title
-    view
+    chat
     |> form("#composer-form", %{content: "/name New Title"})
     |> render_submit()
 
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, ".app-bar h1", "New Title")
-    assert has_element?(view, "#session-info-banner", "New Title")
+    assert has_element?(chat, "#session-info-banner", "New Title")
 
     # /attention off
-    view
+    chat
     |> form("#composer-form", %{content: "/attention off"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "marked as read")
+    assert has_element?(chat, "#session-info-banner", "marked as read")
     {:ok, detail} = Backend.get_session_detail(sid)
     assert detail.session.needs_attention == false
 
     # /cwd (no arg) shows workspace status
-    view
+    chat
     |> form("#composer-form", %{content: "/cwd"})
     |> render_submit()
 
-    assert has_element?(view, "#session-info-banner", "Workspace: host:")
+    assert has_element?(chat, "#session-info-banner", "Workspace: host:")
 
     # /cwd fork-target (relative path) forks into target_dir and navigates
     {:error, {:live_redirect, %{to: forked_path}}} =
-      view
+      chat
       |> form("#composer-form", %{content: "/cwd fork-target"})
       |> render_submit()
 
@@ -195,7 +198,7 @@ defmodule HWeb.SessionCommandAndTreeTest do
     {:ok, view2, _html} = live(conn, forked_path)
 
     {:error, {:live_redirect, %{to: new_path}}} =
-      view2
+      chat_child(view2)
       |> form("#composer-form", %{content: "/new"})
       |> render_submit()
 
@@ -237,14 +240,17 @@ defmodule HWeb.SessionCommandAndTreeTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, root_view, _} = live(conn, ~p"/sessions/#{sid}/conversations/1")
     {:ok, fork_view, _} = live(conn, ~p"/sessions/#{sid}/conversations/#{fork}")
-    fork_view |> form("#composer-form", %{content: "Unsent fork draft"}) |> render_change()
+    root_chat = chat_child(root_view)
+    fork_chat = chat_child(fork_view)
+    fork_chat |> form("#composer-form", %{content: "Unsent fork draft"}) |> render_change()
 
-    root_view |> form("#composer-form", %{content: "/name Shared\ttitle"}) |> render_submit()
+    root_chat |> form("#composer-form", %{content: "/name Shared\ttitle"}) |> render_submit()
 
-    refute has_element?(root_view, "#session-error-banner")
-    assert has_element?(root_view, "#session-info-banner", ~s(Session renamed to "Shared title".))
+    _ = :sys.get_state(root_view.pid)
+    refute has_element?(root_chat, "#session-error-banner")
+    assert has_element?(root_chat, "#session-info-banner", ~s(Session renamed to "Shared title".))
     assert has_element?(root_view, ".app-bar h1", "Shared title")
-    assert has_element?(root_view, ~s(#transcript-scroll[data-conversation-id="1"]), "Root note")
+    assert has_element?(root_chat, ~s(#transcript-scroll[data-conversation-id="1"]), "Root note")
     wait_until(fn -> has_element?(fork_view, ".app-bar h1", "Shared title") end)
 
     assert {:ok, %{items: [^note]}} = Daemon.scan_entries(sid, 1, %{}, opts)
@@ -255,12 +261,12 @@ defmodule HWeb.SessionCommandAndTreeTest do
     wait_until(fn -> has_element?(fork_view, ".app-bar h1", Path.basename(ctx.projects_dir)) end)
 
     assert has_element?(
-             fork_view,
+             fork_chat,
              ~s(#transcript-scroll[data-conversation-id="#{fork}"]),
              "Root note"
            )
 
-    assert has_element?(fork_view, "#prompt-input", "Unsent fork draft")
+    assert has_element?(fork_chat, "#prompt-input", "Unsent fork draft")
     assert Fake.requests(ctx.fake) == []
   end
 
@@ -281,17 +287,19 @@ defmodule HWeb.SessionCommandAndTreeTest do
 
     conn = log_in_owner(conn, owner_token)
     {:ok, view, _html} = live(conn, "/sessions/#{sid}")
+    chat = chat_child(view)
 
     # Turn 1
-    view |> form("#composer-form", %{content: "Prompt one"}) |> render_submit()
-    wait_until_idle(view, "First reply")
+    chat |> form("#composer-form", %{content: "Prompt one"}) |> render_submit()
+    wait_until_idle(chat, "First reply")
 
     # Turn 2
-    view |> form("#composer-form", %{content: "Prompt two"}) |> render_submit()
-    wait_until_idle(view, "Second reply on main")
+    chat |> form("#composer-form", %{content: "Prompt two"}) |> render_submit()
+    wait_until_idle(chat, "Second reply on main")
 
     # Open /tree via slash command
-    view |> form("#composer-form", %{content: "/tree"}) |> render_submit()
+    chat |> form("#composer-form", %{content: "/tree"}) |> render_submit()
+    _ = :sys.get_state(view.pid)
     assert has_element?(view, "#wb-pane-session-tree[data-pane-kind=session_tree]")
     assert has_element?(view, "#session-tree-panel")
 
@@ -322,12 +330,14 @@ defmodule HWeb.SessionCommandAndTreeTest do
     |> render_click()
 
     assert has_element?(view, "#session-workbench[data-active-pane=chat]")
-    assert_push_event(view, "set_draft", %{text: "Prompt two", open_reply: true})
-    assert has_element?(view, "#fork-edit-banner", "Editing prompt ##{user2.id}")
-    assert has_element?(view, "#fork-edit-banner", "will branch at ##{asst1.id}")
+    chat = chat_child(view)
+    _ = :sys.get_state(chat.pid)
+    assert_push_event(chat, "set_draft", %{text: "Prompt two", open_reply: true})
+    assert has_element?(chat, "#fork-edit-banner", "Editing prompt ##{user2.id}")
+    assert has_element?(chat, "#fork-edit-banner", "will branch at ##{asst1.id}")
 
     # Submit edited prompt -> fork_and_submit creates a new conversation and patches URL
-    view
+    chat
     |> form("#composer-form", %{content: "Prompt two revised"})
     |> render_submit()
 
@@ -337,8 +347,8 @@ defmodule HWeb.SessionCommandAndTreeTest do
              Regex.run(~r"^/sessions/#{Regex.escape(sid)}/conversations/(\d+)$", patched_url)
 
     assert forked_cid != "1"
-    wait_until_idle(view, "Edited branch reply")
-    refute has_element?(view, "#fork-edit-banner")
+    wait_until_idle(chat, "Edited branch reply")
+    refute has_element?(chat, "#fork-edit-banner")
 
     # Open /tree again from header button and verify both branches + sibling branching
     view |> element("#session-tree-button") |> render_click()

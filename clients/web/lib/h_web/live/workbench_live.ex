@@ -1,31 +1,30 @@
-defmodule HWeb.SessionLive do
+defmodule HWeb.WorkbenchLive do
   @moduledoc """
-  LiveView orchestrator for a running or resumed `H` session and conversation branch.
+  Root dynamic tiling workbench LiveView (`/` , `/workbench`, `/workbench/:workbench_id`,
+  `/sessions/:session_id`, and `/sessions/:session_id/conversations/:conversation_id`).
 
-  Owns LiveView socket lifecycle and UI event routing (`mount/3`, `handle_params/3`,
-  `terminate/2`, `handle_info/2`, `handle_event/3`), delegating stream/catalog
-  state management to `HWeb.SessionLive.State`, shared session/composer events to
-  `HWeb.SessionLive.Events`, slash/shell command dispatch to
-  `HWeb.SessionLive.Commands`, composer uploads and fork-edit flows to
-  `HWeb.SessionLive.Composer`, directory recovery to
-  `HWeb.SessionLive.DirectoryPicker`, dynamic workbench layout mutations to
-  `HWeb.SessionLive.Workbench`, and stateless view rendering to cohesive
-  `HWeb.SessionLive.*Components` modules.
+  Coordinates the standalone `H.Workbench` layout and tracks whichever
+  `{session_id, conversation_id}` is currently active so the top app bar and all
+  contextual workbench panes (`sidebar`, `conversations`, `file_browser`,
+  `file_preview`, `agent_settings`, `tool_inspection`, `session_tree`) follow the
+  focused session seamlessly.
+
+  Every `"chat"` pane (`0..N`) is rendered uniformly as an isolated
+  `HWeb.EmbeddedSessionLive` peer (`live_render/3`) with its own conversation
+  stream, `:entries` stream, composer draft, and file upload channel — so no chat
+  pane ever swaps render modes or flashes when focus moves across panes.
   """
 
   use HWeb, :live_view
 
   import HWeb.SessionLive.{
     ChromeComponents,
-    ComposerComponents,
     DialogComponents,
     PaneComponents,
-    SidebarComponents,
-    TranscriptComponents
+    SidebarComponents
   }
 
   alias HWeb.{
-    Activity,
     Backend,
     CatalogState,
     DynamicWorkbench,
@@ -36,35 +35,12 @@ defmodule HWeb.SessionLive do
 
   alias HWeb.SessionLive.{
     Commands,
-    Composer,
-    DirectoryPicker,
     Events,
     State,
     TreeState
   }
 
   alias HWeb.SessionLive.Workbench, as: SessionWorkbench
-
-  @doc false
-  def mount_embedded(%{"session_id" => session_id} = session, socket) do
-    cid = Commands.normalize_cid(session["conversation_id"])
-    pane_id = State.non_empty(session["pane_id"]) || "chat:" <> session_id
-    dom_prefix = "emb-" <> DynamicWorkbench.dom_safe_id(pane_id) <> "-"
-    SessionWorkbench.subscribe_embedded_chat(socket, pane_id)
-
-    socket =
-      State.init_socket(socket, %{
-        session_id: session_id,
-        url_cid: cid,
-        cid: cid,
-        params: %{},
-        embedded_pane?: true,
-        embedded_pane_id: pane_id,
-        dom_prefix: dom_prefix
-      })
-
-    {:ok, socket}
-  end
 
   @impl true
   def mount(%{"session_id" => session_id} = params, _session, socket) do
@@ -85,7 +61,8 @@ defmodule HWeb.SessionLive do
         route_mode: :session,
         embedded_pane?: false,
         embedded_pane_id: nil,
-        dom_prefix: ""
+        dom_prefix: "",
+        host_chat_transcript?: false
       })
 
     {:ok, socket}
@@ -111,7 +88,8 @@ defmodule HWeb.SessionLive do
         route_mode: :workbench,
         embedded_pane?: false,
         embedded_pane_id: nil,
-        dom_prefix: ""
+        dom_prefix: "",
+        host_chat_transcript?: false
       })
 
     {:ok, socket}
@@ -149,14 +127,7 @@ defmodule HWeb.SessionLive do
           State.reset_for_conversation_switch(socket, url_cid)
 
         url_cid == previous_url_cid ->
-          # Query-only patches and catalog updates must not retarget an open transcript.
-          socket = State.recompute_catalog_assigns(socket)
-
-          if {from_inbox?, inbox_filter} != previous_inbox_ctx do
-            State.restream_entries(socket)
-          else
-            socket
-          end
+          State.recompute_catalog_assigns(socket)
 
         is_nil(url_cid) ->
           case Backend.get_session_detail(sid) do
@@ -178,20 +149,26 @@ defmodule HWeb.SessionLive do
     initial_entry? = not socket.assigns.params_handled? or sid != previous_sid
     prev_for_sync = if sid != previous_sid, do: nil, else: previous_review_file
     prev_cid_for_bind = if sid == previous_sid, do: previous_cid
+    inbox_ctx_changed? = {from_inbox?, inbox_filter} != previous_inbox_ctx
 
     socket =
       if socket.redirected do
         socket
       else
-        socket
-        |> assign(:params_handled?, true)
-        |> bind_and_focus_for_params(
-          prev_cid_for_bind,
-          initial_entry?,
-          previous_review_file,
-          next_review_file
-        )
-        |> SessionWorkbench.sync_url_review_file(prev_for_sync, next_review_file)
+        socket =
+          socket
+          |> assign(:params_handled?, true)
+          |> bind_and_focus_for_params(
+            prev_cid_for_bind,
+            initial_entry?,
+            previous_review_file,
+            next_review_file
+          )
+          |> SessionWorkbench.sync_url_review_file(prev_for_sync, next_review_file)
+
+        if inbox_ctx_changed?,
+          do: SessionWorkbench.broadcast_embedded_chat_targets(socket),
+          else: socket
       end
 
     {:noreply, socket}
@@ -284,25 +261,48 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
+  def handle_info({:workbench_open_utility, pane_id, sid, cid, kind, opts}, socket) do
+    socket = ensure_active_context_for_pane(socket, pane_id, sid, cid)
+    {:noreply, apply_child_utility_action(socket, kind, opts)}
+  end
+
+  @impl true
+  def handle_info({:workbench_open_review}, socket) do
+    SessionWorkbench.open_review_workbench(socket)
+  end
+
+  @impl true
+  def handle_info({:workbench_open_inbox_pane}, socket) do
+    SessionWorkbench.handle_event(
+      "wb_open_pane",
+      %{"kind" => "inbox", "position" => "right", "ratio" => 0.72},
+      socket
+    )
+  end
+
+  @impl true
+  def handle_info({:workbench_navigate, :patch, to}, socket) when is_binary(to) do
+    {:noreply, push_patch(socket, to: to)}
+  end
+
+  @impl true
+  def handle_info({:workbench_navigate, :navigate, to}, socket) when is_binary(to) do
+    {:noreply,
+     socket
+     |> State.unsubscribe_current()
+     |> push_navigate(to: to)}
+  end
+
+  @impl true
   def handle_info({:embedded_chat_mounted, child_pid, pane_id}, socket) do
     SessionWorkbench.reply_embedded_chat_target(socket, child_pid, pane_id)
     {:noreply, socket}
   end
 
   @impl true
-  def handle_info({:embedded_chat_target, pane_id, target_sid, target_cid}, socket) do
-    {:noreply,
-     SessionWorkbench.sync_embedded_chat_target(socket, pane_id, target_sid, target_cid)}
-  end
-
-  @impl true
   def handle_info({:workspace_persist_error, reason}, socket) do
     {:noreply, assign(socket, :error_banner, State.format_error(reason))}
   end
-
-  @impl true
-  def handle_event("close_embedded_panel", _params, socket),
-    do: {:noreply, assign(socket, :embedded_panel, nil)}
 
   @impl true
   def handle_event("open_session_tree", params, socket) do
@@ -374,32 +374,10 @@ defmodule HWeb.SessionLive do
 
     socket =
       socket
-      |> return_to_chat_from_tree()
+      |> SessionWorkbench.focus_primary_chat()
       |> Commands.navigate_or_switch_conversation(target_cid)
 
     {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("open_embedded_session", %{"sid" => sid} = params, socket)
-      when is_binary(sid) and sid != "" do
-    cid = Commands.normalize_cid(params["cid"])
-
-    if socket.assigns.embedded_pane? do
-      SessionWorkbench.notify_parent_open_session(socket, %{
-        session_id: sid,
-        conversation_id: cid,
-        position: "tab"
-      })
-
-      {:noreply, socket}
-    else
-      SessionWorkbench.open_session_pane(socket, %{
-        "session_id" => sid,
-        "conversation_id" => cid,
-        "position" => "tab"
-      })
-    end
   end
 
   @impl true
@@ -410,11 +388,38 @@ defmodule HWeb.SessionLive do
   def handle_event("tree_branch_at", %{"entry_id" => entry_id_str} = params, socket) do
     source_cid = Commands.normalize_cid(params["source_cid"] || socket.assigns.conversation_id)
 
-    fork_at_entry(socket, source_cid, entry_id_str, params["request_id"],
-      error_target: :tree,
-      invalid_message: "Invalid entry ID for fork.",
-      close_tree?: true
-    )
+    case Integer.parse(to_string(entry_id_str)) do
+      {entry_id, ""} when entry_id > 0 ->
+        envelope =
+          Commands.build_envelope_for(
+            source_cid,
+            "fork",
+            %{"at_entry_id" => entry_id},
+            params["request_id"]
+          )
+
+        case Backend.execute_command(socket.assigns.session_id, envelope) do
+          {:ok, receipt} ->
+            new_cid = to_string(Map.get(receipt, :conversation_id) || "")
+
+            socket =
+              socket
+              |> State.refresh_detail()
+              |> SessionWorkbench.focus_primary_chat()
+
+            if new_cid != "" do
+              {:noreply, Commands.navigate_or_switch_conversation(socket, new_cid)}
+            else
+              {:noreply, socket}
+            end
+
+          {:error, reason} ->
+            {:noreply, assign_tree_error(socket, State.format_error(reason))}
+        end
+
+      _ ->
+        {:noreply, assign_tree_error(socket, "Invalid entry ID for fork.")}
+    end
   end
 
   @impl true
@@ -424,12 +429,18 @@ defmodule HWeb.SessionLive do
   @impl true
   def handle_event("tree_edit_user_step", %{"entry_id" => entry_id_str} = params, socket) do
     source_cid = Commands.normalize_cid(params["source_cid"] || socket.assigns.conversation_id)
-    socket = Composer.begin_fork_edit(socket, to_string(entry_id_str), source_cid)
+    sid = socket.assigns.session_id
+    cid = socket.assigns.conversation_id
+    socket = SessionWorkbench.focus_primary_chat(socket)
 
-    socket =
-      if socket.assigns.fork_edit,
-        do: return_to_chat_from_tree(socket),
-        else: socket
+    if target_pane_id =
+         SessionWorkbench.find_matching_chat_pane_id(socket.assigns.workspace, sid, cid) do
+      SessionWorkbench.broadcast_to_chat_pane(
+        socket,
+        target_pane_id,
+        {:begin_fork_edit_from_tree, to_string(entry_id_str), source_cid}
+      )
+    end
 
     {:noreply, socket}
   end
@@ -469,15 +480,10 @@ defmodule HWeb.SessionLive do
            "stop" => socket.assigns.run_active?
          }) do
       {:ok, _} ->
-        if socket.assigns.embedded_pane? do
-          SessionWorkbench.notify_parent_close_pane(socket, socket.assigns.embedded_pane_id)
-          {:noreply, State.unsubscribe_current(socket)}
-        else
-          {:noreply,
-           socket
-           |> State.unsubscribe_current()
-           |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
-        end
+        {:noreply,
+         socket
+         |> State.unsubscribe_current()
+         |> push_navigate(to: InboxFilter.inbox_path(socket.assigns.inbox_filter))}
 
       {:error, reason} ->
         {:noreply, assign(socket, :error_banner, State.format_error(reason))}
@@ -505,78 +511,11 @@ defmodule HWeb.SessionLive do
   end
 
   @impl true
-  def handle_event("open_fork_picker", _params, socket),
-    do: {:noreply, DirectoryPicker.open_fork_picker(socket)}
-
-  @impl true
-  def handle_event("close_fork_picker", _params, socket),
-    do: {:noreply, DirectoryPicker.close_fork_picker(socket)}
-
-  @impl true
-  def handle_event("picker_browse", %{"path" => path}, socket) when is_binary(path),
-    do: {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, path)}
-
-  @impl true
-  def handle_event("picker_parent", _params, socket) do
-    case socket.assigns.picker.parent_path do
-      nil ->
-        {:noreply, socket}
-
-      parent ->
-        {:noreply, DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, parent)}
-    end
-  end
-
-  @impl true
-  def handle_event("picker_go", %{"path" => path}, socket) when is_binary(path) do
-    {:noreply,
-     DirectoryPicker.browse_picker(socket, socket.assigns.picker.env_id, String.trim(path))}
-  end
-
-  @impl true
-  def handle_event("picker_go", _params, socket), do: {:noreply, socket}
-
-  @impl true
-  def handle_event("fork_to_directory", params, socket),
-    do: DirectoryPicker.fork_to_directory(socket, params)
-
-  @impl true
   def handle_event("open_agent_settings", _params, socket) do
     socket =
       socket
       |> State.hydrate_agent_modal(tab: "agent")
       |> open_utility_pane("agent_settings", "tab")
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("fork_entry", _params, %{assigns: %{session_id: nil}} = socket),
-    do: {:noreply, socket}
-
-  @impl true
-  def handle_event("fork_entry", %{"entry_id" => entry_id_str} = params, socket) do
-    fork_at_entry(socket, socket.assigns.conversation_id, entry_id_str, params["request_id"],
-      error_target: :banner,
-      invalid_message: "Invalid entry ID for fork",
-      close_tree?: false
-    )
-  end
-
-  @impl true
-  def handle_event("inspect_tool", _params, %{assigns: %{session_id: nil}} = socket),
-    do: {:noreply, socket}
-
-  @impl true
-  def handle_event("inspect_tool", params, socket) do
-    %{session_id: sid, conversation_id: cid, ephemeral_live: live} = socket.assigns
-    inspection = Activity.inspect_tool(params, live, &State.fetch_transcript_entry(sid, cid, &1))
-    title = if inspection, do: inspection.name, else: "Tool call"
-
-    socket =
-      socket
-      |> assign(:tool_inspection, inspection)
-      |> open_utility_pane("tool_inspection", "right", title)
 
     {:noreply, socket}
   end
@@ -593,53 +532,9 @@ defmodule HWeb.SessionLive do
 
   # Private helpers
 
-  defp fork_at_entry(socket, source_cid, entry_id_str, request_id, opts) do
-    error_target = Keyword.fetch!(opts, :error_target)
-    invalid_message = Keyword.fetch!(opts, :invalid_message)
-    close_tree? = Keyword.get(opts, :close_tree?, false)
-
-    case Integer.parse(to_string(entry_id_str)) do
-      {entry_id, ""} when entry_id > 0 ->
-        envelope =
-          Commands.build_envelope_for(
-            source_cid,
-            "fork",
-            %{"at_entry_id" => entry_id},
-            request_id
-          )
-
-        case Backend.execute_command(socket.assigns.session_id, envelope) do
-          {:ok, receipt} ->
-            new_cid = to_string(Map.get(receipt, :conversation_id) || "")
-            socket = State.refresh_detail(socket)
-
-            socket =
-              if close_tree?,
-                do: return_to_chat_from_tree(socket),
-                else: socket
-
-            if new_cid != "" do
-              {:noreply, Commands.navigate_or_switch_conversation(socket, new_cid)}
-            else
-              {:noreply, socket}
-            end
-
-          {:error, reason} ->
-            {:noreply, assign_fork_error(socket, error_target, State.format_error(reason))}
-        end
-
-      _ ->
-        {:noreply, assign_fork_error(socket, error_target, invalid_message)}
-    end
-  end
-
-  defp assign_fork_error(socket, :tree, message) do
+  defp assign_tree_error(socket, message) do
     %TreeState{} = tree = socket.assigns.tree
     assign(socket, :tree, %TreeState{tree | error: message})
-  end
-
-  defp assign_fork_error(socket, :banner, message) do
-    assign(socket, :error_banner, message)
   end
 
   defp url_conversation_id(%{assigns: %{live_action: :conversation}}, params),
@@ -647,13 +542,7 @@ defmodule HWeb.SessionLive do
 
   defp url_conversation_id(_socket, _params), do: nil
 
-  defp open_utility_pane(socket, kind, position, title \\ nil)
-
-  defp open_utility_pane(%{assigns: %{embedded_pane?: true}} = socket, kind, _position, _title) do
-    assign(socket, :embedded_panel, kind)
-  end
-
-  defp open_utility_pane(socket, kind, position, title) do
+  defp open_utility_pane(socket, kind, position, title \\ nil) do
     args =
       State.maybe_put(
         %{"kind" => kind, "position" => position},
@@ -664,12 +553,60 @@ defmodule HWeb.SessionLive do
     SessionWorkbench.open_or_activate_pane(socket, args)
   end
 
-  defp return_to_chat_from_tree(%{assigns: %{embedded_pane?: true}} = socket) do
-    assign(socket, :embedded_panel, nil)
+  defp ensure_active_context_for_pane(socket, pane_id, sid, cid) do
+    cond do
+      is_binary(pane_id) and Map.has_key?(socket.assigns.workspace["panes"] || %{}, pane_id) and
+          (socket.assigns.session_id != sid or socket.assigns.conversation_id != cid) ->
+        {_, focused} =
+          SessionWorkbench.handle_event("wb_focus_pane", %{"pane_id" => pane_id}, socket)
+
+        focused
+
+      is_binary(sid) and
+          (socket.assigns.session_id != sid or socket.assigns.conversation_id != cid) ->
+        socket
+        |> SessionWorkbench.sync_active_context_transition(sid, cid)
+        |> State.sync_derived_assigns()
+
+      true ->
+        socket
+    end
   end
 
-  defp return_to_chat_from_tree(socket) do
-    SessionWorkbench.focus_primary_chat(socket)
+  defp apply_child_utility_action(socket, :slash_help, _opts) do
+    open_utility_pane(socket, "slash_help", "tab")
+  end
+
+  defp apply_child_utility_action(socket, :agent_settings, opts) do
+    tab = Map.get(opts, :tab, "agent")
+
+    socket
+    |> State.hydrate_agent_modal(tab: tab)
+    |> open_utility_pane("agent_settings", "tab")
+  end
+
+  defp apply_child_utility_action(socket, :session_tree, opts) do
+    %TreeState{} = tree = socket.assigns.tree
+
+    filter =
+      case Map.get(opts, :filter) do
+        f when is_binary(f) and f != "" -> SessionTree.normalize_filter(f)
+        _ -> tree.filter
+      end
+
+    socket
+    |> assign(:tree, %TreeState{tree | filter: filter, error: nil})
+    |> State.load_session_tree()
+    |> open_utility_pane("session_tree", "tab")
+  end
+
+  defp apply_child_utility_action(socket, :tool_inspection, opts) do
+    inspection = Map.get(opts, :inspection)
+    title = Map.get(opts, :title) || "Tool call"
+
+    socket
+    |> assign(:tool_inspection, inspection)
+    |> open_utility_pane("tool_inspection", "right", title)
   end
 
   defp resolve_initial_workbench_session(wb_id, wire) when is_map(wire) do

@@ -1341,6 +1341,7 @@
   }
 
   .wb-pane-body > .session-main,
+  .wb-pane-body > .wb-chat-tab-slot,
   .wb-pane-body > .wb-embedded-session-wrap,
   .wb-pane-body > .wb-embedded-session,
   .wb-pane-body > .wb-workspaces-pane,
@@ -1367,6 +1368,7 @@
     min-height: 0;
   }
 
+  .wb-chat-tab-slot,
   .wb-embedded-session-wrap,
   .wb-embedded-session-wrap > div,
   .wb-embedded-session {

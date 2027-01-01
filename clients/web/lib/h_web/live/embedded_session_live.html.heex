@@ -1,0 +1,121 @@
+<div
+  id={@dom_prefix <> "session-root"}
+  class="wb-embedded-session"
+  data-embedded-session-id={@session_id}
+  data-embedded-conversation-id={@conversation_id}
+>
+  <main id={@dom_prefix <> "session-main"} aria-label="Conversation" class="session-main">
+    <.running_context_pane
+      session_id={@session_id}
+      markdown={@running_context_md}
+      open?={@show_running_context_pane?}
+      id_prefix={@dom_prefix}
+    />
+    <.transcript_viewport
+      session_id={@session_id}
+      conversation_id={@conversation_id}
+      has_more={@has_more}
+      entries={@streams.entries}
+      review_link_fn={@review_link_fn}
+      catalog_by_id={@catalog.by_id}
+      model_groups={@model_groups}
+      can_fork_entries?={@can_fork_entries?}
+      ephemeral_live={@ephemeral_live}
+      inbox={@inbox}
+      tail_activity={@tail_activity}
+      tasks={@tasks}
+      inbox_filter={@inbox_filter}
+      from_inbox?={@from_inbox?}
+      session={@session}
+      cwd_missing?={@cwd_missing?}
+      picker={@picker}
+      id_prefix={@dom_prefix}
+      embedded_pane?={true}
+    />
+    <.session_footer
+      session_id={@session_id}
+      conversation_id={@conversation_id}
+      session={@session}
+      harnesses={@harnesses}
+      empty_root_session?={@empty_root_session?}
+      profile={@profile}
+      run_active?={@run_active?}
+      open_reply_by_default?={@open_reply_by_default?}
+      composer_text={@composer_text}
+      composer_destination={@composer_destination}
+      completion_metadata_json={@completion_metadata_json}
+      attachment_upload={@uploads.attachment}
+      attachment_error={@attachment_error}
+      error_banner={@error_banner}
+      info_banner={@info_banner}
+      fork_edit={@fork_edit}
+      id_prefix={@dom_prefix}
+    />
+  </main>
+
+  <div
+    :if={@embedded_panel}
+    class="wb-embedded-drawer"
+    role="region"
+    aria-label="Session utility panel"
+  >
+    <div class="wb-embedded-drawer-header">
+      <span class="wb-embedded-drawer-title">
+        <%= case @embedded_panel do %>
+          <% "agent_settings" -> %>
+            Agent settings
+          <% "tool_inspection" -> %>
+            {if @tool_inspection, do: @tool_inspection.name, else: "Tool call"}
+          <% "session_tree" -> %>
+            Session tree
+          <% "slash_help" -> %>
+            Slash commands
+          <% _ -> %>
+            Panel
+        <% end %>
+      </span>
+      <button
+        type="button"
+        class="bar-button"
+        phx-click="close_embedded_panel"
+        aria-label="Close panel"
+        title="Close panel"
+      >
+        <.icon name={:x} class="icon-xs" />
+      </button>
+    </div>
+    <%= case @embedded_panel do %>
+      <% "tool_inspection" -> %>
+        <.tool_inspection_pane tool_inspection={@tool_inspection} id_prefix={@dom_prefix} />
+      <% "agent_settings" -> %>
+        <.agent_settings_pane
+          :if={@session}
+          profile={@profile}
+          harnesses={@harnesses}
+          harness_id={@session.harness_id}
+          harness_configurable?={@empty_root_session?}
+          agent_modal={@agent_modal}
+          models={@models}
+          agent={@agent}
+          thinking_levels={@thinking_levels}
+          error_banner={@error_banner}
+          id_prefix={@dom_prefix}
+          workbench_settings?={false}
+          close_event="close_embedded_panel"
+        />
+      <% "session_tree" -> %>
+        <.session_tree_pane
+          tree={@tree}
+          session_id={@session_id}
+          session={@session}
+          inbox_filter={@inbox_filter}
+          from_inbox?={@from_inbox?}
+          id_prefix={@dom_prefix}
+          embedded_pane?={true}
+        />
+      <% "slash_help" -> %>
+        <.slash_commands_help_pane id_prefix={@dom_prefix} />
+      <% _ -> %>
+    <% end %>
+  </div>
+</div>
