@@ -1201,7 +1201,7 @@
     display: inline-flex;
     align-items: center;
     min-width: 0;
-    max-width: 210px;
+    max-width: 180px;
     border-inline-end: 1px solid var(--h-border);
     color: var(--muted);
     background: transparent;
@@ -1227,10 +1227,12 @@
   }
 
   .wb-tab-btn {
+    flex: 1 1 auto;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     min-width: 0;
+    max-width: 100%;
     padding: 4px 8px;
     border: 0;
     background: transparent;
@@ -1241,6 +1243,7 @@
   }
 
   .wb-tab-title {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1866,12 +1869,19 @@
     background: var(--surface-2);
     border-bottom: 1px solid var(--h-border);
     overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .wb-mobile-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .wb-mobile-tab {
     flex: none;
     display: inline-flex;
     align-items: center;
+    min-width: 0;
+    max-width: min(170px, 52vw);
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
@@ -1887,9 +1897,12 @@
   }
 
   .wb-mobile-tab-btn {
+    flex: 1 1 auto;
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
     padding: 6px 10px;
     border: 0;
     background: transparent;
@@ -1898,11 +1911,19 @@
     cursor: pointer;
   }
 
+  .wb-mobile-tab-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .wb-mobile-tab.is-active:has(.wb-mobile-tab-close) .wb-mobile-tab-btn {
     padding-inline-end: 4px;
   }
 
   .wb-mobile-tab-close {
+    flex: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;

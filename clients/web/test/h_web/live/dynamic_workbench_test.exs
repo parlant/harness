@@ -827,6 +827,12 @@ defmodule HWeb.DynamicWorkbenchTest do
 
     assert has_element?(
              view,
+             ~s(.wb-mobile-tab-btn[title="billing-refactor"] .wb-mobile-tab-title),
+             "billing-refactor"
+           )
+
+    assert has_element?(
+             view,
              ~s(#session-workbench[data-active-session-id="#{primary.session_id}"])
            )
 

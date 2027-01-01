@@ -775,9 +775,10 @@ defmodule HWeb.DynamicWorkbench do
           aria-selected={to_string(item.active?)}
           phx-click="wb_focus_pane"
           phx-value-pane_id={item.id}
+          title={item.title}
         >
           <.icon name={item.icon} class="icon-xs" />
-          <span>{item.title}</span>
+          <span class="wb-mobile-tab-title">{item.title}</span>
         </button>
         <.link
           :if={item.active? and item.closable? and item.review_close_patch?}
