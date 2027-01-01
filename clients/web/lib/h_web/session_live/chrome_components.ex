@@ -10,7 +10,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
 
   attr :session, :map, default: nil
   attr :session_id, :string, default: nil
-  attr :conversation_id, :string, default: "1"
   attr :inbox_filter, InboxFilter, required: true
   attr :inbox_neighbors, :map, default: nil
   attr :running_context_md, :string, default: nil
@@ -60,8 +59,6 @@ defmodule HWeb.SessionLive.ChromeComponents do
       workspace={@workspace}
       workspace_presets={@workspace_presets}
       extension_panes={@extension_panes}
-      session_id={@session_id}
-      conversation_id={@conversation_id}
     >
       <:before_title :if={@has_session? and @inbox_neighbors}>
         <InboxComponents.inbox_caret

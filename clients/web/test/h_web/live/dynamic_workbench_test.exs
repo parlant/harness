@@ -254,6 +254,7 @@ defmodule HWeb.DynamicWorkbenchTest do
            )
 
     refute has_element?(view, ~s(#app-menu a[href="/settings"]))
+    refute has_element?(view, "#app-menu #wb-open-chat-tab")
     assert has_element?(view, "#app-menu #app-logout-submit", "Sign out")
 
     menu_html = view |> element("#app-menu") |> render()

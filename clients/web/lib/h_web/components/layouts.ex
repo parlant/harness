@@ -95,8 +95,6 @@ defmodule HWeb.Layouts do
   attr :workspace, :map, default: nil
   attr :workspace_presets, :map, default: nil
   attr :extension_panes, :list, default: nil
-  attr :session_id, :string, default: nil
-  attr :conversation_id, :string, default: nil
   slot :leading
   slot :before_title
   slot :after_title
@@ -171,8 +169,6 @@ defmodule HWeb.Layouts do
             </button>
           </div>
           <HWeb.DynamicWorkbench.Menu.workbench_sections
-            session_id={@session_id}
-            conversation_id={@conversation_id}
             workspace={@workspace}
             workspace_presets={@workspace_presets}
             extension_panes={@extension_panes}
