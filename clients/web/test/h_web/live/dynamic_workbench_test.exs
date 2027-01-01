@@ -754,8 +754,10 @@ defmodule HWeb.DynamicWorkbenchTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, ~p"/sessions/#{primary.session_id}/conversations/1")
 
-    # Primary chat tab title displays the session title ("artifacts"), not generic "Chat".
-    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "artifacts")
+    # Primary chat tab omits the active session title already shown in the top app bar.
+    assert has_element?(view, "#session-app-bar .app-bar-title", "artifacts")
+    refute has_element?(view, "#wb-active-context-indicator")
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "Chat")
 
     # Open secondary session as a tab from the Sessions (inbox) pane quick-action button.
     view
@@ -768,12 +770,15 @@ defmodule HWeb.DynamicWorkbenchTest do
     sec_dom_id = "wb-chat-live-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-")
     sec_prefix = "emb-" <> String.replace(sec_pane_id, ~r/[^a-zA-Z0-9_-]/, "-") <> "-"
 
+    # Now secondary ("billing-refactor") is the active session in the top app bar:
+    # inactive tab ("artifacts") displays its session title, while active root branch tab displays "Chat".
+    assert has_element?(view, "#session-app-bar .app-bar-title", "billing-refactor")
     assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "artifacts")
 
     assert has_element?(
              view,
              ~s(.wb-tab.is-active[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-title),
-             "billing-refactor"
+             "Chat"
            )
 
     sec_child = find_live_child(view, sec_dom_id)
@@ -781,22 +786,30 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(sec_child, "##{sec_prefix}entries-stream", "Secondary transcript message")
     assert has_element?(sec_child, "##{sec_prefix}composer-form")
 
-    # Contextual indicator and panes now track the focused secondary chat tab!
+    # Contextual panes now track the focused secondary chat tab!
     assert has_element?(
              view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{secondary.session_id}"]),
-             "billing-refactor · #1"
+             ~s(#session-workbench[data-active-session-id="#{secondary.session_id}"])
            )
 
-    # Switch focus back to the primary "chat" tab so contextual panes track primary ("artifacts").
+    # Switch focus back to the primary "chat" tab so contextual panes track primary ("artifacts")
+    # and the inactive secondary tab displays its session title ("billing-refactor").
     view
     |> element(~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-btn))
     |> render_click()
 
+    assert has_element?(view, "#session-app-bar .app-bar-title", "artifacts")
+    assert has_element?(view, ~s(.wb-tab[data-tab-pane-id="chat"] .wb-tab-title), "Chat")
+
     assert has_element?(
              view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{primary.session_id}"]),
-             "artifacts · #1"
+             ~s(.wb-tab[data-tab-pane-id="#{sec_pane_id}"] .wb-tab-title),
+             "billing-refactor"
+           )
+
+    assert has_element?(
+             view,
+             ~s(#session-workbench[data-active-session-id="#{primary.session_id}"])
            )
 
     # Open primary's forked branch side-by-side via conversations pane quick-action button
@@ -820,12 +833,30 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(
              view,
              ~s(.wb-tab[data-tab-pane-id="#{branch_pane_id}"] .wb-tab-title),
-             "artifacts · ##{branch_cid}"
+             "##{branch_cid}"
            )
+
+    refute render(view) =~ "artifacts · ##{branch_cid}"
+
+    # Renaming the branch displays only the branch title ("Phase 1 follow-up"),
+    # without repeating the active session title ("artifacts").
+    render_hook(view, "triage_branch", %{
+      "sid" => primary.session_id,
+      "cid" => to_string(branch_cid),
+      "title" => "Phase 1 follow-up"
+    })
 
     assert has_element?(
              view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{primary.session_id}"][data-tracking-conversation-id="#{branch_cid}"])
+             ~s(.wb-tab[data-tab-pane-id="#{branch_pane_id}"] .wb-tab-title),
+             "Phase 1 follow-up"
+           )
+
+    refute render(view) =~ "artifacts · Phase 1 follow-up"
+
+    assert has_element?(
+             view,
+             ~s(#session-workbench[data-active-session-id="#{primary.session_id}"][data-active-conversation-id="#{branch_cid}"])
            )
 
     # Switch focus back to primary branch #1 so primary #1 AND side-by-side branch #branch_cid are visible simultaneously!

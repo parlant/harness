@@ -36,18 +36,10 @@ defmodule HWeb.SessionLive.ChromeComponents do
           else: "#{title} — click to show running context"
       end
 
-    tracking_label =
-      if has_session? do
-        "#{title} · ##{assigns.conversation_id || "1"}"
-      else
-        "No active session"
-      end
-
     assigns =
       assign(assigns,
         has_session?: has_session?,
         title: title,
-        tracking_label: tracking_label,
         inbox_path: InboxFilter.inbox_path(assigns.inbox_filter),
         title_click: if(has_context?, do: toggle_running_context_js()),
         title_expanded: if(has_context?, do: assigns.show_running_context_pane?),
@@ -85,23 +77,8 @@ defmodule HWeb.SessionLive.ChromeComponents do
           filter={@inbox_filter}
         />
       </:after_title>
-      <:actions>
-        <span
-          id="wb-active-context-indicator"
-          class={["badge badge-xs mono wb-context-badge", not @has_session? && "muted"]}
-          data-tracking-session-id={@session_id || ""}
-          data-tracking-conversation-id={if(@has_session?, do: @conversation_id, else: "")}
-          title={
-            if(@has_session?,
-              do: "Contextual panes are tracking #{@tracking_label}",
-              else: "No active session selected"
-            )
-          }
-        >
-          {@tracking_label}
-        </span>
+      <:actions :if={@has_session?}>
         <button
-          :if={@has_session?}
           id="session-actions-button"
           type="button"
           class="bar-button"

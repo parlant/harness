@@ -35,12 +35,9 @@ defmodule HWeb.StandaloneWorkbenchTest do
     {:ok, view, _html} = live(conn, ~p"/?wb=tab-lifecycle")
     assert page_title(view) == "Workbench — H"
     assert has_element?(view, ~s(#session-workbench[data-workbench-id="tab-lifecycle"]))
-
-    assert has_element?(
-             view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id=""]),
-             "No active session"
-           )
+    assert has_element?(view, "#session-workbench:not([data-active-session-id])")
+    assert has_element?(view, "#session-app-bar .app-bar-title", "Workbench")
+    refute has_element?(view, "#wb-active-context-indicator")
 
     assert has_element?(view, "#wb-pane-workspaces[data-pane-kind=workspaces]")
     assert has_element?(view, "#wb-pane-inbox[data-pane-kind=inbox]")
@@ -63,9 +60,10 @@ defmodule HWeb.StandaloneWorkbenchTest do
 
     assert has_element?(
              view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{sess.session_id}"][data-tracking-conversation-id="1"]),
-             "alpha-feature · #1"
+             ~s(#session-workbench[data-active-session-id="#{sess.session_id}"][data-active-conversation-id="1"])
            )
+
+    assert has_element?(view, "#session-app-bar .app-bar-title", "alpha-feature")
 
     assert has_element?(view, "#wb-pane-chat #entries-stream", "Alpha session message")
     refute has_element?(view, ~s([data-contextual-empty="session_tree"]))
@@ -79,11 +77,8 @@ defmodule HWeb.StandaloneWorkbenchTest do
     render_hook(view, "wb_close_pane", %{"pane_id" => "chat"})
     refute has_element?(view, "[data-pane-kind=chat]")
 
-    assert has_element?(
-             view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id=""]),
-             "No active session"
-           )
+    assert has_element?(view, "#session-workbench:not([data-active-session-id])")
+    assert has_element?(view, "#session-app-bar .app-bar-title", "Workbench")
 
     assert has_element?(view, ~s([data-contextual-empty="sidebar"]))
 
@@ -93,7 +88,7 @@ defmodule HWeb.StandaloneWorkbenchTest do
 
     assert has_element?(
              sess_view,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{sess.session_id}"])
+             ~s(#session-workbench[data-active-session-id="#{sess.session_id}"])
            )
 
     for pane_id <- ~w(chat sidebar conversations inbox) do
@@ -137,12 +132,12 @@ defmodule HWeb.StandaloneWorkbenchTest do
 
     assert has_element?(
              tab_a,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{sess_a.session_id}"])
+             ~s(#session-workbench[data-active-session-id="#{sess_a.session_id}"])
            )
 
     assert has_element?(
              tab_b,
-             ~s(#wb-active-context-indicator[data-tracking-session-id="#{sess_b.session_id}"])
+             ~s(#session-workbench[data-active-session-id="#{sess_b.session_id}"])
            )
 
     # Execute H.Tools.Workspace from sess_b -> updates Tab B live without touching Tab A!

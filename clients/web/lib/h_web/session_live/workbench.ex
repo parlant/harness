@@ -851,19 +851,26 @@ defmodule HWeb.SessionLive.Workbench do
         Map.get(catalog_by_id, sid) ||
           if(sid == primary_sid, do: primary_session)
 
-      session_name = PageTitle.session(session, sid)
       branch = if session, do: CatalogState.branch(session, cid)
       branch_title = branch && branch.title
 
-      cond do
-        is_binary(branch_title) and branch_title not in ["", "Original branch", "Branch"] ->
-          "#{session_name} · #{branch_title}"
+      has_custom_branch_title? =
+        is_binary(branch_title) and branch_title not in ["", "Original branch", "Branch"]
 
-        cid != "1" ->
-          "#{session_name} · ##{cid}"
+      if sid == primary_sid do
+        cond do
+          has_custom_branch_title? -> branch_title
+          cid != "1" -> "##{cid}"
+          true -> "Chat"
+        end
+      else
+        session_name = PageTitle.session(session, sid)
 
-        true ->
-          session_name
+        cond do
+          has_custom_branch_title? -> "#{session_name} · #{branch_title}"
+          cid != "1" -> "#{session_name} · ##{cid}"
+          true -> session_name
+        end
       end
     end
   end
