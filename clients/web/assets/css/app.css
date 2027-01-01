@@ -1735,6 +1735,47 @@
     padding: 2px 6px;
   }
 
+  .wb-menu-section-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .wb-menu-section-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .wb-menu-section-summary:hover {
+    background-color: var(--surface-2);
+    color: var(--text);
+  }
+
+  .wb-menu-summary-chevron {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    color: var(--muted);
+    transition: transform 150ms ease;
+  }
+
+  .wb-presets-disclosure[open] > .wb-menu-section-summary .wb-menu-summary-chevron {
+    transform: rotate(90deg);
+  }
+
+  .wb-presets-disclosure-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 2px;
+  }
+
   .wb-preset-row {
     display: flex;
     align-items: center;
@@ -5308,7 +5349,8 @@
     }
 
     .bar-button,
-    .app-menu :is(a, button) {
+    .app-menu :is(a, button),
+    .app-menu .wb-menu-section-summary {
       min-height: 44px;
     }
 

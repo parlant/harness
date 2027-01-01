@@ -728,3 +728,37 @@ export const WorkbenchExtensionPage = {
     this.el.removeEventListener("click", this.onClick, true);
   }
 };
+
+// Keeps the "Layout presets" <details> group collapsed by default on mobile
+// viewports (<= 860px) so it only expands when tapped, while remaining
+// expanded by default on desktop.
+export const WorkbenchPresetsDisclosure = {
+  mounted() {
+    const el = this.el;
+    const mql = globalThis.window?.matchMedia?.("(max-width: 860px)") ?? null;
+    this.mql = mql;
+
+    if (mql?.matches) {
+      el.open = false;
+    }
+
+    this.onMediaChange = (e) => {
+      el.open = !e.matches;
+    };
+
+    const menu = el.closest?.("#app-menu") ?? null;
+    this.menu = menu;
+    this.onMenuToggle = (e) => {
+      if (e?.newState === "closed" && mql?.matches) {
+        el.open = false;
+      }
+    };
+
+    mql?.addEventListener?.("change", this.onMediaChange);
+    menu?.addEventListener?.("toggle", this.onMenuToggle);
+  },
+  destroyed() {
+    this.mql?.removeEventListener?.("change", this.onMediaChange);
+    this.menu?.removeEventListener?.("toggle", this.onMenuToggle);
+  }
+};

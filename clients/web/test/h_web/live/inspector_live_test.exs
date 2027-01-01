@@ -15,6 +15,14 @@ defmodule HWeb.InspectorLiveTest do
     conn = log_in_owner(ctx.conn, ctx.owner_token)
     {:ok, view, _} = live(conn, "/sessions/#{other.session_id}")
     assert has_element?(view, "#app-menu [data-open-inspector]")
+    menu_html = view |> element("#app-menu") |> render()
+    {inbox_idx, _} = :binary.match(menu_html, "<span>Inbox</span>")
+    {inspect_idx, _} = :binary.match(menu_html, "<span>Inspect UI</span>")
+    {open_pane_idx, _} = :binary.match(menu_html, "Open pane")
+    {signout_idx, _} = :binary.match(menu_html, "<span>Sign out</span>")
+    assert inbox_idx < inspect_idx
+    assert inspect_idx < open_pane_idx
+    assert open_pane_idx < signout_idx
     inspector = find_live_child(view, "feedback-pane")
     assert inspector
     refute inspector.pid == view.pid

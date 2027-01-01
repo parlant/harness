@@ -7,6 +7,7 @@ import {
   WorkbenchPaneDock,
   WorkbenchFloating,
   WorkbenchExtensionPage,
+  WorkbenchPresetsDisclosure,
   computeRectProximity,
   clampSplitRatio,
   detectDropZone,
@@ -522,4 +523,62 @@ test("WorkbenchExtensionPage intercepts /ext/* link clicks into ext_embedded_pat
 
   hook.destroyed();
   assert.equal(clickListener, null);
+});
+
+test("WorkbenchPresetsDisclosure collapses Layout presets on mobile viewports and re-collapses on mobile menu close", t => {
+  const originalWindow = globalThis.window;
+  t.after(() => { globalThis.window = originalWindow; });
+
+  let mediaListener = null;
+  let menuToggleListener = null;
+  const mql = {
+    matches: true,
+    addEventListener(type, fn) { if (type === "change") mediaListener = fn; },
+    removeEventListener(type, fn) { if (type === "change" && fn === mediaListener) mediaListener = null; }
+  };
+
+  globalThis.window = {
+    matchMedia: (query) => {
+      assert.equal(query, "(max-width: 860px)");
+      return mql;
+    }
+  };
+
+  const menu = {
+    addEventListener(type, fn) { if (type === "toggle") menuToggleListener = fn; },
+    removeEventListener(type, fn) { if (type === "toggle" && fn === menuToggleListener) menuToggleListener = null; }
+  };
+
+  const el = {
+    open: true,
+    closest: (sel) => (sel === "#app-menu" ? menu : null)
+  };
+
+  const hook = { ...WorkbenchPresetsDisclosure, el };
+  hook.mounted();
+
+  // Collapsed on mobile mount despite initial `open` HTML attribute.
+  assert.equal(el.open, false);
+
+  // User taps summary on mobile -> native <details> sets el.open = true.
+  el.open = true;
+  menuToggleListener({ newState: "open" });
+  assert.equal(el.open, true);
+
+  // Closing the popover menu on mobile resets disclosure back to collapsed.
+  menuToggleListener({ newState: "closed" });
+  assert.equal(el.open, false);
+
+  // Resizing to desktop (> 860px) expands Layout presets automatically.
+  mql.matches = false;
+  mediaListener({ matches: false });
+  assert.equal(el.open, true);
+
+  // Closing menu on desktop keeps Layout presets expanded.
+  menuToggleListener({ newState: "closed" });
+  assert.equal(el.open, true);
+
+  hook.destroyed();
+  assert.equal(mediaListener, null);
+  assert.equal(menuToggleListener, null);
 });

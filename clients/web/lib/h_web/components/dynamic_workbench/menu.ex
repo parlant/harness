@@ -55,7 +55,7 @@ defmodule HWeb.DynamicWorkbench.Menu do
       )
 
     ~H"""
-    <div class="wb-menu-section">
+    <div class="wb-menu-section wb-menu-divider">
       <div class="wb-menu-section-label">Open pane</div>
       <button
         :for={{id, kind, position, ratio, icon, label} <- @builtin_add_panes}
@@ -87,83 +87,95 @@ defmodule HWeb.DynamicWorkbench.Menu do
       </button>
     </div>
 
-    <div class="wb-menu-section wb-menu-divider">
-      <div class="wb-menu-section-label">Layout presets</div>
-      <div :for={preset <- @presets} class="wb-preset-row">
+    <details
+      id="wb-presets-disclosure"
+      class="wb-menu-section wb-menu-divider wb-presets-disclosure"
+      open
+      phx-hook="WorkbenchPresetsDisclosure"
+      phx-mounted={JS.ignore_attributes(["open"])}
+    >
+      <summary id="wb-presets-summary" class="wb-menu-section-label wb-menu-section-summary">
+        <span>Layout presets</span>
+        <.icon name={:chevron_right} class="icon-xs wb-menu-summary-chevron" />
+      </summary>
+
+      <div class="wb-presets-disclosure-body">
+        <div :for={preset <- @presets} class="wb-preset-row">
+          <button
+            id={"wb-preset-" <> preset["id"]}
+            type="button"
+            class={["wb-preset-apply", @active_preset_id == preset["id"] && "is-active"]}
+            phx-click="wb_apply_preset"
+            phx-value-preset_id={preset["id"]}
+            data-dismiss-menu
+          >
+            <span>{preset["name"]}</span>
+            <span :if={@default_preset_id == preset["id"]} class="badge badge-xs">default</span>
+          </button>
+          <button
+            id={"wb-preset-default-" <> preset["id"]}
+            type="button"
+            class={["wb-preset-icon-btn", @default_preset_id == preset["id"] && "is-default"]}
+            phx-click="wb_set_default_preset"
+            phx-value-preset_id={preset["id"]}
+            aria-pressed={to_string(@default_preset_id == preset["id"])}
+            aria-label={"Set #{preset["name"]} as default preset"}
+            title="Set as default for new sessions"
+          >
+            <.icon name={:star} class="icon-xs app-menu-icon" />
+          </button>
+          <button
+            :if={preset["builtin"] != true}
+            id={"wb-preset-delete-" <> preset["id"]}
+            type="button"
+            class="wb-preset-icon-btn wb-preset-delete"
+            phx-click="wb_delete_preset"
+            phx-value-preset_id={preset["id"]}
+            aria-label={"Delete preset #{preset["name"]}"}
+            title="Delete preset"
+          >
+            <.icon name={:trash_2} class="icon-xs app-menu-icon" />
+          </button>
+        </div>
+
+        <form id="wb-save-preset-form" class="wb-save-preset-form" phx-submit="wb_save_preset">
+          <input
+            id="wb-save-preset-name"
+            type="text"
+            name="name"
+            class="input input-sm"
+            placeholder="Save layout as preset…"
+            maxlength="80"
+            required
+          />
+          <label class="wb-save-preset-default">
+            <input type="checkbox" name="set_default" value="true" />
+            <span>Set as default for new sessions</span>
+          </label>
+          <button type="submit" class="btn btn-sm btn-primary">Save preset</button>
+        </form>
+
         <button
-          id={"wb-preset-" <> preset["id"]}
+          id="wb-reset-layout"
           type="button"
-          class={["wb-preset-apply", @active_preset_id == preset["id"] && "is-active"]}
-          phx-click="wb_apply_preset"
-          phx-value-preset_id={preset["id"]}
+          phx-click="wb_reset_layout"
           data-dismiss-menu
         >
-          <span>{preset["name"]}</span>
-          <span :if={@default_preset_id == preset["id"]} class="badge badge-xs">default</span>
+          <.icon name={:rotate_ccw} class="icon-xs app-menu-icon" />
+          <span>Reset layout</span>
         </button>
-        <button
-          id={"wb-preset-default-" <> preset["id"]}
-          type="button"
-          class={["wb-preset-icon-btn", @default_preset_id == preset["id"] && "is-default"]}
-          phx-click="wb_set_default_preset"
-          phx-value-preset_id={preset["id"]}
-          aria-pressed={to_string(@default_preset_id == preset["id"])}
-          aria-label={"Set #{preset["name"]} as default preset"}
-          title="Set as default for new sessions"
+        <.link
+          :if={@active_pane_tab_url}
+          id="wb-open-chat-tab"
+          href={@active_pane_tab_url}
+          target="_blank"
+          rel="noopener"
         >
-          <.icon name={:star} class="icon-xs app-menu-icon" />
-        </button>
-        <button
-          :if={preset["builtin"] != true}
-          id={"wb-preset-delete-" <> preset["id"]}
-          type="button"
-          class="wb-preset-icon-btn wb-preset-delete"
-          phx-click="wb_delete_preset"
-          phx-value-preset_id={preset["id"]}
-          aria-label={"Delete preset #{preset["name"]}"}
-          title="Delete preset"
-        >
-          <.icon name={:trash_2} class="icon-xs app-menu-icon" />
-        </button>
+          <.icon name={:external_link} class="icon-xs app-menu-icon" />
+          <span>Open active pane in new tab</span>
+        </.link>
       </div>
-
-      <form id="wb-save-preset-form" class="wb-save-preset-form" phx-submit="wb_save_preset">
-        <input
-          id="wb-save-preset-name"
-          type="text"
-          name="name"
-          class="input input-sm"
-          placeholder="Save layout as preset…"
-          maxlength="80"
-          required
-        />
-        <label class="wb-save-preset-default">
-          <input type="checkbox" name="set_default" value="true" />
-          <span>Set as default for new sessions</span>
-        </label>
-        <button type="submit" class="btn btn-sm btn-primary">Save preset</button>
-      </form>
-
-      <button
-        id="wb-reset-layout"
-        type="button"
-        phx-click="wb_reset_layout"
-        data-dismiss-menu
-      >
-        <.icon name={:rotate_ccw} class="icon-xs app-menu-icon" />
-        <span>Reset layout</span>
-      </button>
-      <.link
-        :if={@active_pane_tab_url}
-        id="wb-open-chat-tab"
-        href={@active_pane_tab_url}
-        target="_blank"
-        rel="noopener"
-      >
-        <.icon name={:external_link} class="icon-xs app-menu-icon" />
-        <span>Open active pane in new tab</span>
-      </.link>
-    </div>
+    </details>
     """
   end
 

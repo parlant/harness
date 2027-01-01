@@ -6,7 +6,8 @@ import {
   WorkbenchSplitter,
   WorkbenchPaneDock,
   WorkbenchFloating,
-  WorkbenchExtensionPage
+  WorkbenchExtensionPage,
+  WorkbenchPresetsDisclosure
 } from "./workbench.js";
 import {ReviewEditor, FilePanePresentation} from "./review.js";
 import {Inspector} from "./inspector.js";
@@ -106,6 +107,7 @@ import {installCopyButtons} from "./clipboard.js";
     WorkbenchPaneDock,
     WorkbenchFloating,
     WorkbenchExtensionPage,
+    WorkbenchPresetsDisclosure,
     Inspector,
     ReviewEditor,
     FilePanePresentation,

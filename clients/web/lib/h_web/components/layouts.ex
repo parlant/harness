@@ -160,6 +160,16 @@ defmodule HWeb.Layouts do
         aria-label="Main navigation"
       >
         <%= if @session_workbench_menu? do %>
+          <div class="wb-menu-section">
+            <.link navigate={@inbox_path || ~p"/inbox"}>
+              <.icon name={:inbox} class="icon-xs app-menu-icon" />
+              <span>Inbox</span>
+            </.link>
+            <button :if={@inspector_enabled?} type="button" data-open-inspector>
+              <.icon name={:scan} class="icon-xs app-menu-icon" />
+              <span>Inspect UI</span>
+            </button>
+          </div>
           <HWeb.DynamicWorkbench.Menu.workbench_sections
             session_id={@session_id}
             conversation_id={@conversation_id}
@@ -169,14 +179,6 @@ defmodule HWeb.Layouts do
           />
           <div :if={@menu_actions != []} class="app-menu-group">{render_slot(@menu_actions)}</div>
           <div class="app-menu-group">
-            <.link navigate={@inbox_path || ~p"/inbox"}>
-              <.icon name={:inbox} class="icon-xs app-menu-icon" />
-              <span>Inbox</span>
-            </.link>
-            <button :if={@inspector_enabled?} type="button" data-open-inspector>
-              <.icon name={:scan} class="icon-xs app-menu-icon" />
-              <span>Inspect UI</span>
-            </button>
             <form id="app-logout-form" action={~p"/logout"} method="post">
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
               <button id="app-logout-submit" type="submit">

@@ -236,7 +236,7 @@ defmodule HWeb.DynamicWorkbenchTest do
     refute has_element?(view, "#session-conversations-pane h3")
     refute has_element?(view, "#session-inbox-switcher h3")
 
-    # Unified #app-menu lists all modular panes, extension panes, presets, and app links.
+    # Unified #app-menu lists Inbox on top, Open pane, collapsible Layout presets, and Sign out last.
     assert has_element?(view, "#app-menu #wb-add-workspaces-pane", "Workspaces")
     assert has_element?(view, "#app-menu #wb-add-files-pane", "File browser")
     assert has_element?(view, "#app-menu #wb-add-preview-pane", "File preview")
@@ -246,8 +246,24 @@ defmodule HWeb.DynamicWorkbenchTest do
     assert has_element?(view, "#app-menu #wb-add-settings-pane", "Settings")
     assert has_element?(view, "#app-menu #wb-add-ext-acme-board-board", "Task Board")
     assert has_element?(view, ~s(#app-menu a[href="/inbox"]), "Inbox")
+
+    assert has_element?(
+             view,
+             "#app-menu details#wb-presets-disclosure[phx-hook=WorkbenchPresetsDisclosure] > summary#wb-presets-summary",
+             "Layout presets"
+           )
+
     refute has_element?(view, ~s(#app-menu a[href="/settings"]))
     assert has_element?(view, "#app-menu #app-logout-submit", "Sign out")
+
+    menu_html = view |> element("#app-menu") |> render()
+    {inbox_idx, _} = :binary.match(menu_html, "<span>Inbox</span>")
+    {open_pane_idx, _} = :binary.match(menu_html, "Open pane")
+    {presets_idx, _} = :binary.match(menu_html, "Layout presets")
+    {signout_idx, _} = :binary.match(menu_html, "<span>Sign out</span>")
+    assert inbox_idx < open_pane_idx
+    assert open_pane_idx < presets_idx
+    assert presets_idx < signout_idx
 
     # Switch to Focused Chat preset for clean single-pane mode without pane headers.
     view |> element("#wb-preset-focused-chat") |> render_click()
