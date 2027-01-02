@@ -9,7 +9,6 @@ import os
 import queue
 import secrets
 import shutil
-import socket
 import socketserver
 import sys
 import tempfile
